@@ -536,6 +536,102 @@ for (const team of [0, 1]) {
   })
 }
 
+// C12 keeps the original preparation tick when a reserve keeper takes
+// over. The stand-in moves to the substituted outfielder's spot.
+function freeKickSubstitution(kind, team, inWall) {
+  const { live } = samples()
+  const sign = live.attack[team]
+  const before = { ...live, tick: 6, phase: 'restart', restart: {
+    kind, team, preparedTick: 1, takerId: live.selected[team], pos: { x: 35 * sign, z: 0 },
+    charge: { action: 'shot', held: 0.3 }, wall: []
+  } }
+  before.ball.pos = { ...before.restart.pos, y: 0.11 }
+  const defenders = s => s.players.filter(p => p.team !== team)
+  const [keeper, standIn, second, first, outside, third] = defenders(before)
+  keeper.red = true
+  standIn.pos = { x: 51 * sign, z: 0 }
+  outside.pos = { x: 32 * sign, z: 20 * sign }
+  const offsets = [-0.82 * sign, 0, 0.82 * sign]
+  before.restart.wall = [first, second, third].map((p, i) => {
+    p.pos = { x: 44.25 * sign, z: offsets[i] }
+    return { id: p.id, pos: { ...p.pos } }
+  })
+
+  const after = advance(before)
+  const players = defenders(after)
+  const reserve = players[inWall ? 3 : 4]
+  reserve.id = team === 0 ? 'VGR-cor' : 'CBA-nor'
+  reserve.position = 'GK'
+  players[1].pos = reserve.pos
+  reserve.pos = { ...standIn.pos }
+  if (inWall) after.restart.wall[0].id = standIn.id
+  return { before, after, standIn: standIn.id, reserve: reserve.id }
+}
+
+for (const kind of ['direct', 'indirect']) for (const team of [0, 1]) {
+  for (const inWall of [true, false]) {
+    test(`prepared ${kind} for team ${team} replaces a keeper via a ${inWall ? 'wall' : 'non-wall'} sub`, () => {
+      const { before, after, standIn, reserve } = freeKickSubstitution(kind, team, inWall)
+      const pos = (s, id) => s.players.find(p => p.id === id).pos
+      const packet = encodeSnapshot(after, before, 4, epoch + 150)
+      assert.equal(packet.type, 'snapshot')
+      for (const seat of [0, 1]) {
+        let now = 100
+        const client = createSync({ seat, send: assert.fail, now: () => now })
+        assert.ok(client.receive(encodeSnapshot(before, null, 3, epoch + now)))
+        now = 150
+        assert.ok(client.receive(packet))
+        assert.equal(client.receive(packet), false)
+        for (const ms of [150, 175, 199]) {
+          const timing = {}
+          const shown = client.sample(ms, timing)
+          assert.deepEqual(pos(shown, standIn), pos(after, standIn))
+          assert.deepEqual(pos(shown, reserve), pos(before, standIn))
+          assert.deepEqual(shown.restart, after.restart)
+          assert.equal(timing.ballTick, after.tick)
+          if (timing.playerTicks) assert.ok(shown.players.every(p => timing.playerTicks[p.id] === after.tick))
+        }
+
+        // Ordinary movement resumes even with the new keeper and a charged kick.
+        const next = advance(after)
+        const member = next.restart.wall[1]
+        member.pos.z += 0.2
+        pos(next, member.id).z = member.pos.z
+        now = 200
+        assert.equal(client.receive(encodeSnapshot(next, after, 3, epoch + now)), false)
+        assert.ok(client.receive(encodeSnapshot(next, after, 4, epoch + now)))
+        assert.ok(Math.abs(pos(client.sample(225), member.id).z - 0.1) < 1e-8)
+        client.dispose()
+      }
+    })
+  }
+}
+
+test('an attacking keeper substitution, unprepared kick or unrelated restart keeps interpolation', () => {
+  for (const change of ['attack', 'unprepared', 'corner']) {
+    const { before, after } = freeKickSubstitution('direct', 0, false)
+    if (change === 'attack') {
+      after.players = structuredClone(before.players)
+      after.players[0].id = 'CBA-nor'
+    } else if (change === 'unprepared') {
+      delete before.restart.preparedTick
+      delete after.restart.preparedTick
+    } else {
+      before.restart.kind = after.restart.kind = 'corner'
+    }
+    const runner = after.players[2]
+    const start = runner.pos.x
+    runner.pos.x += 0.4
+    let now = 100
+    const client = createSync({ seat: 0, now: () => now, send: assert.fail })
+    assert.ok(client.receive(encodeSnapshot(before, null, 0, epoch + now)))
+    now = 150
+    assert.ok(client.receive(encodeSnapshot(after, before, 0, epoch + now)))
+    assert.ok(Math.abs(client.sample(175).players[2].pos.x - start - 0.2) < 1e-8, change)
+    client.dispose()
+  }
+})
+
 // The restart is awarded before C12 moves the taker, wall and ball. The
 // placement at 151 first reaches a 20 Hz client in the delta at 153.
 function freeKickFrames() {

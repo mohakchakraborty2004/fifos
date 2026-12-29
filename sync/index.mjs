@@ -1,3 +1,4 @@
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { movePlayer } from '../movement/index.mjs'
 import { createEventHistory } from './events.mjs'
 import { createBuffer } from './interpolation.mjs'
@@ -37,11 +38,21 @@ function continuous(a, b) {
 
 // C12 places the ball, taker and wall after the award. The first frame
 // carrying that placement may be several ticks later, including on resync.
-/** @param {Restart|null} previous @param {Restart|null} next */
+/** @param {State} previous @param {State} next */
 function newlyPlaced(previous, next) {
-  // Replacing a stand-in keeper moves two players without a new whistle.
-  return next?.preparedTick != null && (next.preparedTick !== previous?.preparedTick ||
-    (next.kind === 'penalty' && next.keeperId !== previous?.keeperId))
+  /** @type {Restart|null} */
+  const before = previous.restart
+  /** @type {Restart|null} */
+  const after = next.restart
+  if (after?.preparedTick == null) return false
+  if (after.preparedTick !== before?.preparedTick) return true
+  if (after.kind === 'penalty') return after.keeperId !== before.keeperId
+
+  // Free kicks name no keeper. A reserve can displace the stand-in
+  // without changing the wall, the original whistle or the taker's charge.
+  if (next.phase !== 'restart' || (after.kind !== 'direct' && after.kind !== 'indirect')) return false
+  const defending = after.team === 0 ? 1 : 0
+  return effectiveKeeper(previous, defending)?.id !== effectiveKeeper(next, defending)?.id
 }
 
 /**
@@ -216,7 +227,7 @@ export function createSync({
     if (!samePlay) clearPrediction()
     // Equal timestamps cannot form an interpolation interval.
     if (!latest || !samePlay || sameTick || tick - latest.tick > 15 ||
-        newlyPlaced(latest.restart, state.restart)) buffer = createBuffer()
+        newlyPlaced(latest, state)) buffer = createBuffer()
     matchId = id
     missingBase = false
     tickFloor = tick

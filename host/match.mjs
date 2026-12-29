@@ -1,0 +1,140 @@
+import { check, limiter, validateInput } from './protocol.mjs'
+
+function controls() {
+  return { seq: -1, tick: 0, ack: -1, pending: [], limit: limiter(60, 10), previous: null }
+}
+
+/**
+ * Each loaded match owns its clock, queues, event IDs and delta baselines.
+ * Seat order is locked by the lobby until this instance is discarded.
+ * @param {object} config
+ */
+export function createMatch({ simulation, createLoop, codec, config, seats, send, changed, failed, onStepMs }) {
+  const state = simulation.create(structuredClone(config))
+  const streams = [controls(), controls()]
+  const delivered = new Set()
+  let eventCount = 0
+  let lastEvent
+  let stopped = false
+  let paused = false
+
+  function input(side, command) {
+    check(!stopped && !paused, 'NOT_PLAYING', 'Wait for play to resume.')
+    const stream = streams[side]
+    stream.limit()
+    validateInput(command, state, stream.seq, stream.tick)
+    const queue = stream.pending
+    // Supersede an unsimulated movement, but preserve press and release order.
+    if (queue.at(-1)?.action === 'none') queue.pop()
+    check(queue.length < 8, 'RATE_LIMITED', 'Too many queued actions.')
+    queue.push(command)
+    stream.seq = command.seq
+    stream.tick = command.tick
+  }
+
+  function consume(stream) {
+    const command = stream.pending.shift()
+    if (!command) return null
+    stream.ack = command.seq
+    return command
+  }
+
+  function clear(side) {
+    streams[side].pending.length = 0
+    streams[side].previous = null
+  }
+
+  function replicate(full, target = null) {
+    const time = Date.now()
+    // The encoder needs the previous values even though step mutates in place.
+    const baseline = structuredClone(state)
+    streams.forEach((stream, side) => {
+      const player = seats[side]
+      if (!player?.socket || (target !== null && side !== target)) return
+      const packet = codec.encodeSnapshot(state, full ? null : stream.previous, stream.ack, time)
+      send(player.socket, packet)
+      stream.previous = baseline
+    })
+  }
+
+  function events() {
+    // Events are append-ordered. A sliding history can discard the oldest entries.
+    const first = state.events[eventCount - 1]?.id === lastEvent ? eventCount : 0
+    eventCount = state.events.length
+    lastEvent = state.events.at(-1)?.id
+    for (let i = first; i < eventCount; i++) {
+      const event = state.events[i]
+      if (delivered.has(event.id)) continue
+      delivered.add(event.id)
+      for (const player of seats) send(player?.socket, { v: 1, type: 'event', event })
+    }
+  }
+
+  function stop() {
+    stopped = true
+    loop.stop()
+  }
+
+  function publish(phase, period, score, regular) {
+    events()
+    const transition = phase !== state.phase || period !== state.period ||
+      score.some((goals, team) => goals !== state.score[team])
+    if (transition || (regular && state.tick % 3 === 0)) replicate(transition)
+    if (state.phase === 'fulltime') stop()
+    if (transition) changed(state.phase)
+  }
+
+  function step() {
+    if (stopped || paused) return
+    try {
+      const { phase, period } = state
+      const score = state.score.slice()
+      const inputs = streams.map(consume)
+      const connected = seats.map(player => Boolean(player?.socket))
+      const start = onStepMs && performance.now()
+      simulation.step(state, inputs, connected)
+      if (onStepMs) onStepMs(performance.now() - start)
+      publish(phase, period, score, true)
+    } catch {
+      stop()
+      failed()
+    }
+  }
+
+  const loop = createLoop({ hz: 60, step })
+  return {
+    state, input, clear, stop,
+    start() {
+      events()
+      replicate(true)
+      loop.start()
+    },
+    message(side, msg) {
+      check(!paused && !stopped, 'NOT_PLAYING', 'Wait for play to resume.')
+      const { phase, period } = state
+      const score = state.score.slice()
+      const result = simulation.message(state, side, msg)
+      publish(phase, period, score, false)
+      return result
+    },
+    restore(side) {
+      replicate(true, side)
+    },
+    pause(value) {
+      paused = value
+      clear(0)
+      clear(1)
+      if (!paused) replicate(true)
+    },
+    forfeit(winner) {
+      // Record the administrative winner without manufacturing a goal.
+      stop()
+      state.phase = 'fulltime'
+      state.events.push({ id: state.matchId + ':forfeit', tick: state.tick,
+        type: 'fulltime', team: winner, reason: 'forfeit' })
+      events()
+      replicate(true)
+      changed('fulltime')
+    }
+  }
+}

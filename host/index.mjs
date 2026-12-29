@@ -1,0 +1,417 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { createMatch } from './match.mjs'
+import { check, limiter, parse, Rejection, settingsPatch, tactics } from './protocol.mjs'
+
+const defaults = { halfSeconds: 360, knockout: false, weather: 'dry', stadium: 'Harbour' }
+const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+const graceMs = 45_000
+const directoryErrors = new Set(['INVALID_CODE', 'ROOM_EXPIRED', 'ROOM_FULL', 'INVALID_NICKNAME',
+  'INVALID_TOKEN', 'ALREADY_CONNECTED', 'RATE_LIMITED'])
+
+function send(socket, packet) {
+  if (socket?.readyState !== 1) return
+  if (socket.bufferedAmount > 2 ** 20) return socket.terminate()
+  socket.send(typeof packet === 'string' ? packet : JSON.stringify(packet))
+}
+
+function publicRoom(room) {
+  const { code, phase, settings, config } = room
+  const seats = room.seats.map(p => p && ({
+    nickname: p.nickname, connected: Boolean(p.socket), clubId: p.clubId,
+    ready: p.ready, loaded: p.loaded, swap: p.swap, rematch: p.rematch,
+    ...(p.lineup && { lineup: p.lineup })
+  }))
+  return { code, phase, settings, seats, ...(config && { matchId: config.matchId }) }
+}
+
+function broadcast(room, message) {
+  for (const p of room.seats) send(p?.socket, message)
+}
+
+function lobby(room) {
+  broadcast(room, { v: 1, type: 'lobby', room: publicRoom(room) })
+}
+
+function both(room) {
+  return room.seats.every(p => p?.socket)
+}
+
+function resetVotes(room) {
+  for (const p of room.seats) {
+    if (p) p.ready = p.loaded = p.swap = p.rematch = p.pause = false
+  }
+}
+
+/**
+ * Attach one authoritative host to an already mounted /ws server.
+ * A04 owns reservations. The room's seats are in playing order and may swap
+ * independently of directory slots. No directory credential goes on the wire.
+ * @param {object} deps
+ * @param {import('ws').WebSocketServer} deps.wss
+ * @param {{create:Function,step:Function,message:Function,lobbyMessage?:Function}} deps.simulation
+ * @param {Array<{id:string,players:object[]}>} deps.clubs
+ * @param {string} deps.rosterVersion
+ * @param {Function} deps.createLoop
+ * @param {Function} deps.createDirectory
+ * @param {{encodeSnapshot:Function}} deps.codec
+ * @param {object} [deps.recovery]
+ * @param {{testMode?:boolean,onStepMs?:(durationMs:number)=>void}} [deps.options]
+ * @returns {{close:()=>void,rooms:Map}} Server-local rooms, never exposed as a listing.
+ */
+export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, createDirectory,
+  codec, options = {} }) {
+  const directory = createDirectory({ now: () => Date.now(), ttlMs: 900_000, graceMs })
+  const rooms = new Map()
+  const tokens = new Map()
+  const clients = new Map()
+  const sources = new Map()
+
+  function qa(room) {
+    return options.testMode === true && room.seats.every(p => !p || p.local)
+  }
+
+  function welcome(p) {
+    tokens.delete(p.token)
+    p.token = randomBytes(32).toString('base64url')
+    tokens.set(p.token, p)
+    send(p.socket, { v: 1, type: 'welcome', token: p.token,
+      seat: p.room.seats.indexOf(p), room: publicRoom(p.room) })
+  }
+
+  function reserve(client, msg) {
+    if (msg.type === 'resume') {
+      const p = tokens.get(msg.token)
+      check(p && !p.socket && Date.now() < p.until, 'INVALID_TOKEN', 'Request a fresh invite.')
+      check(client.local || p.room.settings.halfSeconds >= 60, 'LOCAL_ONLY', 'Use the loopback server.')
+      p.credential = directory.resume(p.credential).token
+      p.until = null
+      p.local = client.local
+      p.socket = client.socket
+      client.player = p
+      welcome(p)
+      const room = p.room
+      if (room.match) room.match.restore(room.seats.indexOf(p))
+      if (room.phase === 'loading') send(p.socket, loadMessage(room))
+      for (const [seat, other] of room.seats.entries()) {
+        if (other?.until) send(p.socket, { v: 1, type: 'disconnect', seat, until: other.until })
+      }
+      lobby(room)
+      return
+    }
+
+    const creating = msg.type === 'create'
+    check(creating || msg.type === 'join', 'NOT_SEATED', 'Create, join or resume a room.')
+    const result = creating ? directory.create(msg.nickname) : directory.join(msg.code, msg.nickname)
+    const { code } = result.room
+    if (creating) {
+      if (rooms.has(code)) dispose(rooms.get(code), 'expired')
+      rooms.set(code, { code, phase: 'lobby', settings: { ...defaults }, seats: [null, null],
+        config: null, match: null, paired: false })
+    }
+    const room = rooms.get(code)
+    const p = {
+      room, credential: result.token, creator: creating, socket: client.socket, local: client.local,
+      nickname: result.room.seats[result.seat].nickname, clubId: clubs[result.seat].id, until: null, tacticsSeq: -1
+    }
+    client.player = p
+    room.seats[result.seat] = p
+    if (!creating) room.paired = true
+    if (!qa(room) && room.settings.halfSeconds < 60) room.settings.halfSeconds = defaults.halfSeconds
+    resetVotes(room)
+    welcome(p)
+    lobby(room)
+  }
+
+  function loadMessage(room) {
+    const { matchId, seed } = room.config
+    return { v: 1, type: 'load', matchId, seed, rosterVersion, room: publicRoom(room) }
+  }
+
+  function load(room, rematch) {
+    room.match?.stop()
+    room.match = null
+    room.phase = 'loading'
+    room.deadline = Date.now() + 30_000
+    room.config = { matchId: randomUUID(), seed: randomBytes(4).readUInt32BE(),
+      settings: { ...room.settings }, clubs: room.seats.map(p => p.clubId) }
+    for (const p of room.seats) {
+      p.tacticsSeq = -1
+      p.ready = true
+      p.loaded = p.rematch = p.swap = p.pause = false
+    }
+    if (rematch) room.seats.forEach(welcome)
+    broadcast(room, loadMessage(room))
+  }
+
+  function start(room) {
+    try {
+      room.match = createMatch({
+        config: { ...room.config, room: publicRoom(room) },
+        seats: room.seats, simulation, createLoop, codec, send,
+        onStepMs: qa(room) ? options.onStepMs : undefined,
+        changed(phase) {
+          room.phase = phase
+          lobby(room)
+        },
+        failed() { dispose(room, 'simulation failed') }
+      })
+      room.phase = room.match.state.phase
+      lobby(room)
+      room.match.start()
+    } catch {
+      dispose(room, 'simulation failed')
+    }
+  }
+
+  function reset(room) {
+    room.match?.stop()
+    room.match = room.config = null
+    for (const p of room.seats) if (p) p.tacticsSeq = -1
+    room.phase = 'lobby'
+    resetVotes(room)
+    lobby(room)
+  }
+
+  function configure(room, p, msg) {
+    check(room.phase === 'lobby', 'LOCKED', 'Match settings are locked.')
+    switch (msg.type) {
+      case 'settings': {
+        check(p.creator, 'FORBIDDEN', 'Only the creator can change settings.')
+        const patch = settingsPatch(msg.settings, qa(room))
+        if (Object.keys(patch).some(k => room.settings[k] !== patch[k])) resetVotes(room)
+        Object.assign(room.settings, patch)
+        break
+      }
+      case 'choose':
+        check(clubs.some(c => c.id === msg.clubId), 'INVALID_CLUB', 'Choose a listed club.')
+        if (p.clubId !== msg.clubId) {
+          resetVotes(room)
+          p.lineup = null
+        }
+        p.clubId = msg.clubId
+        break
+      case 'swap':
+        check(both(room))
+        p.swap = !p.swap
+        if (room.seats.every(player => player.swap)) {
+          room.seats.reverse()
+          resetVotes(room)
+          room.seats.forEach(welcome)
+        }
+        break
+      case 'ready':
+        check(typeof msg.ready === 'boolean' && both(room), 'NOT_READY', 'Wait for both seats.')
+        check(room.seats[0].clubId !== room.seats[1].clubId, 'SAME_CLUB', 'Choose different clubs.')
+        p.ready = msg.ready
+        if (room.seats.every(player => player.ready)) return load(room, false)
+        break
+    }
+    lobby(room)
+  }
+
+  function route(client, msg) {
+    if (msg.type === 'ping') {
+      check(Number.isFinite(msg.time))
+      return send(client.socket, { v: 1, type: 'pong', time: msg.time })
+    }
+    const p = client.player
+    if (!p) {
+      let source = sources.get(client.address)
+      if (!source) {
+        source = { limit: limiter(5, 12) }
+        sources.set(client.address, source)
+      }
+      source.used = Date.now()
+      source.limit()
+      return reserve(client, msg)
+    }
+    const { room } = p
+    const seat = room.seats.indexOf(p)
+    const { match, phase } = room
+    const active = match && phase !== 'fulltime' && phase !== 'forfeit'
+    switch (msg.type) {
+      case 'settings': case 'choose': case 'swap': case 'ready':
+        return configure(room, p, msg)
+      case 'loaded':
+        check(phase === 'loading' && msg.matchId === room.config.matchId, 'STALE_MATCH', 'Check the load ID.')
+        p.loaded = true
+        if (both(room) && room.seats.every(player => player.loaded)) return start(room)
+        return lobby(room)
+      case 'input':
+        check(active, 'NOT_PLAYING', 'Wait for the match.')
+        return match.input(seat, msg.command)
+      case 'tactics': {
+        check(active || phase === 'lobby', 'LOCKED', 'Wait for the lobby or match.')
+        const club = clubs.find(c => c.id === p.clubId)
+        const lineup = tactics(msg, room.config?.matchId ?? null, p.tacticsSeq, club, match?.state, seat)
+        if (lineup) {
+          // Give C17 a mutable public projection, never socket or token references.
+          const view = structuredClone(publicRoom(room))
+          view.seats[seat].tacticsSeq = p.tacticsSeq
+          const result = simulation.lobbyMessage?.(view, seat, msg)
+          check(result?.ok !== false, 'INVALID_LINEUP', result?.reason || 'Check the starting lineup.')
+          const updated = view.seats[seat]
+          p.lineup = result?.ok ? updated.lineup : lineup
+          p.tacticsSeq = result?.ok ? updated.tacticsSeq : msg.seq
+          resetVotes(room)
+          return lobby(room)
+        }
+        p.tacticsSeq = msg.seq
+        const result = match.message(seat, msg)
+        check(result?.ok !== false, 'INVALID_TACTICS', result?.reason || 'Change unavailable.')
+        return
+      }
+      case 'skip':
+        check(active, 'NOT_PLAYING', 'Wait for the match.')
+        return match.message(seat, msg)
+      case 'pause':
+        check(active && both(room))
+        p.pause = !p.pause
+        if (phase === 'paused' || room.seats.every(player => player.pause)) {
+          const paused = phase !== 'paused'
+          match.pause(paused)
+          room.phase = paused ? 'paused' : match.state.phase
+          if (!paused) for (const player of room.seats) player.pause = false
+        }
+        return lobby(room)
+      case 'rematch':
+        check(phase === 'fulltime' && both(room))
+        p.rematch = true
+        if (room.seats.every(player => player.rematch)) return load(room, true)
+        return lobby(room)
+      case 'changeTeams':
+        check(['fulltime', 'forfeit', 'loading'].includes(phase) || (room.paired && !room.seats[1 - seat]))
+        if (!room.seats[1 - seat]) {
+          // A04 permanently seals a paired invite. Return the survivor to a fresh lobby.
+          dispose(room, null)
+          return reserve(client, { type: 'create', nickname: p.nickname })
+        }
+        return reset(room)
+      case 'forfeit':
+        check(phase === 'forfeit' && !room.seats[1 - seat])
+        return match.forfeit(seat)
+      case 'leave':
+        return release(p, true)
+      default:
+        throw new Rejection('ALREADY_SEATED', 'Leave your current room first.')
+    }
+  }
+
+  function detach(p) {
+    if (p.socket) clients.get(p.socket).player = null
+    p.socket = null
+  }
+
+  function forget(p) {
+    tokens.delete(p.token)
+    detach(p)
+    try { directory.leave(p.credential) } catch (error) {
+      if (error.code !== 'INVALID_TOKEN') throw error // already swept
+    }
+  }
+
+  function dispose(room, reason) {
+    room.match?.stop()
+    rooms.delete(room.code)
+    if (reason) broadcast(room, { v: 1, type: 'closed', reason })
+    for (const p of room.seats) if (p) forget(p)
+  }
+
+  function release(p, intentional) {
+    const { room } = p
+    const seat = room.seats.indexOf(p)
+    if (intentional) send(p.socket, { v: 1, type: 'closed', reason: 'left' })
+    forget(p)
+    room.seats[seat] = null
+    if (!room.seats[1 - seat]) return dispose(room, 'empty')
+    if (!room.match) return reset(room)
+    if (room.phase === 'fulltime') return lobby(room)
+    room.match.stop()
+    room.phase = 'forfeit'
+    if (intentional) return room.match.forfeit(1 - seat)
+    lobby(room)
+  }
+
+  function disconnected(client) {
+    const p = client.player
+    if (!p) return
+    const room = p.room
+    const seat = room.seats.indexOf(p)
+    detach(p)
+    p.until = Date.now() + graceMs
+    try { directory.disconnect(p.credential) } catch (error) {
+      if (error.code !== 'INVALID_TOKEN') throw error
+      return release(p, false)
+    }
+    room.match?.clear(seat)
+    if (room.phase === 'paused') {
+      room.phase = room.match.state.phase
+      room.match.pause(false)
+    }
+    for (const other of room.seats) if (other) other.pause = other.swap = other.rematch = false
+    if (room.phase === 'lobby') resetVotes(room)
+    if (room.phase === 'loading') p.loaded = false
+    broadcast(room, { v: 1, type: 'disconnect', seat, until: p.until })
+    lobby(room)
+  }
+
+  // Keep the host deadline independently. A04 may already have expired a
+  // credential during a lookup before this sweep.
+  function sweep() {
+    const now = Date.now()
+    directory.sweep()
+    for (const room of rooms.values()) {
+      if (!directory.get(room.code)) {
+        dispose(room, 'expired')
+        continue
+      }
+      for (const p of room.seats) if (p?.until && p.until <= now) release(p, false)
+      if (room.phase === 'loading' && room.deadline <= now) {
+        broadcast(room, { v: 1, type: 'error', code: 'LOAD_TIMEOUT', message: 'Load timed out. Ready up again.' })
+        reset(room)
+      }
+    }
+    for (const [address, entry] of sources) if (now - entry.used > 10_000) sources.delete(address)
+  }
+
+  function connection(socket, request) {
+    const address = request?.socket?.remoteAddress
+    const client = { socket, address, local: loopback.has(address), player: null }
+    clients.set(socket, client)
+    const limit = limiter(100, 120)
+    function message(data, binary) {
+      try {
+        limit()
+        route(client, parse(data, binary))
+      } catch (error) {
+        if (error instanceof Rejection || directoryErrors.has(error?.code)) {
+          send(socket, { v: 1, type: 'error', code: error.code, message: error.message })
+        } else {
+          send(socket, { v: 1, type: 'error', code: 'INVALID_MESSAGE', message: 'Check the v1 request.' })
+        }
+      }
+    }
+    function close() {
+      socket.off('message', message)
+      disconnected(client)
+      clients.delete(socket)
+    }
+    socket.on('message', message)
+    socket.once('close', close)
+    socket.on('error', () => socket.terminate())
+  }
+
+  const timer = setInterval(sweep, 250)
+  timer.unref()
+  wss.on('connection', connection)
+  return {
+    rooms,
+    close() {
+      wss.off('connection', connection)
+      clearInterval(timer)
+      for (const room of rooms.values()) dispose(room, 'shutdown')
+      for (const socket of clients.keys()) socket.close()
+      sources.clear()
+    }
+  }
+}

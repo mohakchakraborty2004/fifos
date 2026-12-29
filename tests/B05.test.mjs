@@ -1,0 +1,346 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { createHost } from '../host/index.mjs'
+import { createDirectory } from '../rooms/index.mjs'
+import { createLoop } from '../runtime/index.mjs'
+import { clubs, rosterVersion } from '../roster/index.mjs'
+import { samples } from '../contracts/samples.mjs'
+
+// In-process WebSocket boundary. Exercise A02 via advance() and A04 with real
+// credentials. Only the simulation and snapshot encoder are contract fixtures.
+function setup(t, options = {}) {
+  const wss = new EventEmitter()
+  const loops = [], steps = [], messages = [], configs = []
+  const simulation = {
+    create(config) {
+      configs.push(config)
+      const { room, ...match } = config
+      return { ...samples().live, ...match, tick: 0, clock: 0 }
+    },
+    step(state, inputs, connected) {
+      state.tick++
+      steps.push({ state, inputs, connected })
+      for (const [seat, command] of inputs.entries()) {
+        if (command) state.players[seat * 11].pos.x += command.move.x
+      }
+    },
+    message(state, seat, msg) { messages.push({ state, seat, msg }) }
+  }
+  const codec = {
+    encodeSnapshot(state, previous, ack, serverTime) {
+      if (!previous) return { v: 1, type: 'snapshot', state, ack, serverTime }
+      const { tick, matchId, players } = state
+      return { v: 1, type: 'delta', matchId, tick, baseTick: previous.tick, patch: { players }, ack, serverTime }
+    }
+  }
+  const host = createHost({ wss, simulation, clubs, rosterVersion, codec, createDirectory, options,
+    createLoop(config) {
+      assert.equal(config.hz, 60)
+      const loop = createLoop(config)
+      return { ...loop, start() { loops.push(loop) } }
+    }
+  })
+  t.after(() => host.close())
+
+  function connect(address = '127.0.0.1') {
+    const socket = new EventEmitter()
+    const received = []
+    socket.readyState = 1
+    socket.send = frame => received.push(JSON.parse(frame))
+    socket.close = () => {
+      socket.readyState = 3
+      socket.emit('close')
+    }
+    wss.emit('connection', socket, { socket: { remoteAddress: address } })
+    return {
+      received, close: socket.close,
+      last: type => received.findLast(m => m.type === type),
+      post(type, data) {
+        socket.emit('message', Buffer.from(JSON.stringify({ v: 1, type, ...data })), false)
+        return received.at(-1)
+      }
+    }
+  }
+
+  function pair(address) {
+    const a = connect(address), b = connect(address)
+    a.post('create', { nickname: 'Ada' })
+    const code = a.last('welcome').room.code
+    b.post('join', { code: ' ' + code.toLowerCase() + ' ', nickname: 'Bea' })
+    assert.equal(b.last('welcome').seat, 1)
+    function load() {
+      a.post('ready', { ready: true })
+      b.post('ready', { ready: true })
+      assert.deepEqual(a.last('load'), b.last('load'))
+      const { matchId } = a.last('load')
+      a.post('loaded', { matchId })
+      b.post('loaded', { matchId })
+      return matchId
+    }
+    return { a, b, code, load }
+  }
+  return { host, pair, connect, loops, steps, messages, configs, simulation }
+}
+
+function input(matchId, overrides = {}) {
+  return { command: { ...samples().command, matchId, tick: 1, seq: 1, ...overrides } }
+}
+
+test('two active rooms advance independently, with seat-local input and 20 Hz deltas', t => {
+  const { pair, loops, steps, host } = setup(t)
+  const one = pair(), two = pair()
+  one.a.post('settings', { settings: { weather: 'rain' } })
+  const id = one.load(), other = two.load()
+  assert.equal(host.rooms.size, 2)
+  assert.notEqual(id, other)
+  const before = one.a.last('snapshot').state
+  assert.deepEqual(before, one.b.last('snapshot').state)
+  assert.equal(before.settings.weather, 'rain')
+  assert.equal(two.a.last('snapshot').state.settings.weather, 'dry')
+  one.a.post('input', input(id))
+  two.b.post('input', input(other, { move: { x: -1, z: 0 } }))
+  loops[0].advance(1 / 60)
+  loops[1].advance(3 / 60)
+  loops[0].advance(5 / 60)
+  assert.deepEqual(steps[0].inputs, [input(id).command, null])
+  assert.deepEqual(steps[1].inputs, [null, input(other, { move: { x: -1, z: 0 } }).command])
+  assert.ok(steps.slice(2).every(s => s.inputs.every(c => c === null)))
+  assert.equal(steps[0].state.tick, 6)
+  assert.equal(steps[1].state.tick, 3)
+  assert.equal(steps[0].state.players[0].pos.x, before.players[0].pos.x + 1)
+  assert.equal(steps[1].state.players[0].pos.x, before.players[0].pos.x)
+  assert.deepEqual(one.a.received.filter(m => m.type === 'delta').map(d => [d.baseTick, d.tick]), [[0, 3], [3, 6]])
+  assert.equal(one.a.last('delta').ack, 1)
+  assert.equal(one.b.last('delta').ack, -1)
+  assert.equal(two.b.last('delta').ack, 1)
+  assert.equal(two.a.last('delta').matchId, other)
+  assert.ok(!JSON.stringify(one.a.received).includes(one.b.last('welcome').token))
+})
+
+test('forged writes, extra fields, stale inputs, duplicate actions and bursts never reach the simulation', t => {
+  const { pair, loops, steps, messages } = setup(t)
+  const room = pair()
+  const id = room.load()
+  const { a } = room
+  for (const [type, data] of [
+    ['score', { score: [9, 0] }], ['snapshot', { state: { score: [9, 0] } }],
+    ['input', { ...input(id), seat: 1 }], ['input', input(id, { team: 1 })],
+    ['input', input(id, { playerId: clubs[1].xi[0] })], ['input', input(id, { score: [9, 0] })],
+    ['input', input(id, { move: { x: 1, z: 0, team: 1 } })], ['input', input(id, { tick: 900 })],
+    ['input', input('wrong')], ['skip', { team: 1 }], ['forfeit', {}],
+    ['tactics', { matchId: id, seq: 1, score: [8, 0] }]
+  ]) assert.equal(a.post(type, data).type, 'error', type)
+  loops[0].advance(1 / 60)
+  assert.deepEqual(steps[0].inputs, [null, null])
+  assert.deepEqual(steps[0].state.score, [0, 0])
+  assert.equal(messages.length, 0)
+  a.post('input', input(id))
+  assert.equal(a.post('input', input(id)).code, 'STALE_SEQ')
+  for (let seq = 2; seq <= 30; seq++) a.post('input', input(id, { seq, action: 'none' }))
+  assert.equal(a.last('error').code, 'RATE_LIMITED')
+  loops[0].advance(3 / 60)
+  assert.equal(steps.filter(s => s.inputs[0]?.action === 'through').length, 1)
+  assert.ok(steps.every(s => s.inputs[1] === null))
+})
+
+test('loading barrier, mutual swap, creator settings and shared pause', t => {
+  const { pair, loops, configs } = setup(t)
+  const { a, b } = pair()
+  a.post('swap')
+  assert.equal(a.last('welcome').seat, 0)
+  b.post('swap')
+  assert.equal(a.last('welcome').seat, 1)
+  assert.equal(b.post('settings', { settings: { halfSeconds: 240 } }).code, 'FORBIDDEN')
+  b.post('ready', { ready: true })
+  a.post('settings', { settings: { halfSeconds: 240 } })
+  assert.equal(b.last('lobby').room.seats[0].ready, false)
+  a.post('ready', { ready: true })
+  b.post('ready', { ready: true })
+  const { matchId } = b.last('load')
+  a.post('loaded', { matchId })
+  assert.equal(a.post('settings', { settings: {} }).code, 'LOCKED')
+  assert.equal(b.post('loaded', { matchId: 'stale' }).code, 'STALE_MATCH')
+  assert.equal(loops.length, 0)
+  b.post('loaded', { matchId })
+  assert.deepEqual(configs[0].clubs, ['VGR', 'CBA'])
+  a.post('pause')
+  loops[0].advance(0.05)
+  assert.equal(b.last('delta').tick, 3)
+  b.post('pause')
+  loops[0].advance(0.05)
+  assert.equal(b.last('delta').tick, 3)
+  a.post('pause')
+  loops[0].advance(0.05)
+  assert.equal(b.last('delta').tick, 6)
+})
+
+test('two successive drops delegate to AI, rotate tokens, and restore only the original seat', t => {
+  const { pair, connect, loops, steps } = setup(t)
+  const room = pair()
+  const matchId = room.load()
+  let client = room.b
+  for (let seq = 1; seq <= 2; seq++) {
+    const { token } = client.last('welcome')
+    client.post('input', input(matchId, { seq }))
+    const now = Date.now()
+    client.close()
+    assert.ok(room.a.last('disconnect').until >= now + 45_000)
+    assert.equal(connect().post('join', { code: room.code, nickname: 'third' }).code, 'ROOM_FULL')
+    loops[0].advance(1 / 60)
+    assert.deepEqual(steps.at(-1).connected, [true, false])
+    assert.deepEqual(steps.at(-1).inputs, [null, null])
+    client = connect()
+    client.post('resume', { token })
+    assert.equal(client.last('welcome').seat, 1)
+    assert.notEqual(client.last('welcome').token, token)
+    assert.equal(client.last('snapshot').state.tick, steps.length)
+    assert.equal(connect().post('resume', { token }).code, 'INVALID_TOKEN')
+    loops[0].advance(1 / 60)
+    assert.deepEqual(steps.at(-1).connected, [true, true])
+  }
+})
+
+test('the forfeit decision survives directory expiry without allowing a replacement', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 })
+  const { pair, connect, host } = setup(t)
+  const room = pair()
+  room.load()
+  const { token } = room.b.last('welcome')
+  room.b.close()
+  t.mock.timers.tick(44_999)
+  assert.equal(room.a.post('forfeit').type, 'error')
+  t.mock.timers.tick(1)
+  assert.equal(room.a.last('lobby').room.phase, 'forfeit')
+  assert.equal(connect().post('resume', { token }).code, 'INVALID_TOKEN')
+  assert.equal(connect().post('join', { code: room.code, nickname: 'third' }).code, 'ROOM_EXPIRED')
+  room.a.post('forfeit')
+  assert.equal(room.a.last('event').event.team, 0)
+  assert.equal(room.a.last('snapshot').state.phase, 'fulltime')
+  assert.deepEqual(room.a.last('snapshot').state.score, [0, 0])
+  room.a.post('changeTeams')
+  assert.notEqual(room.a.last('welcome').room.code, room.code)
+  room.a.post('leave')
+  assert.equal(host.rooms.size, 0)
+})
+
+test('lineups use the seat roster, clear ready and club preferences, and stay distinct from match tactics', t => {
+  const { pair, configs, messages, simulation } = setup(t)
+  const { a, b, load } = pair()
+  const { xi, formation } = clubs[0]
+  const lineup = { xi, formation, width: 'balanced' }
+  const msg = { matchId: null, seq: 1, ...lineup }
+  let calls = 0
+  simulation.lobbyMessage = (view, seat, update) => {
+    calls++
+    assert.equal(view.phase, 'lobby')
+    assert.equal(seat, 0)
+    assert.equal(view.seats[0].token, undefined)
+    assert.deepEqual(update.xi, xi)
+    view.seats[seat].lineup = lineup
+    view.seats[seat].tacticsSeq = update.seq
+    return { ok: true }
+  }
+  b.post('ready', { ready: true })
+  assert.equal(a.post('tactics', { ...msg, xi: xi.toReversed() }).code, 'INVALID_LINEUP')
+  assert.equal(b.post('tactics', msg).code, 'INVALID_LINEUP')
+  a.post('tactics', msg)
+  assert.equal(a.post('tactics', msg).code, 'STALE_SEQ')
+  assert.equal(b.last('lobby').room.seats[1].ready, false)
+  assert.deepEqual(b.last('lobby').room.seats[0].lineup, lineup)
+  a.post('choose', { clubId: clubs[1].id })
+  assert.equal(b.last('lobby').room.seats[0].lineup, undefined)
+  a.post('choose', { clubId: clubs[0].id })
+  a.post('tactics', { ...msg, seq: 2 })
+  assert.equal(calls, 2)
+  const matchId = load()
+  assert.equal(configs[0].lineups, undefined)
+  assert.equal(configs[0].room.matchId, matchId)
+  assert.deepEqual(configs[0].room.seats[0].lineup, lineup)
+  assert.deepEqual(Object.keys(configs[0].room.seats[0]).sort(),
+    ['clubId', 'connected', 'lineup', 'loaded', 'nickname', 'ready', 'rematch', 'swap'])
+  assert.ok(configs[0].room.seats.every(seat => seat.loaded))
+  const update = { matchId, seq: 1, formation, width: 'wide' }
+  assert.equal(a.post('tactics', { ...update, matchId: 'old' }).code, 'STALE_MATCH')
+  assert.equal(a.post('tactics', { ...update, seat: 1 }).type, 'error')
+  assert.equal(a.post('tactics', { matchId, seq: 1, outId: clubs[1].xi[1], inId: xi[1] }).code, 'INVALID_SUB')
+  a.post('tactics', update)
+  assert.equal(a.post('tactics', update).code, 'STALE_SEQ')
+  b.post('skip')
+  assert.deepEqual(messages.map(m => [m.seat, m.msg.type]), [[0, 'tactics'], [1, 'skip']])
+})
+
+test('reliable events, major snapshots, two votes, fresh rematch tokens and stale match rejection', t => {
+  const { pair, loops, simulation, connect } = setup(t)
+  const { a, b, load } = pair()
+  const original = a.last('welcome').token
+  const matchId = load()
+  simulation.step = state => {
+    if (++state.tick === 1) {
+      state.score[0]++
+      state.phase = 'goal'
+      const event = { type: 'goal', tick: 1, team: 0, id: matchId + ':1' }
+      state.events.push(event, event)
+    } else state.phase = 'fulltime'
+  }
+  loops[0].advance(0.1)
+  assert.equal(a.received.filter(m => m.type === 'event').length, 1)
+  assert.deepEqual(a.last('event'), b.last('event'))
+  assert.deepEqual(a.last('snapshot').state.score, [1, 0])
+  assert.equal(a.last('snapshot').state.tick, 2)
+  a.post('rematch')
+  assert.equal(a.last('load').matchId, matchId)
+  b.post('rematch')
+  const { matchId: next } = a.last('load')
+  assert.notEqual(next, matchId)
+  assert.notEqual(a.last('welcome').token, original)
+  a.post('loaded', { matchId: next })
+  b.post('loaded', { matchId: next })
+  assert.equal(loops.length, 2)
+  assert.equal(a.post('input', input(matchId)).code, 'STALE_MATCH')
+  assert.deepEqual(a.last('snapshot').state.score, [0, 0])
+  a.close()
+  const other = connect()
+  assert.equal(other.post('resume', { token: original }).code, 'INVALID_TOKEN')
+  other.post('resume', { token: a.last('welcome').token })
+  assert.equal(other.last('snapshot').state.matchId, next)
+})
+
+test('QA timing and short halves require explicit test mode and both peers on loopback', t => {
+  const timings = []
+  const { pair, loops } = setup(t, { testMode: true, onStepMs: ms => timings.push(ms) })
+  const local = pair(), remote = pair('192.0.2.1')
+  const short = { settings: { halfSeconds: 15 } }
+  assert.equal(remote.a.post('settings', short).type, 'error')
+  local.a.post('settings', short)
+  local.load()
+  remote.load()
+  assert.equal(local.b.last('snapshot').state.settings.halfSeconds, 15)
+  assert.equal(remote.b.last('snapshot').state.settings.halfSeconds, 360)
+  loops.forEach(loop => loop.advance(0.05))
+  assert.equal(timings.length, 3)
+  assert.ok(timings.every(ms => ms >= 0))
+  assert.equal(setup(t).pair().a.post('settings', short).type, 'error')
+})
+
+test('load timeout, voluntary quit and both players lost are distinct', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 })
+  const { pair, host } = setup(t)
+  const { a, b, load } = pair()
+  a.post('ready', { ready: true })
+  b.post('ready', { ready: true })
+  t.mock.timers.tick(30_000)
+  assert.equal(a.last('error').code, 'LOAD_TIMEOUT')
+  assert.equal(a.last('lobby').room.phase, 'lobby')
+  load()
+  a.post('leave')
+  assert.equal(b.last('event').event.reason, 'forfeit')
+  assert.equal(b.last('event').event.team, 1)
+  b.post('leave')
+  const second = pair()
+  second.load()
+  second.a.close()
+  second.b.close()
+  t.mock.timers.tick(45_000)
+  assert.equal(host.rooms.size, 0)
+})

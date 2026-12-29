@@ -225,3 +225,56 @@ export async function playPracticeSlide(seed=42,record) {
     broadcast.dispose()
   }
 }
+
+/** Standard pad, broadcast camera and one-seat opening. Right-stick angle is
+ * clockwise from screen right. Left axes invert the 15% radial dead zone. */
+export async function playCurvedShot(seed=42,record) {
+  const THREE = await import('three')
+  const {createCamera} = await import('../camera/index.mjs')
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {createInput} = await import('../input/index.mjs')
+  const drill = createPractice({seed})
+  const camera = new THREE.PerspectiveCamera(20,16/9,.2,300)
+  const broadcast = createCamera(THREE,camera)
+  const s = drill.getState()
+  let pad,attacking=true,shot,dive,save,bend=0
+  const input = createInput({target:Object.assign(new EventTarget(),{navigator:{getGamepads:()=>[pad]}})})
+  const keeper = s.players.find(p => p.team===1 && p.position==='GK')
+  try {
+    for (let tick=1;tick<=210 && s.phase==='live';tick++) {
+      broadcast.update(s,1/60,0)
+      const angle = (tick<=45 ? 50 : -56)*Math.PI/180
+      const scale = tick>=19 && tick<=45 ? .85+.15/Math.hypot(.25,.4) : 0
+      pad = {axes:[.25*scale,.4*scale,Math.cos(angle),Math.sin(angle)],buttons:[]}
+      if (tick>=3 && tick<45) pad.buttons[3]={pressed:true}
+      if (tick>=78 && tick<120) {
+        pad.buttons[5]={pressed:true}
+        pad.buttons[1]={pressed:true}
+      }
+      const forward = camera.getWorldDirection(new THREE.Vector3())
+      const command = input.sample({tick,matchId:s.matchId,attacking,forward})
+      drill.step(command)
+      record?.(command,s)
+      if (tick%3===0) {
+        const side = s.restart?.team ?? s.possession ?? s.lastTouch?.team
+        if (side!=null) attacking = side===0
+      }
+      if (tick===120 && s.lastTouch?.tick===tick && s.lastTouch.kind==='placed') {
+        shot = {player:s.lastTouch.playerId,pos:{...s.ball.pos},vel:{...s.ball.vel},spinY:s.ball.spin.y}
+      }
+      if (!shot) continue
+      if (!dive && keeper.keeper?.mode==='dive') dive = tick
+      if (s.lastTouch.tick>120) {
+        if (s.lastTouch.save) save = structuredClone(s.lastTouch)
+        break
+      }
+      // Signed distance to the horizontal launch line before another touch.
+      const {x,z} = shot.vel
+      bend = (x*(s.ball.pos.z-shot.pos.z)-z*(s.ball.pos.x-shot.pos.x))/Math.hypot(x,z)
+    }
+    return {shot,bend,dive,save,score:[...s.score]}
+  } finally {
+    input.dispose()
+    broadcast.dispose()
+  }
+}

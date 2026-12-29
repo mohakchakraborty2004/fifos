@@ -107,13 +107,57 @@ for (const moving of [false,true]) for (const z of [-.13,.13]) {
     skip:pending && 'integration/simulation.mjs pending'
   }, async t => {
     const {inspectPass} = await import('../sim-qa/skins.mjs')
-    const result = await inspectPass(42,moving,z)
-    t.diagnostic(JSON.stringify(result))
-    assert.ok(result.drift<=1e-6,`support foot drift ${result.drift} m`)
-    for (const {name,floor,distance} of result.surfaces) {
-      assert.ok(floor>=-.001,`${name} floor ${floor} m`)
-      assert.ok(Math.abs(distance-.11)<=.005,`${name} expected .110 ± .005 m, actual ${distance} m`)
+    const {rates} = await inspectPass(42,moving,z)
+    t.diagnostic(JSON.stringify(rates))
+    for (const result of rates) {
+      const label = result.fps+'fps '+result.foot
+      assert.ok(result.drift<=1e-6,label+' support foot drift '+result.drift+' m')
+      assert.ok(result.warp<=.26,label+' peak ankle displacement '+result.warp+' m/tick')
+      for (const {name,floor,distance} of result.surfaces) {
+        assert.ok(floor>=-.001,label+' '+name+' floor '+floor+' m')
+        assert.ok(Math.abs(distance-.11)<=.005,label+' '+name+' expected .110 ± .005 m, actual '+distance+' m')
+      }
+      if (!moving) assert.ok(Math.abs(result.toe-.159)<=.01,label+' toe distance '+result.toe+' m')
     }
-    if (!moving) assert.ok(Math.abs(result.toe-.159)<=.01,`toe distance ${result.toe} m`)
+  })
+}
+
+for (const sign of [-1,1]) {
+  test(`D02 ground slip start, sprint, cut Z${sign}, brake seed=42`, {
+    skip:pending && 'integration/simulation.mjs pending'
+  }, async t => {
+    const {inspectStride} = await import('../sim-qa/stride.mjs')
+    const reports = await inspectStride(42,sign)
+    t.diagnostic(JSON.stringify(reports))
+    for (const {fps,stages} of reports) {
+      for (const [phase,stage] of Object.entries(stages)) {
+        const label = fps+'fps '+phase+' '+JSON.stringify(stage)
+        assert.ok(stage.locked>stage.plants/2,'expected a majority of grounded samples below 1 mm, '+label)
+        assert.ok(stage.worst.slip<.01,'grounded foot moved at least 1 cm, '+label)
+      }
+    }
+  })
+}
+
+for (const z of [-3.25,-1.5,1.5,3.25]) {
+  test(`D02 glove surface Z=${z} seed=20260064`, {
+    skip:pending && 'integration/simulation.mjs pending'
+  }, async t => {
+    const {inspectGloves} = await import('../sim-qa/gloves.mjs')
+    const reports = await inspectGloves(20260064,z)
+    t.diagnostic(JSON.stringify(reports))
+    const reachable = Math.abs(z)<2
+    for (const {fps,save,score,levels} of reports) {
+      assert.equal(!!save,reachable)
+      assert.deepEqual(score,reachable ? [0,0] : [1,0])
+      for (const level of levels) {
+        const label = fps+'fps '+JSON.stringify(level)
+        if (!reachable) assert.ok(level.closest>0,'glove touched an unsaved shot '+label)
+        // 30 Hz can skip an even-numbered impact. Never compare a post-save
+        // pose to the earlier ball centre in that case.
+        else if (fps!==30 || save%2===1) assert.ok(Math.abs(level.gap)<=.025,'expected glove within 25 mm '+label)
+        assert.ok(level.peakStep<=.26,'glove step exceeded .26 m/tick '+label)
+      }
+    }
   })
 }

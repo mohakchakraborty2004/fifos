@@ -280,6 +280,9 @@ async function recover(open, peers) {
   assert.equal(resumed.seat, guest.seat)
   assert.equal(resumed.state.matchId, home.state.matchId)
   assert.ok(resumed.state.tick > before)
+  if (guest.revision !== undefined) {
+    assert.ok(resumed.revision > guest.revision, 'resume lost the seat revision')
+  }
   resumed.seq = Math.max(guest.seq, resumed.ack)
   peers[1] = resumed
   await until(peers, 'resume shared tick', () => [...resumed.frames.keys()].some(t => home.frames.has(t)))
@@ -333,7 +336,12 @@ async function rematch(peers, oldCommand) {
   const stale = { ...oldCommand, seq: 10000, tick: a.state.tick }
   a.send('input', { command: stale })
   await until(peers, 'reject prior match input', () => a.errors.includes('STALE_MATCH'))
+  // Keep sampling through loss of a disposable movement frame.
   const valid = a.command({ move: { x: 1, z: 0 } })
+  for (let i = 0; i < 4 && a.ack < valid.seq; i++) {
+    await sleep(34)
+    a.command({ move: { x: 1, z: 0 } })
+  }
   await until(peers, 'fresh command after old match', () => a.ack >= valid.seq)
   assert.ok(a.ack < stale.seq, 'acknowledged input from prior match')
   compare(peers)

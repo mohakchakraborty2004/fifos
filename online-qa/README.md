@@ -14,6 +14,8 @@ export FIFOS_QA_CHROMIUM="$(command -v chromium)"
 node --test tests/D01.test.mjs
 ```
 
+On headless Linux with Chromium and no working X display, run the last
+command under `xvfb-run -a` so WebGL can initialize before the app connects.
 If Playwright manages Chromium, omit FIFOS_QA_CHROMIUM. With no QA URL the
 suite skips every integration test. A missing host at a configured URL fails.
 For targeted runs use e.g. `node --test --test-name-pattern='rooms|journey' tests/D01.test.mjs`.
@@ -35,15 +37,32 @@ Allow several minutes for full matches, the 45-second grace and browser starts.
   15-second halves. Only url is required. The driver sends real commands from
   both clients. At first load and rematch it compares 60 samples through tick
   180, checking the frozen match clock, player positions and kickoff restart.
+  The home side charges a curling kickoff shot for 0.9 seconds. The away
+  side covers the flank and calls its keeper out. A deflection can beat the
+  dive. Both sides then chase possession and aim open-play shots at the far
+  post. A blocked or saved shot can produce a scoreless run on a healthy
+  server. Inspect `shot.path` (ball XYZ and keeper XZ), `shot.contacts`,
+  `openPlayAttempts` and `openPlayShots` to distinguish these outcomes.
   It cannot set scores or arrange player positions. A run missing
-  a contested tackle or goal fails its coverage check even if rematch worked.
+  a pair of tackle outcomes, a goal, or nonempty statistics for both sides
+  fails its coverage check even if rematch worked.
   Compare diagnostics by match ID, server seed, action sequence and event tick.
   These identify a run. Repeating the CLI can produce a different seed.
 - `testLobby({url,browser})` uses two independent app pages, forms and B04
-  keyboard bindings through acknowledged movement and actions. Separately,
+  keyboard bindings through acknowledged movement and actions. The
+  `real lobby` test uses two Chromium processes. It holds D/A, taps J for
+  150 ms then immediately K for 250 ms, and requires one press and release
+  per key on each socket. Separately,
   `playwrightTransport(browser)` runs the full protocol journey through native
-  Chromium sockets in independent contexts with application scripts blocked.
+  Chromium sockets in independent contexts using the server's own
+  `/contracts/index.mjs` as a same-origin document.
   That check exercises rematch messages without clicking the Rematch button.
+- The `direct browser` test uses two independent 1280×720 Chromium processes
+  on the real UI. It holds D/A and J for 320 ms then observes ten seconds of
+  normal gameplay. CDP measures outgoing input bursts and gaps. No network
+  impairment or intentional retry is active. Each player must release once,
+  see one identical kickoff pass, and receive no input rejections. Queue
+  rejections are counted separately from other RATE_LIMITED errors.
 - Set `FIFOS_QA_SKIP_REPLAY=1` to send two staggered skip votes during the
   first goal hold. The normal run requires a kickoff event 180 ticks after
   the goal. The skip run requires both votes and an earlier kickoff.
@@ -53,15 +72,38 @@ Allow several minutes for full matches, the 45-second grace and browser starts.
 All traffic stays on this machine. The 50, 100 and 180 ms profiles simulate
 delay with seeded jitter of ±20% per leg. Each message has a 2% simulated
 loss probability. Lost disposable movements are omitted. For reliable frames
-an extra RTT stalls the ordered queue, preserving delta dependencies. This is
+an extra RTT stalls the ordered queue, preserving delta dependencies.
+Frames that become due together are delivered as a burst. There is no
+post-loss pacing or modification of the host limiter.
+The traffic summary compares peak command creation and dispatch over one
+second and reports the largest group dispatched in a single 60 Hz interval,
+including relative send times and any server queue or rate errors. This is
 application-level impairment. It does not measure TCP packet loss, WAN
 reachability, separate hardware or public hosting.
+
+For per-command rejection evidence, start a separate instrumented server
+from the integration root, then run the same network tests against it.
+
+```sh
+PORT=7315 FIFOS_TEST_MODE=1 FIFOS_QA_TRACE=1 node --import ./online-qa/trace.mjs server.mjs
+```
+
+This optional preload observes ws sends on loopback and pairs B05's
+synchronous errors with the incoming request. It sends nothing and leaves
+the limiter and queues intact. Compare each `D01` record's seat, match ID,
+sequence, action, edge and reason with the client trace. Keep intentional
+STALE_SEQ and STALE_MATCH retries and post-fulltime NOT_PLAYING separate
+from queue and rate errors. Check the totals against client rateErrors.
+Use an uninstrumented server for baseline timings. A cumulative ack alone
+cannot identify which individual inputs were accepted.
 
 Per-connection diagnostics report JSON payload bytes excluding framing and
 compression, cumulative command-to-ack latency, and C01 correction distances
 reported by onCorrection before visual smoothing. Input-to-photon timing
 requires separate instrumentation. Null means no samples. Server clock
-ms/tick measures replicated cadence. To measure simulation cost, use
+ms/tick measures replicated cadence. Check the test server's `/metrics`
+stepMs after an isolated run for CPU-side simulation durations. For direct
+instrumentation use
 `const probe = measureSimulation()` in loopback server instrumentation, pass
 `options.onStepMs = probe.onStepMs` to B05, then log `probe.summary()` with the
 run. No step cost can be inferred from WebSocket arrival times.

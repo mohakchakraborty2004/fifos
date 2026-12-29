@@ -188,6 +188,7 @@ export function createHUD({ root, clubs, seat }) {
     write(ui.home, teams[0])
     write(ui.away, teams[1])
     write(ui.score, tally)
+    ui.first.className = view.broadcast.countingDown ? 'countdown' : ''
     write(ui.first, lines[0] ?? '')
     write(ui.second, lines[1] ?? '')
     renderRadar(view)

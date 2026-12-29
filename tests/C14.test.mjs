@@ -168,3 +168,36 @@ test('two public HUDs render equal scores, reject late snapshots and dispose ind
   b.dispose()
   assert.equal(root.children.length, 0)
 })
+
+test('both seats show the C10 countdown including zero, then restore normal captions', () => {
+  for (const [kind, label] of [['keeper', 'Keeper hold'], ['throw', 'Throw-in'], ['goalKick', 'Goal kick']]) {
+    const root = new Element()
+    const clients = [0, 1].map(seat => createHUD({ root, clubs, seat }))
+    const holding = kind === 'keeper'
+    const team = holding ? 1 : 0
+    const s = frame({
+      phase: holding ? 'live' : 'restart',
+      restart: holding ? null : { kind, team, takerId: 'a', taking: false },
+      advantage: holding ? { team } : null,
+      discipline: { countdown: null, cards: [] },
+      events: [event('card', 1)]
+    })
+    const normal = holding ? 'Advantage' : label + ' · CBA · Bando'
+    const context = holding ? label + ' · VGR' : normal
+    for (const seconds of [null, 5, 1, 0, null]) {
+      s.tick++
+      if (s.restart) s.restart.taking = seconds === 0
+      s.discipline.countdown = seconds === null ? null : { kind, team, seconds }
+      const before = structuredClone(s)
+      for (const [seat, client] of clients.entries()) {
+        client.update(s)
+        const { first, second } = root.children[seat].ui
+        assert.equal(first.textContent, seconds === null ? normal : `${seconds}s · ${context}`)
+        assert.equal(first.className, seconds === null ? '' : 'countdown')
+        if (seconds !== null) assert.equal(second.textContent, holding ? 'Advantage' : 'Card · CBA · Bando')
+      }
+      assert.deepEqual(s, before)
+    }
+    for (const client of clients) client.dispose()
+  }
+})

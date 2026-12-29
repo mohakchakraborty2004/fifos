@@ -30,6 +30,7 @@ export const styles = `
 #calls { margin-top:.3em; font-size:max(10px,.8em) }
 #calls div,#network,#name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 #calls div { background:var(--glass); width:fit-content; max-width:100%; padding:.44em .8em; margin-top:.15em; border-left:.3em solid var(--lime) }
+#calls .countdown { background:var(--lime); color:var(--ink); font-weight:850; border-color:var(--ink) }
 #network { right:var(--edge); top:var(--edge); padding:.55em .75em; max-width:26%; background:var(--ink); color:#ffdb8d; font-size:clamp(10px,1cqw,16px) }
 #network::before { content:'!'; margin-right:.6em; color:var(--ink); background:#ffdb8d; padding:0 .35em; border-radius:50% }
 #card { bottom:var(--edge); left:var(--edge); background:var(--glass); width:min(14em,46%); padding-bottom:.45em; overflow:hidden }

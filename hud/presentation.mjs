@@ -98,7 +98,7 @@ function callouts(s, roster) {
 
 // Display order is part of the broadcast. The score already accounts for goals.
 const statLabels = {
-  possession: 'Possession', shots: 'Shots', shotsOnTarget: 'Shots on target', saves: 'Saves',
+  shots: 'Shots', shotsOnTarget: 'Shots on target', saves: 'Saves',
   corners: 'Corners', fouls: 'Fouls', passes: 'Passes', tackles: 'Tackles',
   yellowCards: 'Yellow cards', redCards: 'Red cards'
 }
@@ -118,16 +118,40 @@ function resultText(s) {
   return penalties ? `${win} · Penalties ${a} – ${b}` : 'Full-time · ' + win
 }
 
+/**
+ * B12's percentages use only the ticks on which C03 assigned control. Keep the
+ * official rounding and convert ticks to real seconds, independent of match speed.
+ * @param {State} s
+ */
+function controlShare(s) {
+  const stats = /** @type {{possession?:number, possessionTicks?:number}[]|undefined} */ (s.stats)
+  const ticks = [0, 1].map(team => stats?.[team]?.possessionTicks)
+  const shares = [0, 1].map(team => stats?.[team]?.possession)
+  if (!shares.some(Number.isFinite) && !ticks.some(Number.isFinite)) return null
+  const [a, b] = ticks
+  const total = a != null && b != null && Number.isFinite(a + b) ? a + b : null
+  const noControl = total === 0 || (total == null && shares.every(n => n === 0))
+  const [home, away] = shares.map(value => !noControl && value != null && Number.isFinite(value)
+    ? value + '%' : '—')
+  const times = ticks.map((n, team) => n != null && Number.isFinite(n)
+    ? `${s.clubs[team]} ${(n / 60).toFixed(2)} s` : null).filter(Boolean)
+  const basis = noControl ? 'No controlled time recorded.'
+    : total == null ? 'Share of combined control time.' : `Share of ${(total / 60).toFixed(2)} s under control.`
+  const detail = [times.join(' · '), basis, 'Loose-ball time excluded.'].filter(Boolean).join('\n')
+  return { label: 'Control share', home, away, detail }
+}
+
 /** @param {State} s @param {Roster} roster */
 function summary(s, roster) {
   const full = s.phase === 'fulltime'
   const rows = []
+  const share = controlShare(s)
+  if (share) rows.push(share)
   for (const [key, label] of Object.entries(statLabels)) {
     const values = [0, 1].map(team => {
       const stats = /** @type {Record<string,number>|undefined} */ (s.stats?.[team])
       const value = stats?.[key]
-      if (value == null || !Number.isFinite(value)) return null
-      return key === 'possession' ? Math.round(value * 10) / 10 + '%' : value
+      return Number.isFinite(value) ? value : null
     })
     const [home, away] = values
     if (home == null && away == null) continue

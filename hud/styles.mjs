@@ -87,11 +87,17 @@ table { width:100%; border-spacing:0; table-layout:fixed }
 td,th,li { height:var(--row); border-bottom:1px solid #fffae926; padding:0 }
 td { width:23% }
 th { color:#d5e0e9; font-weight:600 }
+tr[title] th { text-decoration:underline dotted; text-underline-offset:.18em; cursor:help }
+#controlNote {
+  margin:0; padding:.45em .7em; color:#d5e0e9; background:#1b3046; text-transform:none;
+  font-weight:550; letter-spacing:normal; line-height:1.25; text-align:center; white-space:pre-line
+}
 ol { list-style:none; margin:0; padding:0 }
 li { height:auto; line-height:var(--row); overflow-wrap:anywhere; padding-inline:.25em }
 @media (min-height:690px) {
   @container (min-width:641px) {
     :host(.inline) .scroll { max-height:calc(10 * var(--row)) }
+    :host(.inline) #statScroll { max-height:none }
     :host(.inline) #statsHeading::after { content:none }
   }
 }

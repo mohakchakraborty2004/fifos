@@ -56,6 +56,7 @@ const template = `
       </div>
       <div id="statScroll" class="scroll" tabindex="0" role="region" aria-labelledby="statsTitle">
         <table aria-label="Home and away statistics"><tbody id="stats"></tbody></table>
+        <p id="controlNote" hidden></p>
       </div>
     </div>
     <div id="recent">
@@ -115,6 +116,14 @@ export function createHUD({ root, clubs, seat }) {
   host.hidden = true
   root.append(host)
 
+  function clearDetails() {
+    ui.stats.replaceChildren()
+    ui.events.replaceChildren()
+    ui.controlNote.hidden = true
+    write(ui.controlNote, '')
+    lastDetails = ''
+  }
+
   /** @param {View['broadcast']} broadcast @param {string} score */
   function renderSummary({ summary, teams, clock }, score) {
     if (!summary) return
@@ -127,20 +136,26 @@ export function createHUD({ root, clubs, seat }) {
     write(ui.awayColumn, teams[1])
     const key = JSON.stringify([summary.rows, summary.events])
     if (lastDetails === key) return
+    clearDetails()
     lastDetails = key
     ui.numbers.hidden = !summary.rows.length
     ui.recent.hidden = !summary.events.length
     ui.statsHeading.className = summary.rows.length > 4 ? 'more' : ''
     ui.eventsTitle.className = summary.events.length > 4 ? 'label more' : 'label'
-    ui.events.replaceChildren()
     for (const text of summary.events) {
       const entry = doc.createElement('li')
       entry.textContent = text
       ui.events.append(entry)
     }
-    ui.stats.replaceChildren()
-    for (const { home, label, away } of summary.rows) {
+    for (const stat of summary.rows) {
+      const { home, label, away } = stat
       const row = doc.createElement('tr')
+      if ('detail' in stat) {
+        write(ui.controlNote, stat.detail)
+        ui.controlNote.hidden = false
+        row.title = stat.detail
+        row.setAttribute('aria-describedby', 'controlNote')
+      }
       for (const value of [home, label, away]) {
         const col = doc.createElement(value === label ? 'th' : 'td')
         col.textContent = String(value)
@@ -224,6 +239,7 @@ export function createHUD({ root, clubs, seat }) {
       renderSummary(view.broadcast, tally)
       return
     }
+    if (lastDetails) clearDetails()
     write(ui.period, period)
     write(ui.clock, clock)
     ui.added.hidden = !added

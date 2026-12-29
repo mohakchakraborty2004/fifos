@@ -1,63 +1,13 @@
 /** D04 offline analysis. All durations in milliseconds. */
+import { summarize, createSceneTracker } from './metrics.mjs'
+
 export { captureClient, installClientProbe } from './browser.mjs'
+export { scenarioClips, replayScenarios } from './scenarios.mjs'
+export { captureWithPeer } from './peer.mjs'
 export const budgetMs = 1000 / 60
 export const scenes = ['all', 'crowdedCorner', 'fastCounter']
 
-/** Ordinary median and nearest-rank p95. Empty captures have no percentiles.
- * @param {number[]} samples
- */
-export function summarize(samples) {
-  if (!samples.length) return null
-  if (samples.some(x => !Number.isFinite(x) || x < 0)) throw new RangeError('Invalid sample')
-  const xs = [...samples].sort((a, b) => a - b)
-  const n = xs.length
-  return {
-    n, median: (xs[(n - 1) >> 1] + xs[n >> 1]) / 2,
-    p95: xs[Math.ceil(n * 0.95) - 1], max: xs[n - 1],
-    mean: xs.reduce((sum, x) => sum + x, 0) / n
-  }
-}
-
-/** One tracker per match, fed in tick order. Keep only scalar evidence.
- * @returns {(state: import('../contracts/index.mjs').State) => object}
- */
-export function createSceneTracker() {
-  let team = null
-  let turnover = -Infinity
-  let corner = -Infinity
-  let end = 0
-  let period
-  return s => {
-    if (period !== s.period || s.phase !== 'live') {
-      team = null
-      turnover = corner = -Infinity
-      period = s.period
-    }
-    if (s.restart?.kind === 'corner' && s.phase === 'restart') {
-      corner = s.tick
-      end = Math.sign(s.restart.pos.x)
-    }
-    if (s.phase === 'live' && s.possession != null) {
-      if (team != null && team !== s.possession) turnover = s.tick
-      team = s.possession
-    }
-    let inBox = 0
-    let runners = 0
-    const direction = team == null ? 0 : s.attack[team]
-    for (const p of s.players) {
-      if (p.red) continue
-      if (p.pos.x * end >= 36 && Math.abs(p.pos.z) <= 20.16) inBox++
-      if (p.team === team && p.vel.x * direction >= 5) runners++
-    }
-    const forward = s.ball.vel.x * direction
-    const crowdedCorner = s.tick - corner <= 180 && inBox >= 8
-    const fastCounter = s.tick - turnover <= 300 && runners >= 2 && forward >= 6
-    return { crowdedCorner, fastCounter, inBox, runners, forward, phase: s.phase,
-      cornerTick: Number.isFinite(corner) ? corner : null,
-      turnoverTick: Number.isFinite(turnover) ? turnover : null,
-      players: s.players.length, tick: s.tick, matchId: s.matchId, seed: s.seed }
-  }
-}
+export { summarize, createSceneTracker }
 
 /** Wrap B05 dependencies at construction. Preserve the host's onStepMs callback.
  * @param {() => number} [now] Monotonic milliseconds.
@@ -156,6 +106,8 @@ export function analyze(server, client, warmupTicks = 180) {
         intervalMs, fps: intervalMs ? 1000 / intervalMs.mean : null,
         callbackMs: summarize(draws.map(f => f.callbackMs)),
         calls: summarize(draws.map(f => f.calls)),
+        triangles: summarize(draws.flatMap(f => f.triangles ?? [])),
+        instancedTriangles: summarize(draws.flatMap(f => f.instancedTriangles ?? [])),
         slowFramesWithLongCallback: draws.filter(f =>
           f.intervalMs > budgetMs && f.previousCallbackMs > budgetMs).length
       },
@@ -165,6 +117,8 @@ export function analyze(server, client, warmupTicks = 180) {
           encoding: majority.filter(c => c === 'encoding').length,
           otherOrMixed: majority.filter(c => c === 'otherOrMixed').length
         },
+        replicationMs: timing(work.filter(t => t.encodes), 'totalMs'),
+        nonReplicationMs: timing(work.filter(t => !t.encodes), 'totalMs'),
         totalMs, simulationMs: summarize(work.map(t => t.simMs)),
         encodeMsPerReplicationTick: summarize(work.filter(t => t.encodes).map(t => t.encodeMs)),
         otherMs: summarize(work.map(t => Math.max(0, t.totalMs - t.simMs - t.encodeMs)))
@@ -177,6 +131,10 @@ export function analyze(server, client, warmupTicks = 180) {
     revision: server.revision, matchId: first.matchId, seed: ticks[0].seed,
     budgetMs, warmupTicks, firstTick: ticks[0].tick, lastTick: ticks.at(-1).tick,
     serverHz: 1000 * (ticks.length - 1) / (ticks.at(-1).start - ticks[0].start),
+    quality: client.quality, protocolErrors: client.errors,
+    buffers: [...new Set(frames.map(f => f.width + 'x' + f.height))],
+    phases: Object.fromEntries(Object.entries(Object.groupBy(ticks, t => t.phase))
+      .map(([phase, rows]) => [phase, rows.length])),
     clientHardware: client.hardware, serverHardware: server.hardware,
     resolution1080p: frames.every(f => f.width === 1920 && f.height === 1080),
     fullSides: ticks.every(t => t.players === 22),

@@ -123,7 +123,7 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
   const responses = [], corrections = [], tickIntervals = []
   let failure, stopped = false, sync, previousFrame
   const client = {
-    id, frames: new Map(), events: new Map(), phases: new Set(), errors: [],
+    id, frames: new Map(), events: new Map(), kickAcks: new Map(), phases: new Set(), errors: [],
     ack: -1, seq: 0, snapshots: 0, welcomes: 0, loads: 0,
     /** @type {State|null} */
     state: null,
@@ -144,6 +144,7 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
   function apply(msg) {
     const before = client.state
     if (msg.type === 'snapshot') {
+      client.inputSeq = msg.inputSeq
       client.state = msg.state
       client.snapshots++
     } else {
@@ -179,6 +180,11 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
     if (client.frames.size > 80) client.frames.delete(client.frames.keys().next().value)
     assert.equal(new Set(s.events.map(e => e.id)).size, s.events.length, 'duplicate event within state')
     s.events.forEach(record)
+    // An event may arrive ahead of its state. Bound attribution by the ack
+    // on this seat's first authoritative frame containing that kick.
+    for (const e of s.events) {
+      if (e.type === 'kick' && !client.kickAcks.has(e.id)) client.kickAcks.set(e.id, msg.ack)
+    }
 
     if (sync) {
       sync.receive(structuredClone(msg))
@@ -218,6 +224,7 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
             client.frames.clear()
             client.phases.clear()
             client.events.clear()
+            client.kickAcks.clear()
             pending.clear()
             previousFrame = null
             client.revision = undefined
@@ -289,6 +296,8 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
     return {
       seat: client.seat, revision: client.revision, phases: [...client.phases], tick: client.state?.tick,
       errors: client.errors.slice(-5), traffic, ...counters,
+      errorCounts: Object.fromEntries([...new Set(client.errors)].map(code =>
+        [code, client.errors.filter(error => error === code).length])),
       upBytesPerSecond: Math.round(counters.sent / seconds),
       downBytesPerSecond: Math.round(counters.received / seconds),
       inputToAckMs: distribution(responses), syncCorrectionM: distribution(corrections),

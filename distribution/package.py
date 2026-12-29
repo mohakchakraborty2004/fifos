@@ -61,6 +61,8 @@ def sources():
     if geometry & paths:
         paths.update(geometry)
         paths.add('athlete/MAKEHUMAN.md')
+    if 'camera/film.mjs' in paths:
+        paths.update({'camera/film-shaders.mjs', 'camera/film.md'})
     return sorted(paths)
 
 

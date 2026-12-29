@@ -1,4 +1,5 @@
 """Run from a clean integration export with python3 distribution/test_package.py."""
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -12,7 +13,8 @@ class PackageTests(unittest.TestCase):
     def test_release_paths(self):
         # Exercise path selection separately from real game acceptance.
         allowed = {
-            'camera/film.mjs', 'ball/visual.mjs', 'lighting/materials.mjs',
+            'camera/film.mjs', 'camera/film-shaders.mjs', 'camera/film.md',
+            'ball/visual.mjs', 'lighting/materials.mjs', 'stadium/cloth.mjs',
             'athlete/anatomy.mjs', 'athlete/surface.mjs', 'athlete/MAKEHUMAN.md',
             'athlete/PROVENANCE.md',
             'athlete/LICENSE.txt', 'athlete/NOTICE', 'athlete/ASSET_CREDITS.md',
@@ -52,12 +54,21 @@ class PackageTests(unittest.TestCase):
             package.pack(output)
             with ZipFile(output) as archive:
                 self.assertIsNone(archive.testzip())
-                for name in ['athlete/index.mjs', 'camera/index.mjs', 'ball/index.mjs',
-                             'lighting/turf.mjs', 'online-qa/trace.mjs']:
+                for name in ['online-qa/trace.mjs', 'distribution/CREDITS.md', 'README.md']:
                     self.assertEqual(archive.read('FIFOS/' + name), (package.ROOT / name).read_bytes())
+                for folder in ['athlete', 'ball', 'camera', 'identity', 'lighting', 'motion', 'pitch', 'stadium']:
+                    for file in (package.ROOT / folder).glob('*.mjs'):
+                        self.assertEqual(archive.read(f'FIFOS/{folder}/{file.name}'), file.read_bytes())
+                film = package.ROOT / 'camera/film.md'
+                if film.is_file():
+                    self.assertEqual(archive.read('FIFOS/camera/film.md'), film.read_bytes())
                 for file in (package.ROOT / 'athlete').iterdir():
                     if file.name.upper() in package.ATHLETE_NOTICES:
                         self.assertEqual(archive.read('FIFOS/athlete/' + file.name), file.read_bytes())
+                if (package.ROOT / 'athlete/anatomy.mjs').is_file():
+                    digest = sha256(archive.read('FIFOS/athlete/anatomy.mjs')).hexdigest()
+                    self.assertIn(digest, archive.read('FIFOS/athlete/MAKEHUMAN.md').decode())
+                    self.assertIn(b'](../athlete/MAKEHUMAN.md)', archive.read('FIFOS/distribution/CREDITS.md'))
 
 
 if __name__ == '__main__':

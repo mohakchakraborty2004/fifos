@@ -63,21 +63,25 @@ test('D05 production host pairs two seats and advances a shared match', { skip }
   for (const p of peers) assert.deepEqual(p.errors, [])
 })
 
-// Compare the integrated sources with the actual production server, including
-// optional visual paths that a particular browser or graphics tier may skip.
-async function checkVisualFiles(origin) {
+async function visualModules() {
   const folders = ['athlete', 'ball', 'camera', 'identity', 'lighting', 'motion', 'pitch', 'stadium']
+  const paths = []
   for (const folder of folders) {
     const dir = new URL('../' + folder + '/', import.meta.url)
     for (const name of await readdir(dir)) {
-      if (!/^[\w-]+\.mjs$/.test(name)) continue
-      const path = '/' + folder + '/' + name
-      const response = await fetch(new URL(path, origin), { redirect: 'error' })
-      assert.equal(response.status, 200, 'Missing release file ' + path)
-      assert.match(response.headers.get('content-type'), /^(text|application)\/javascript\b/)
-      const expected = await readFile(new URL(name, dir))
-      assert.ok(expected.equals(Buffer.from(await response.arrayBuffer())), 'Stale release file ' + path)
+      if (/^[\w-]+\.mjs$/.test(name)) paths.push('/' + folder + '/' + name)
     }
+  }
+  return paths
+}
+
+async function checkVisualFiles(origin) {
+  for (const path of await visualModules()) {
+    const response = await fetch(new URL(path, origin), { redirect: 'error' })
+    assert.equal(response.status, 200, 'Missing release file ' + path)
+    assert.match(response.headers.get('content-type'), /^(text|application)\/javascript\b/)
+    const expected = await readFile(new URL('..' + path, import.meta.url))
+    assert.ok(expected.equals(Buffer.from(await response.arrayBuffer())), 'Stale release file ' + path)
   }
 }
 
@@ -89,6 +93,7 @@ test('D05 unpacked game joins from two browser profiles and acknowledges play', 
   assert.equal((await fetch(new URL('/metrics', origin))).status, 404, 'Disable test mode')
   await checkVisualFiles(origin)
   for (const path of ['/.env', '/.git/config', '/.ao/session.json', '/distribution/package.py',
+    '/camera/film.md', '/distribution/server.env.example', '/server.mjs', '/.npmrc',
     '/athlete/MAKEHUMAN.md', '/athlete/PROVENANCE.md', '/athlete/MakeHuman.exe',
     '/athlete/tools/convert.mjs', '/athlete/credentials.mjs', '/athlete/private-trace.mjs',
     '/online-qa/trace.mjs', '/online-qa/trace.jsonl', '/reference/footage.mp4']) {
@@ -158,6 +163,8 @@ async function measureKeys(p) {
 async function twoProcesses(t, { spaced = false, overhead = false } = {}) {
   const origin = localOrigin()
   const { chromium } = await import('playwright')
+  const modules = ['/node_modules/three/build/three.module.js', '/node_modules/three/build/three.core.js',
+    ...await visualModules()]
   async function player() {
     const browser = await chromium.launch({
       executablePath: process.env.FIFOS_QA_CHROMIUM,
@@ -168,10 +175,21 @@ async function twoProcesses(t, { spaced = false, overhead = false } = {}) {
     page.setDefaultTimeout(15_000)
     const p = {
       page, rejected: 0, limited: 0, liveTicks: new Set(), ack: -1, J: {}, K: {},
+      external: 0, loaded: new Set(),
       click: name => page.getByRole('button', { name, exact: true }).click(),
       field: name => page.getByLabel(name, { exact: true })
     }
+    // Count off-site attempts even if blocked. Never retain query strings.
+    page.on('request', request => {
+      const target = new URL(request.url())
+      if (['http:', 'https:'].includes(target.protocol) && target.origin !== origin.origin) p.external++
+    })
+    page.on('response', response => {
+      const target = new URL(response.url())
+      if (target.origin === origin.origin && response.ok()) p.loaded.add(target.pathname)
+    })
     page.on('websocket', socket => {
+      if (new URL(socket.url()).origin !== 'ws://' + origin.host) p.external++
       if (socket.url() !== 'ws://' + origin.host + WS_PATH) return
       socket.on('framereceived', ({ payload }) => {
         const msg = JSON.parse(String(payload))
@@ -247,6 +265,10 @@ async function twoProcesses(t, { spaced = false, overhead = false } = {}) {
   }
   assert.deepEqual(both.map(p => p.rejected), [0, 0], 'Server errors during normal browser play')
   for (const p of both) {
+    assert.equal(p.external, 0, 'Match must run with only the local server')
+    if (!overhead) {
+      for (const path of modules) assert.ok(p.loaded.has(path), 'Browser did not load ' + path)
+    }
     assert.ok(p.moved && p.moved <= p.ack, 'No acknowledged movement sent before keyup')
     assert.ok(p.neutral > p.moved && p.neutral <= p.ack, 'No acknowledged neutral return after keyup')
     for (const key of ['J', 'K']) {

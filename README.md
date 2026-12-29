@@ -4,8 +4,7 @@ FIFOS puts two friends in a private football match. One computer runs the
 game server. Both players need a browser and keyboard. WebGL 2 enables
 the 3D stadium. If the browser cannot start WebGL 2, the game automatically
 switches to an overhead pitch with numbered players. The same room,
-keyboard controls, score and radar work in either view. Camera adjustments
-apply only to the 3D view.
+keyboard controls, score and radar work in either view.
 
 ## 1. Host the game
 
@@ -97,6 +96,23 @@ The standard gamepad mapping uses the sticks for movement and aim,
 the triggers for sprint and shield, and the bottom, right, left and top
 face buttons for J, K, L and I. See [input bindings](input/index.mjs).
 
+## Graphics and practice
+
+Choose **Practice** and then **Start Practice** to try the controls solo.
+During play, open **Menu → Settings → Graphics quality**. You can change
+your own view without leaving the match.
+
+- **Automatic** picks a 3D setting based on your browser and window size.
+- **High · 3D** adds stadium reflections, floodlight glow and richer
+  shadows on supported hardware.
+- **Low · 3D** keeps the stadium, moving nets and animated players while
+  reducing graphics work. Try this first if the game feels slow.
+- **Overhead · 2D** shows the pitch from above. Camera height, zoom and
+  tracking speed apply only in 3D.
+
+After installation the game loads its models, materials and scripts
+from the host. Players need no separate asset downloads or modelling tools.
+
 ## Address and internet play
 
 The sample [server configuration](distribution/server.env.example) binds
@@ -135,5 +151,6 @@ No internet server or relay comes with this download.
 ## What's included
 
 - [Saved fictional squads](roster/index.mjs) and [asset and dependency credits](distribution/CREDITS.md)
+- [Player geometry sources](athlete/MAKEHUMAN.md) and [3D rendering notes](camera/film.md)
 - [Server](server.mjs), [browser entry](index.html) and [shared v1 protocol](contracts/index.mjs)
 - [Feature status, release checks and reproduction steps](distribution/TESTS.md)

@@ -5,21 +5,29 @@ seeded squad data in `roster/`. The v1 edition contains eight squads of
 23 players. The game reads these modules directly. Keep the entire folder
 together, including the fixed seed in `squad.mjs`.
 
-The project draws its own badges and menu artwork (`identity/`, `lobby/`),
-animates players (`athlete/`, `motion/`) and builds the stadium, pitch and
-turf (`stadium/`, `pitch/`, `lighting/`) in code. The effects in `sound/` use synthesized
-Web Audio. No reference footage, recorded soundtrack or real team assets
+FIFOS generates badges, kits and menu artwork (`identity/`, `lobby/`),
+player animation (`motion/`) and the panelled ball (`ball/`) in code.
+The Harbour stadium, crowd and flexible goal nets are in `stadium/`.
+The pitch, grass, contact shadows and floodlit environment are in
+`pitch/` and `lighting/`. The [broadcast effects](../camera/film.md)
+use local shaders in `camera/`. Sound effects use synthesized Web Audio
+(`sound/`). No reference footage, recorded soundtrack or real team assets
 are required.
 
 ## Player geometry
 
-The realism build uses MakeHuman v1.3.0, revision
-`1f508f6083b2f823dab15de924b3bde72e08d77c`. The athlete author processed
-MakeHuman's CC0 core `base.obj` and adult male targets offline using
-`wavefront` and `algos3d`. Builds with this geometry bundle it locally in
-`athlete/anatomy.mjs` and `athlete/surface.mjs`. See `athlete/MAKEHUMAN.md`
-in those builds for the author's source and processing notes. Playing
-requires no MakeHuman installation, add-ons or additional asset downloads.
+The realism build uses the CC0 1.0 core mesh and targets from MakeHuman
+1.3.0, revision `1f508f6083b2f823dab15de924b3bde72e08d77c`. Credit goes
+to the MakeHuman team, original artist Manuel Bastioni and the rights
+holders named in the source files.
+
+The FIFOS team processed `base.obj` and five targets offline with MakeHuman's
+`wavefront` and `algos3d`. The resulting adult head, neck, arm, hand and
+leg regions are embedded at two detail levels in `athlete/anatomy.mjs`.
+See the [source notices and regeneration steps](../athlete/MAKEHUMAN.md).
+FIFOS generates body and kit surfaces locally in `athlete/surface.mjs`
+and `identity/surface.mjs`. Playing requires no MakeHuman installation,
+add-ons or additional asset downloads.
 
 ## Dependencies
 

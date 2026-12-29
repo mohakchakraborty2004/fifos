@@ -1,35 +1,39 @@
 # FIFOS release checks
 
-Tested a clean export of `4b56b2553eb73142235f84d96fe081e3c80e0c2b`
-on Linux with Node 22.24.0, npm 10.9.9 and Chromium 159.0.8154.112
-using SwiftShader. All tests ran on one machine. No public server was deployed.
-
-All six release checks passed. In the first clean run both players sent
-movement before direction keyup and returned to neutral afterward.
-The server acknowledged the movement, neutral and J/K actions with zero
-errors. In each row the transmitted hold durations matched the browser
-event timestamps, rounded to milliseconds.
-
-| Run | J home / away (ms) | K home / away (ms) |
-| --- | --- | --- |
-| Rapid WebGL | 151 / 151 | 252 / 257 |
-| Spaced WebGL | 321 / 322 | 332 / 333 |
-| Rapid overhead | 150 / 150 | 251 / 251 |
-| Rapid WebGL on virtual LAN | 151 / 152 | 255 / 250 |
+Tested integration `00dc71d47a18c642e834e7ecbaedc23dd062c8ee` on one
+Linux machine with Node 22.24.0, npm 10.9.9 and Chromium 159.0.8154.112
+using SwiftShader. The original export and a second export with updated
+release files both passed all six multiplayer checks and both integration
+rendering checks. The separate roster and graphics suites passed 77 tests
+with no skips. No public server was deployed.
 
 | Feature | Status | Evidence or limit |
 | --- | --- | --- |
-| Distribution and server | Working and tested | Two identical ZIPs. Fresh unpack installed only Three.js and ws. Started with normal settings on port 7315. |
-| Eight saved squads | Working and tested | 184 players. All 13 roster tests passed, including regeneration in a second process. |
-| Private rooms, lobby, team choice and kickoff | Working and tested | Manual code and copied invite both joined two seats. Guest code prefilled. Both players loaded the same match. |
-| Rendering and HUD | Working and tested | Stadium, footballers, ball, score, clock and radar visible. WebGL 2 with 960 × 540 drawing buffers. With WebGL disabled both clients played on the 1280 × 720 overhead pitch. |
-| Input and synchronization | Working and tested | Rapid and spaced J/K presses, holds and releases reached the server on both seats. |
-| LAN | Partial | Manual join across Linux network namespaces on a virtual LAN. Rapid inputs acknowledged with matching score, players and ball at tick 477. No physical devices tested. |
-| Lineups, practice, settings, gamepads, sound and replay | Implemented but unverified | No complete checks in this rehearsal. |
-| AI, tackles, keepers, match rules and restarts | Implemented but unverified | Verified kickoff and live play only. |
-| Recovery, full time and rematch | Implemented but unverified | No full match or disconnect journey in this rehearsal. |
-| Internet hosting | Missing | Requires a reachable HTTPS/WSS endpoint or relay. No WAN, TLS or hardware performance validation here. |
-| Career, collecting cards, shops and public matchmaking | Missing | Deferred. |
+| Distribution and server | Working and tested | Repeated ZIPs matched. A fresh unpack installed only Three.js and ws from the npm cache. Normal server on port 7315 with loopback only. |
+| Saved squads and kits | Working and tested | Eight clubs, 184 players, regeneration in a second process and kit checks for all 64 pairings. |
+| Private rooms and kickoff | Working and tested | Manual code and copied invite with prefilled code. Two Chromium processes reached live play in the same match. |
+| Input and synchronization | Working and tested | Both seats sent movement before keyup and returned to neutral. The server acknowledged J and K presses, holds and releases with zero errors. |
+| Stadium, lighting and ball | Working and tested | WebGL checks covered both goal nets, turf, contact shadows, glass reflections, ball panels and spin, floodlights and high-quality film effects. |
+| Players and kits | Working and tested | Two detail levels for all players, shared fabric maps in the match and a geometry hash matching the [source notes](../athlete/MAKEHUMAN.md). |
+| Practice and graphics settings | Working and tested | Switched between High, Low, Automatic and Overhead during practice. With WebGL disabled both online players used the overhead view. |
+| LAN | Partial | Two browser processes on a virtual guest network joined the host at 192.168.1.23 on port 8080. Both agreed on phase, score, players and ball at tick 522. No physical devices tested. |
+| Replay, lineups and rematch | Partial | Checked rendering on replay seeks, a changed lineup and a rematch. No complete end-to-end journey for these features. |
+| Gamepads, sound, recovery, full time, AI, keepers, rules and restarts | Implemented but unverified | Outside the scope of this release rehearsal. |
+| Internet hosting | Missing | Requires a reachable HTTPS/WSS endpoint or relay. No WAN, TLS or hardware GPU performance test. |
+| Career, card collecting, shops and public matchmaking | Missing | Deferred. |
+
+## Input timing
+
+Observed holds from the updated export are below. Software rendering
+sometimes delayed automated key events. Every transmitted hold matched
+the interval between the browser's key events to the nearest millisecond.
+
+| Run | J home / away (ms) | K home / away (ms) |
+| --- | --- | --- |
+| Rapid WebGL | 153 / 227 | 327 / 334 |
+| Spaced WebGL | 406 / 385 | 389 / 328 |
+| Rapid overhead | 150 / 150 | 250 / 250 |
+| Rapid WebGL on virtual LAN | 218 / 223 | 306 / 304 |
 
 ## Build and verify
 
@@ -42,7 +46,10 @@ Keep browser code and generated geometry in flat `.mjs` modules inside
 the listed runtime directories. When the MakeHuman geometry is present,
 the packer requires `athlete/anatomy.mjs`, `athlete/surface.mjs` and
 `athlete/MAKEHUMAN.md` together. It preserves the original provenance and
-listed license notices verbatim. Keep asset tools, private traces, caches
+listed license notices verbatim. The export test checks the geometry's
+SHA-256 against the packaged provenance and compares all visual modules with
+the source. The film pass ships with its shaders and [notes](../camera/film.md).
+Keep asset tools, private traces, caches
 and raw media outside the release. Review the export for embedded
 credentials before packaging. Filename filters cannot detect secrets in code.
 
@@ -87,6 +94,10 @@ while sending the following keys.
 | Spaced WebGL | Copy Invite Link with code prefilled | J for 320 ms, wait 600 ms, K for 320 ms |
 | Overhead | Manual room code with WebGL disabled | Same rapid sequence |
 
+Each process must use only the game server for HTTP and WebSocket traffic.
+Both WebGL clients must load Three.js and all 40 visual modules in the
+tested export. These include the anatomy, kits, motion, pitch, lighting,
+stadium, goal nets, ball and camera effects.
 These checks require the expected canvas context, at least 60 common
 live ticks and zero server errors. Both players must send movement before
 direction keyup, return to neutral afterward, and have movement, neutral
@@ -112,3 +123,20 @@ env -u DISPLAY FIFOS_QA_CHROMIUM=/usr/local/bin/chromium \
 Without `FIFOS_RELEASE_URL` the online checks skip and release acceptance
 is incomplete. Keep the server in normal mode. The
 [extended network suite](../online-qa/README.md) runs separately.
+
+## Graphics and squad checks
+
+Use the same production server and the separate test checkout. On Linux
+with system Chromium, run the following commands. Adjust the executable
+path if necessary.
+
+```sh
+c=/usr/local/bin/chromium
+env -u DISPLAY FIFOS_QA_CHROMIUM="$c" FIFOS_QA_URL=http://127.0.0.1:7315 \
+  node --test tests/integration-render.test.mjs
+env -u DISPLAY B07_CHROMIUM="$c" B08_CHROMIUM="$c" B09_CHROMIUM="$c" \
+  B10_CHROMIUM="$c" B11_CHROME="$c" node --test --test-concurrency=1 \
+  tests/A03.test.mjs tests/B02-visual.test.mjs tests/B07.test.mjs \
+  tests/B08.test.mjs tests/B09.test.mjs tests/B10.test.mjs \
+  tests/B11.test.mjs tests/B11-film.test.mjs
+```

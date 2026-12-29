@@ -512,6 +512,45 @@ test('back-to-back loaded and leave send two ordered full snapshots at B12 tick 
   assert.equal(final.revision, undefined)
 })
 
+for (const winner of [0, 1]) {
+  test(`forfeit to seat ${winner} trims a full history once without consuming pending input`, t => {
+    const { pair, loops, simulation } = setup(t)
+    simulation.create = config => {
+      const state = integrated.create(config)
+      // The window has already slid, so the count exceeds the history length.
+      state.tick = state.eventSeq = 81
+      state.events = Array.from({ length: 64 }, (_, i) => ({
+        id: state.matchId + ':' + (18 + i), tick: 18 + i, type: 'touch'
+      }))
+      return state
+    }
+    simulation.step = integrated.step
+    const { a, b, load } = pair()
+    const matchId = load()
+    const survivor = [a, b][winner], quitter = [a, b][1 - winner]
+    const history = survivor.last('snapshot').state.events
+    survivor.post('input', input(matchId, { tick: 82, seq: 4 }))
+    loops[0].advance(3 / 60)
+    const before = survivor.last('delta')
+    assert.deepEqual([before.tick, before.ack], [84, 4])
+    survivor.post('input', input(matchId, { tick: 85, seq: 5 }))
+    quitter.post('leave')
+    assert.equal(quitter.post('leave').code, 'NOT_SEATED')
+    loops[0].advance(3 / 60)
+
+    const finals = survivor.received.filter(m => m.type === 'snapshot' && m.state.phase === 'fulltime')
+    assert.equal(finals.length, 1)
+    const [{ state, revision, ack, inputSeq }] = finals
+    assert.deepEqual([state.tick, revision, ack, inputSeq], [before.tick, before.revision + 1, 4, 5])
+    assert.equal(state.events.length, 64)
+    assert.equal(state.eventSeq, 82)
+    const result = { id: matchId + ':82', tick: 84, type: 'fulltime', team: winner, winner, reason: 'forfeit' }
+    assert.deepEqual(state.events, [...history.slice(1), result])
+    const delivered = survivor.received.filter(m => m.type === 'event').map(m => m.event)
+    assert.deepEqual(delivered, [...history, result])
+  })
+}
+
 function controls(matchId) {
   let seq = 0
   return (action = 'none', edge = 'hold', held = 0, fields = {}) => ({

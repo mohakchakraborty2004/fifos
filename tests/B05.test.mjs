@@ -7,6 +7,7 @@ import { createLoop } from '../runtime/index.mjs'
 import { clubs, rosterVersion } from '../roster/index.mjs'
 import { samples } from '../contracts/samples.mjs'
 import { createSync, encodeSnapshot } from '../sync/index.mjs'
+import { createMatch } from '../match/index.mjs'
 
 // In-process WebSocket boundary. Exercise A02 via advance() and A04 with real
 // credentials. The simulation is a fixture, the wire codec is C01.
@@ -168,6 +169,46 @@ test('loading barrier, mutual swap, creator settings and shared pause', t => {
   a.post('pause')
   loops[0].advance(0.05)
   assert.equal(b.last('delta').tick, 6)
+})
+
+test('a fresh connection learns creator authority after a swap from the public room alone', t => {
+  const { pair, connect } = setup(t)
+  const { a, b } = pair()
+  assert.equal(a.last('welcome').room.hostSeat, 0)
+  assert.equal(b.last('lobby').room.hostSeat, 0)
+  a.post('swap')
+  assert.equal(b.last('lobby').room.hostSeat, 0)
+  b.post('swap')
+  const { token } = a.last('welcome')
+  for (const peer of [a, b]) {
+    assert.equal(peer.last('welcome').room.hostSeat, 1)
+    assert.equal(peer.last('lobby').room.hostSeat, 1)
+  }
+
+  a.close()
+  assert.equal(b.last('lobby').room.hostSeat, 1)
+  const fresh = connect()
+  fresh.post('resume', { token })
+  const welcome = fresh.last('welcome')
+  assert.notEqual(welcome.token, token)
+  assert.equal(welcome.seat, 1)
+  assert.equal(welcome.room.hostSeat, welcome.seat)
+  assert.deepEqual(welcome.room, b.last('lobby').room)
+  const settings = { halfSeconds: 240 }
+  assert.equal(b.post('settings', { settings }).code, 'FORBIDDEN')
+  assert.equal(fresh.last('lobby').room.settings.halfSeconds, 360)
+  fresh.post('settings', { settings })
+  assert.equal(b.last('lobby').room.settings.halfSeconds, 240)
+  for (const peer of [fresh, b]) peer.post('ready', { ready: true })
+  assert.equal(fresh.last('load').room.hostSeat, 1)
+
+  for (const peer of [a, b, fresh]) {
+    for (const { room } of peer.received) {
+      if (!room) continue
+      assert.doesNotMatch(JSON.stringify(room), /token|credential|socket/i)
+      assert.ok(!JSON.stringify(room).includes(token))
+    }
+  }
 })
 
 test('two successive drops delegate to AI, rotate tokens, and restore only the original seat', t => {
@@ -349,10 +390,15 @@ test('C01 reconciles processed sequences per seat across a keyframe, recovery an
   }))
   t.after(() => clients.forEach(client => client.dispose()))
   const cursors = [0, 0]
+  const revisions = [0, 0]
   function deliver(expected) {
     for (const [seat, peer] of peers.entries()) {
       for (const msg of peer.received.slice(cursors[seat])) {
         if (msg.type === 'welcome' && !msg.room.matchId) continue
+        if (msg.type === 'load') revisions[seat] = 0
+        if (msg.type === 'snapshot' || msg.type === 'delta') {
+          assert.equal(msg.revision, ++revisions[seat])
+        }
         if (['welcome', 'load', 'snapshot', 'delta'].includes(msg.type)) {
           assert.equal(clients[seat].receive(msg), true, msg.type)
         }
@@ -404,26 +450,29 @@ test('C01 reconciles processed sequences per seat across a keyframe, recovery an
   deliver([5, 1])
 })
 
-test('C01 accepts a terminal forfeit immediately after a delta without advancing play', t => {
-  const { pair, loops } = setup(t)
-  const { a, b, load } = pair()
-  const matchId = load()
-  const sync = createSync({ seat: 0, send: msg => a.post(msg.type, msg) })
-  t.after(() => sync.dispose())
-  sync.receive(a.last('load'))
-  assert.ok(sync.receive(a.last('snapshot')))
-  sync.input(input(matchId).command)
-  loops[0].advance(3 / 60)
-  assert.ok(sync.receive(a.last('delta')))
-  const before = sync.sample()
+test('back-to-back loaded and leave send two ordered full snapshots at B12 tick zero', t => {
+  const { pair, simulation, steps } = setup(t)
+  simulation.create = createMatch
+  const { a, b } = pair()
+  a.post('ready', { ready: true })
+  b.post('ready', { ready: true })
+  const { matchId } = a.last('load')
+  a.post('loaded', { matchId })
+  assert.equal(b.last('lobby').room.seats[0].loaded, true)
+  b.post('loaded', { matchId })
   b.post('leave')
-  assert.ok(sync.receive(a.last('event')))
-  const end = a.last('snapshot')
-  assert.ok(sync.receive(end))
-  assert.equal(end.ack, 1)
-  const final = sync.sample()
-  assert.equal(final.phase, 'fulltime')
-  assert.equal(final.clock, before.clock)
-  assert.deepEqual(final.score, before.score)
+  const frames = a.received.filter(m => m.type === 'snapshot' || m.type === 'delta')
+  assert.deepEqual(frames.map(m => [m.type, m.state.tick, m.state.phase, m.ack, m.revision]), [
+    ['snapshot', 0, 'kickoff', -1, 1],
+    ['snapshot', 0, 'fulltime', -1, 2]
+  ])
+  assert.equal(steps.length, 0)
+  const final = frames[1].state
+  assert.equal(final.matchId, matchId)
+  assert.equal(final.winner, 0)
+  assert.equal(final.endReason, 'forfeit')
+  assert.equal(final.clock, 0)
+  assert.deepEqual(final.score, [0, 0])
   assert.equal(final.events.at(-1).tick, final.tick)
+  assert.equal(final.revision, undefined)
 })

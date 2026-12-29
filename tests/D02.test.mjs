@@ -144,6 +144,34 @@ test('D02 turning jockey support and 20Hz encoded reversal',{skip:pending},async
   }
 })
 
+// Opt in when evaluating C03 named touches with C06 boot placement.
+if (process.env.D02_TURN_CONTACTS==='1') {
+  for (const trace of [
+    {mode:'lane',gear:'walk',angle:25,from:101,to:155},
+    {mode:'practice',gear:'jog',angle:-45,from:199,to:255}
+  ]) test(`D02 carrier surface ${trace.mode} ${trace.angle} seed=42`,async()=>{
+    const {inspectTurnContacts} = await import('../sim-qa/turn-display.mjs')
+    const misses = []
+    for (const rate of [{fps:30},{fps:30,odd:true},{fps:60},{fps:120}]) {
+      const hits = inspectTurnContacts(trace,rate)
+      assert.ok(hits.length,'no renewed dribble in the measured interval')
+      for (const hit of hits) {
+        assert.ok(['L','R'].includes(hit.foot),'missing confirmed dribble foot')
+        if (!hit.drawn) continue
+        assert.equal(hit.impact.length,2)
+        for (const [level,feet] of hit.impact.entries()) {
+          const gap = feet[hit.foot==='L'?0:1]
+          const endpoint = Math.min(...hit.endpoint[level])
+          if (!(Math.abs(gap)<=10 && endpoint>=-10)) {
+            misses.push({...rate,level,tick:hit.tick,foot:hit.foot,gap,endpoint})
+          }
+        }
+      }
+    }
+    assert.deepEqual(misses,[])
+  })
+}
+
 for (const {id,scope,seed} of listCases()) {
   test(`D02 ${scope} ${id} seed=${seed}`, {
     skip:pending && 'integration/simulation.mjs pending'

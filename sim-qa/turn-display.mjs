@@ -1,4 +1,5 @@
 import {Vector3} from 'three'
+import {radius} from './support.mjs'
 import {createViews} from './skins.mjs'
 import {bootGeometry} from './boot-contacts.mjs'
 import {soleProbe,stances,distribution} from './stance.mjs'
@@ -98,6 +99,65 @@ export async function inspectTurn(options={},rates=localRates) {
         held:turn.filter((r,i)=>i && r.cursor!=null && r.cursor===turn[i-1].cursor).length,
         heldJumps:turn.filter((r,i)=>i && r.cursor!=null && r.cursor===turn[i-1].cursor && r.delta>1e-5).length,
         levels:probes.map(pair=>support(pair.map(f=>f.samples),rate.fps)),rows}
+    })
+  } finally { views.dispose() }
+}
+
+/** One true-impact history per observed hit. All prior poses use the same
+ * endpoint options as the displayed trace. Count one hit per tick even if
+ * the cadence displays the state twice. A skipped tick has no rendered hit. */
+export function inspectTurnContacts(options={},rate={fps:60}) {
+  const {mode='lane',id='CBA-orl',from=0,to=Infinity} = options
+  const frames = [], hits = []
+  const run = {lane:playLane,practice:playTurn,pad:playPad}[mode]
+  run(options,s=>{
+    frames.push({s:structuredClone(s)})
+    const h = s.lastTouch
+    if (h?.tick===s.tick && h.playerId===id && h.kind==='dribble' && s.tick>=from && s.tick<=to)
+      hits.push(structuredClone(h))
+  })
+  const views = createViews({kitMotion:true})
+  const schedule = []
+  playback(frames,rate,(s,{dt})=>schedule.push({s,dt}))
+  function scan(target) {
+    const p = {}, samples = new Map()
+    let model,boots
+    try {
+      for (const {s,dt} of schedule) {
+        const q = s.players.find(q=>q.id===id)
+        if (!q || q.red) break
+        for (const key of Object.keys(p)) if (!(key in q)) delete p[key]
+        Object.assign(p,q)
+        if (!model) {
+          model = views.model(p)
+          boots = model.levels.map(mesh=>[bootGeometry(mesh,'left'),bootGeometry(mesh,'right')])
+        }
+        const h = s.lastTouch
+        const local = h?.playerId===id && h.tick===s.tick && Number.isFinite(h.t) && h.t>=0 && h.t<=1
+        const opts = local ? {tickFraction:target?.tick===s.tick ? h.t : 1} : undefined
+        const sample = target ? s.tick===target.tick : hits.some(hit=>Math.abs(hit.tick-s.tick)<=2)
+        views.update(s,dt)
+        const levels = []
+        model.draw(s,dt,(_,level)=>{
+          if (!sample) return
+          levels[level] = boots[level].map(b=>{
+            b.draw()
+            return 1000*(b.distanceTo(target?.pos??s.ball.pos)-radius)
+          })
+        },opts)
+        if (sample && !samples.has(s.tick)) samples.set(s.tick,levels)
+        if (target && sample) break
+      }
+      return samples
+    } finally { model?.dispose() }
+  }
+  try {
+    const visible = scan()
+    return hits.map(h=>{
+      const endpoint = visible.get(h.tick)
+      const impact = endpoint && scan(h).get(h.tick)
+      const adjacent = [...visible].filter(([tick])=>tick!==h.tick && Math.abs(tick-h.tick)<=2)
+      return {id,tick:h.tick,t:h.t,foot:h.foot,drawn:!!endpoint,impact,endpoint,adjacent}
     })
   } finally { views.dispose() }
 }

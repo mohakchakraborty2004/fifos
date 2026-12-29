@@ -1,6 +1,6 @@
 import {measureTurn,turnMatrix} from './turns.mjs'
 import {reboundTrace,reboundDisplay} from './rebounds.mjs'
-import {inspectTurn} from './turn-display.mjs'
+import {inspectTurn,inspectTurnContacts} from './turn-display.mjs'
 
 const [task='turns',opts] = process.argv.slice(2)
 const options = opts ? JSON.parse(opts) : undefined
@@ -24,6 +24,10 @@ switch (task) {
       }
     }
     break
+  case 'contacts':
+    for (const rate of [{fps:30},{fps:30,odd:true},{fps:60},{fps:120}])
+      print({rate,hits:inspectTurnContacts(options,rate)})
+    break
   case 'feet':
     for (const trace of options?[options]:[90,-90].map(angle=>({mode:'lane',angle,jockey:true}))) {
       for (const {rows,...r} of await inspectTurn(trace)) print({trace,...r})
@@ -35,5 +39,5 @@ switch (task) {
       for (const {rows,...r} of await inspectTurn({mode:'reversal',...options},rates)) print(r)
     }
     break
-  default: throw new Error('Expected turns, neighbors, bounce, feet or wire')
+  default: throw new Error('Expected turns, neighbors, bounce, contacts, feet or wire')
 }

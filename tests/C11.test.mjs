@@ -1,0 +1,327 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { pitch } from '../pitch/index.mjs'
+import { decide } from '../referee/index.mjs'
+
+const point = (t, x, z = 0, y = 1) => ({ t, pos: { x, y, z } })
+const shot = [point(0, 52.5), point(1, 52.72)]
+const touch = (team, t, kind = 'shot') => ({
+  team, t, tick: 61, kind, playerId: team ? 'away-1' : 'home-9',
+  pos: shot[0].pos, deliberate: true, save: kind === 'save'
+})
+
+function frame(path = shot, lastTouch = touch(0, 0)) {
+  const s = {
+    tick: 61, phase: 'live', score: [0, 0], attack: [1, -1], lastTouch,
+    possession: null, restart: null, ball: { pos: path.at(-1).pos, heldBy: null },
+    advantage: null, offside: null, events: []
+  }
+  const ctx = {
+    path, prevBall: path[0].pos, touches: lastTouch ? [lastTouch] : [],
+    emit: () => assert.fail('only lifecycle should record the official ruling')
+  }
+  return [s, ctx]
+}
+
+const offside = {
+  type: 'restart', team: 1, playerId: 'home-9', t: 0.3, reason: 'offside',
+  restart: { kind: 'indirect', team: 1, pos: { x: 41, z: 2 } }
+}
+const foul = {
+  type: 'restart', team: 0, t: 0.2, reason: 'reckless',
+  restart: { kind: 'penalty', team: 0, pos: { x: 41.5, z: 0 } },
+  cards: [{ playerId: 'away-4', color: 'yellow', reason: 'reckless' }]
+}
+
+test('disputed goal: prior offside wins one indirect restart, late foul cannot change it', () => {
+  const [s, ctx] = frame()
+  const before = structuredClone(s)
+  assert.deepEqual(decide(s, ctx, offside, { ...foul, t: 0.7 }), offside)
+  assert.deepEqual(s, before)
+})
+
+test('prior foul wins over later offside and goal, including its penalty and card', () => {
+  assert.deepEqual(decide(...frame(), offside, foul), foul)
+  assert.deepEqual(decide(...frame(), { ...offside, t: foul.t }, foul), foul)
+})
+
+test('a later offside or foul cannot erase a goal and conceding team kicks off', () => {
+  const [s, ctx] = frame()
+  const result = decide(s, ctx, { ...offside, t: 0.51 }, { ...foul, t: 0.7 })
+  assert.equal(result.type, 'goal')
+  assert.equal(result.team, 0)
+  assert.equal(result.playerId, 'home-9')
+  assert.equal(result.t, 0.5)
+  assert.deepEqual(result.restart, { kind: 'kickoff', team: 1, pos: { x: 0, z: 0 } })
+  assert.equal(result.cards, undefined)
+  assert.deepEqual(s.score, [0, 0])
+  assert.deepEqual(s.events, [])
+})
+
+test('advantage allows a goal, carrying delayed sanctions into the single decision', () => {
+  const advantage = { ...foul, type: 'advantage' }
+  const result = decide(...frame(), null, advantage)
+  assert.equal(result.type, 'goal')
+  assert.equal(result.restart.kind, 'kickoff')
+  assert.deepEqual(result.cards, foul.cards)
+  assert.deepEqual(decide(...frame([point(0, 10), point(1, 11)]), null, advantage), advantage)
+})
+
+test('overlapping-line save and exact tangency both stay live without a restart', () => {
+  for (const x of [52.59, 52.61]) {
+    const [s, ctx] = frame([point(0, 52.4), point(0.6, x), point(1, 52.5)], touch(1, 0.6, 'save'))
+    s.ball.heldBy = s.lastTouch.playerId
+    assert.equal(decide(s, ctx), null)
+    assert.equal(s.restart, null)
+    assert.deepEqual(s.score, [0, 0])
+  }
+})
+
+test('full crossing survives a same-tick rebound, even with a later keeper touch', () => {
+  const [s, ctx] = frame([point(0, 52.4), point(0.2, 52.5), point(0.6, 52.72), point(1, 52.55)])
+  s.lastTouch = touch(1, 0.7, 'save')
+  ctx.touches.push(s.lastTouch)
+  const result = decide(s, ctx)
+  assert.equal(result.type, 'goal')
+  assert.equal(result.playerId, 'home-9')
+  assert.equal(result.t, 0.4)
+  assert.equal(result.pos.x, 52.61)
+  assert.equal(result.restart.team, 1)
+  s.phase = 'goal'
+  assert.equal(decide(s, ctx), null)
+})
+
+test('goal opening uses the swept crossing, excluding posts, bar and outside side net', () => {
+  for (const [z, y] of [[3.66, 1], [-3.66, 1], [0, 2.44], [4, 1], [1, 3]]) {
+    const result = decide(...frame([point(0, 52.5, z, y), point(1, 52.72, z, y)]))
+    assert.deepEqual(result.restart, { kind: 'goalKick', team: 1, pos: pitch.restartAnchors.goalKick[z < 0 ? 2 : 3] })
+  }
+  const path = [point(0, 52.5, 4), point(0.5, 52.72, 4), point(1, 52.9, 3)]
+  assert.equal(decide(...frame(path)).restart.kind, 'goalKick')
+  assert.equal(decide(...frame([point(0, 52.8, 4), point(1, 52.9, 3)])), null)
+})
+
+test('the first line crossed on a diagonal determines throw or corner', () => {
+  const a = point(0, 52.4, -33.9)
+  const defender = touch(1, 0.1, 'block')
+  const result = decide(...frame([a, point(1, 52.72, -34.4)], defender))
+  assert.deepEqual(result.restart, { kind: 'throw', team: 0, pos: { x: 52.5, z: -34 } })
+  const corner = decide(...frame([a, point(1, 52.9, -34.22)], defender))
+  assert.equal(corner.restart.kind, 'corner')
+  assert.equal(corner.team, 0)
+  assert.ok(Math.hypot(corner.restart.pos.x - 52.5, corner.restart.pos.z + 34) < 1)
+})
+
+test('throw uses the last eligible touch and crossing location, even after a return', () => {
+  const path = [point(0, -2, 34), point(0.5, -1, 34.22), point(1, -1, 34)]
+  const [s, ctx] = frame(path, touch(0, 0.1))
+  s.lastTouch = touch(1, 0.4)
+  ctx.touches.push(s.lastTouch)
+  assert.deepEqual(decide(s, ctx).restart, { kind: 'throw', team: 1, pos: { x: -1.5, z: 34 } })
+  assert.equal(decide(...frame([point(0, 0, 34), point(1, 0, 34.11)])), null)
+})
+
+test('switched ends determine scoring team, including own goals from a previous tick', () => {
+  const [s, ctx] = frame([point(0, -52.5), point(1, -52.72)], null)
+  s.lastTouch = { ...touch(1, 0.8, 'deflection'), tick: 60 }
+  s.attack = [-1, 1]
+  assert.equal(decide(s, ctx).team, 0)
+  assert.equal(decide(s, ctx).restart.team, 1)
+  s.attack = [1, -1]
+  assert.equal(decide(s, ctx).team, 1)
+  assert.equal(decide(s, ctx).restart.team, 0)
+})
+
+test('an offence at exact tangency is in play despite fractional rounding', () => {
+  const path = [point(0, 52.49), point(1, 52.79)]
+  const atLine = { ...offside, t: 0.4 }
+  assert.deepEqual(decide(...frame(path), atLine), atLine)
+})
+
+function restarted(kind, team = 0, path = shot) {
+  const first = touch(team, 0.1, 'kick')
+  const [s, ctx] = frame(path, first)
+  s.lastRestart = {
+    kind, team, takerId: first.playerId, t: first.t, tick: first.tick,
+    pos: { x: 41.5, z: 0 }, otherTouched: false
+  }
+  return [s, ctx]
+}
+
+test('direct restart restrictions use the originating restart, even for generic kick touches', () => {
+  for (const kind of ['indirect', 'throw', 'drop']) {
+    assert.equal(decide(...restarted(kind)).restart.kind, 'goalKick')
+  }
+  for (const kind of ['kickoff', 'direct', 'corner', 'goalKick']) {
+    assert.equal(decide(...restarted(kind)).type, 'goal')
+  }
+  for (const kind of ['kickoff', 'direct', 'corner', 'goalKick', 'indirect', 'throw', 'drop']) {
+    assert.equal(decide(...restarted(kind, 1)).restart.kind, 'corner')
+  }
+  assert.equal(decide(...frame(shot, touch(0, 0, 'keeperThrow'))).restart.kind, 'goalKick')
+})
+
+test('same-tick second touch awards indirect before the goal, ignoring the original contact', () => {
+  const [s, ctx] = restarted('direct')
+  const repeat = { ...touch(0, 0.2), pos: { x: 45, y: 1, z: -5 } }
+  ctx.touches.push(repeat, touch(1, 0.3))
+  const result = decide(s, ctx)
+  assert.equal(result.reason, 'secondTouch')
+  assert.equal(result.t, 0.2)
+  assert.deepEqual(result.restart, { kind: 'indirect', team: 1, pos: { x: 45, z: -5 } })
+  assert.equal(s.lastRestart.otherTouched, false)
+})
+
+test('contact ID distinguishes two touches at a single time, with goal area placement', () => {
+  const [s, ctx] = restarted('goalKick', 1)
+  s.lastRestart.touchId = 'a'
+  ctx.touches[0].id = 'a'
+  ctx.touches.push({ ...ctx.touches[0], id: 'b' })
+  assert.deepEqual(decide(s, ctx).restart, { kind: 'indirect', team: 0, pos: { x: 47, z: 0 } })
+})
+
+test('another player ends the restriction, before a second kick or deflected goal', () => {
+  const [s, ctx] = restarted('indirect')
+  const metadata = structuredClone(s.lastRestart)
+  ctx.touches.push(touch(1, 0.2, 'save'), touch(0, 0.3))
+  assert.equal(decide(s, ctx).type, 'goal')
+  assert.deepEqual(s.lastRestart, { ...metadata, otherTouched: true })
+  s.tick++
+  ctx.touches = [{ ...touch(0, 0.2), tick: s.tick }]
+  assert.equal(decide(s, ctx).type, 'goal')
+})
+
+test('post-crossing touches do not release an indirect kick restriction', () => {
+  const [s, ctx] = restarted('indirect')
+  ctx.touches.push(touch(1, 0.6, 'save'))
+  assert.equal(decide(s, ctx).restart.kind, 'goalKick')
+  assert.equal(s.lastRestart.otherTouched, false)
+})
+
+test('later tick second touch is illegal except for a dropped ball', () => {
+  for (const kind of ['throw', 'drop']) {
+    const [s, ctx] = restarted(kind)
+    s.lastRestart.tick--
+    const result = decide(s, ctx)
+    assert.equal(result.restart.kind, kind === 'throw' ? 'indirect' : 'goalKick')
+  }
+})
+
+function shootout(path = shot) {
+  const [s, ctx] = restarted('penalty', 1, path)
+  s.phase = 'shootout'
+  s.shootout = { team: 1, score: [1, 0], attempt: 2, takerId: 'away-1', kicks: [] }
+  s.ball.vel = { x: 4, y: 0, z: 0 }
+  return [s, ctx]
+}
+
+test('shootout crossing awards the attempt to the kicker with no score or kickoff mutation', () => {
+  const [s, ctx] = shootout()
+  const before = structuredClone(s)
+  assert.deepEqual(decide(s, ctx), { type: 'goal', team: 1, shootout: true, attempt: 2, reason: 'goal' })
+  assert.deepEqual(s, before)
+})
+
+test('shootout out, settled and caught are misses, including a save overlapping the line', () => {
+  const miss = { type: 'miss', team: 1, shootout: true, attempt: 2 }
+  assert.deepEqual(decide(...shootout([point(0, 52.5, 5), point(1, 52.8, 5)])), { ...miss, reason: 'out' })
+  const [s, ctx] = shootout([point(0, 52.5), point(1, 52.59)])
+  s.ball.heldBy = 'home-1'
+  assert.deepEqual(decide(s, ctx), { ...miss, reason: 'caught' })
+  s.ball.heldBy = null
+  s.ball.vel.x = 0
+  assert.equal(decide(s, ctx), null) // airborne
+  s.ball.pos.y = 0.11
+  assert.deepEqual(decide(s, ctx), { ...miss, reason: 'settled' })
+  s.restart = { kind: 'penalty', team: 1, pos: { x: 41.5, z: 0 } }
+  assert.equal(decide(s, ctx), null)
+})
+
+test('shootout keeps rebounds live but prohibits another play by the kicker after a save', () => {
+  const [s, ctx] = shootout([point(0, 52.5), point(1, 51.9)])
+  ctx.touches.push(touch(0, 0.2, 'save'))
+  assert.equal(decide(s, ctx), null)
+  assert.equal(s.lastRestart.otherTouched, true)
+  s.tick++
+  ctx.path = shot
+  ctx.touches = []
+  assert.equal(decide(s, ctx).type, 'goal')
+  ctx.touches = [{ ...touch(1, 0.2), tick: s.tick }]
+  assert.deepEqual(decide(s, ctx), { type: 'miss', team: 1, shootout: true, attempt: 2, reason: 'secondTouch' })
+})
+
+test('shootout penalty retake passes through without consuming the attempt', () => {
+  const [s, ctx] = shootout()
+  const retake = { type: 'restart', team: 1, t: 0.1, reason: 'encroachment',
+    restart: { kind: 'penalty', team: 1, takerId: 'away-1', pos: { x: 41.5, z: 0 } } }
+  assert.deepEqual(decide(s, ctx, null, retake), retake)
+  assert.equal(s.shootout.attempt, 2)
+})
+
+test('shootout always uses +X, even if the kicking team normally attacks the other end', () => {
+  const [s, ctx] = shootout([point(0, -52.5), point(1, -52.72)])
+  assert.equal(decide(s, ctx).type, 'miss')
+  ctx.path = shot
+  assert.equal(decide(s, ctx).type, 'goal')
+})
+
+function extendedPenalty(path) {
+  const [s, ctx] = restarted('penalty', 0, path)
+  s.penaltyExtended = true
+  s.players = [{ id: 'away-1', team: 1, position: 'GK' }]
+  s.ball.vel = { x: 2, y: 0, z: 0 }
+  return [s, ctx]
+}
+
+test('period extension signals completion on goal or out, but keeps retakes open', () => {
+  const goal = decide(...extendedPenalty(shot))
+  assert.equal(goal.type, 'goal')
+  assert.equal(goal.penaltyComplete, true)
+  const out = decide(...extendedPenalty([point(0, 52.5, 6), point(1, 52.8, 6)]))
+  assert.equal(out.type, 'restart')
+  assert.equal(out.penaltyComplete, true)
+  assert.deepEqual(decide(...extendedPenalty(shot), null, foul), foul)
+})
+
+test('period extension permits a moving keeper rebound and ends on catch or rest', () => {
+  const [s, ctx] = extendedPenalty([point(0, 52.5), point(1, 52.59)])
+  ctx.touches.push(touch(1, 0.3, 'save'))
+  assert.equal(decide(s, ctx), null)
+  s.ball.heldBy = 'away-1'
+  assert.deepEqual(decide(s, ctx), { type: 'play', team: 0, reason: 'caught', penaltyComplete: true })
+  s.ball.heldBy = null
+  s.ball.pos.y = 0.11
+  s.ball.vel.x = 0
+  assert.deepEqual(decide(s, ctx), { type: 'play', team: 0, reason: 'settled', penaltyComplete: true })
+})
+
+test('outfield play after a keeper save ends an extended penalty before a later goal', () => {
+  const [s, ctx] = extendedPenalty(shot)
+  ctx.touches.push(touch(1, 0.2, 'save'), { ...touch(0, 0.3), playerId: 'home-8' })
+  const result = decide(s, ctx)
+  assert.equal(result.type, 'play')
+  assert.equal(result.penaltyComplete, true)
+  assert.equal(result.t, 0.3)
+})
+
+test('secure penalty catch is ordered against a crossing, normal play continues while held', () => {
+  for (const [s, ctx] of [shootout(), extendedPenalty(shot), frame()]) {
+    const keeper = touch(s.phase === 'shootout' ? 0 : 1, 0.3, 'save')
+    s.lastTouch = keeper
+    ctx.touches.push(keeper)
+    s.ball.heldBy = keeper.playerId
+    const result = decide(s, ctx)
+    assert.equal(result.reason, s.phase === 'shootout' || s.penaltyExtended ? 'caught' : 'goal')
+    keeper.t = 0.7
+    assert.equal(decide(s, ctx).type, 'goal')
+  }
+})
+
+test('shootout never inherits the period extension signal', () => {
+  const [s, ctx] = shootout()
+  s.penaltyExtended = true
+  ctx.touches.push(touch(0, 0.2, 'save'))
+  const result = decide(s, ctx)
+  assert.equal(result.type, 'goal')
+  assert.equal(result.penaltyComplete, undefined)
+})

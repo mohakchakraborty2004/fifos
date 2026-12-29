@@ -290,6 +290,7 @@ test('contacts follow animated boots and grounded torso through lift, fall and r
     const { scene, contact, update, dispose } = rig(quality)
     const root = new THREE.Group()
     root.userData.playerId = 'test'
+    root.userData.height = 1.8
     root.position.set(-38, 0, 5)
     scene.add(root)
     function joint(parent, name, x, y, z) {
@@ -311,8 +312,9 @@ test('contacts follow animated boots and grounded torso through lift, fall and r
     const data = shadows.instanceMatrix.array
     update(state, 0)
     const planted = alpha.getX(0), count = shadows.count
-    assert.equal(count, quality === 'high' ? 2 : 3)
-    assert.ok(Math.abs(data[12] + 37.9) < 0.001 && Math.abs(data[14] - 5.075) < 0.001)
+    assert.equal(count, 5)
+    const cast = alpha.getX(2)
+    assert.ok(Math.abs(data[12] + 37.9) < 0.001 && Math.abs(data[14] - 5.0588) < 0.001)
     left.position.y += 0.15
     update(state, 0)
     assert.ok(alpha.getX(0) < planted / 2 && alpha.getX(1) === planted)
@@ -320,12 +322,17 @@ test('contacts follow animated boots and grounded torso through lift, fall and r
     root.position.y = 0.6
     update(state, 0)
     assert.equal(shadows.count, count - 2)
+    assert.ok(alpha.getX(0) < cast / 2)
     root.position.y = 0
     hips.position.y = 0.16
     chest.position.set(0.4, 0, 0)
     update(state, 0)
-    assert.equal(shadows.count, 3)
+    assert.equal(shadows.count, count)
     assert.ok(Math.abs(data[44] + 37.8) < 0.001 && alpha.getX(2) > 0.3)
+    const down = Math.hypot(data[32], data[34])
+    chest.position.x = 0.1
+    update(state, 0)
+    assert.ok(Math.hypot(data[32], data[34]) < down - 0.25)
     hips.position.y = 0.94
     chest.position.set(0, 0.4, 0)
     update(state, 0)
@@ -354,15 +361,59 @@ test('contacts follow animated boots and grounded torso through lift, fall and r
     broadcast.position.y = 4
     update(state, 0, broadcast)
     assert.equal(shadows.count, count)
-    assert.equal(alpha.getX(0), planted)
-    assert.equal(contact.material.opacity, 0.63)
+    assert.ok(alpha.getX(0) >= planted && alpha.getX(0) < wideWeights[0])
+    assert.equal(contact.material.opacity, seated)
     broadcast.position.y = 25
     update(state, 0, broadcast)
     assert.deepEqual(data.slice(0, 80), wide)
     assert.deepEqual(alpha.array.slice(0, 5), wideWeights)
+    // Read the live scene after pose, even with stale state on a seek.
+    const mesh = new THREE.Object3D()
+    mesh.name = 'FIFOS match ball'
+    mesh.position.set(-38, 0.11, 6)
+    scene.add(mesh)
+    broadcast.position.set(-38, 1.44, 9)
+    broadcast.lookAt(-38, 0, 6)
+    state.tick = 104
+    update(state, 0, broadcast)
+    assert.equal(contact.position.x, -38)
+    assert.equal(contact.position.z, 6)
+    const shader = { uniforms: {}, vertexShader: '', fragmentShader: '' }
+    scene.getObjectByName('Turf blades').material.onBeforeCompile(shader)
+    const { pressure, pressureCount, grassTime } = shader.uniforms
+    assert.equal(pressureCount.value, 3)
+    const clock = grassTime.value
+    const supports = pressure.value.slice(0, 9)
+    mesh.position.y += 0.4
+    left.rotation.x = 0.3
+    left.position.y += 0.045
+    state.tick = 70
+    update(state, 0, broadcast)
+    assert.ok(data[14] > 5.065) // pressure moves to the forefoot at toe-off
+    assert.ok(pressureCount.value < 3 && grassTime.value < clock)
+    assert.ok(contact.material.opacity < seated / 2)
+    left.rotation.x = 0
+    left.position.y -= 0.045
+    mesh.position.y = 0.11
+    state.tick = 104
+    update(state, 0, broadcast)
+    assert.equal(grassTime.value, clock)
+    assert.deepEqual(pressure.value.slice(0, 9), supports)
+    root.visible = mesh.visible = false
+    update(state, 0, broadcast)
+    assert.equal(shadows.count, 0)
+    assert.equal(pressureCount.value, 0)
+    assert.equal(contact.visible, false)
+    scene.remove(root, mesh)
+    root.visible = mesh.visible = true
+    update(state, 0, broadcast)
+    assert.equal(shadows.count, 0)
+    assert.equal(contact.visible, false)
+    scene.add(root, mesh)
     state.players[0].red = true
     update(state, 0)
     assert.equal(shadows.count, 0)
+    assert.equal(contact.visible, true)
     dispose()
   }
 })
@@ -611,12 +662,45 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
           close.push({ end, weather, line: line.mean - turf.mean, ball: lit.max - turf.mean })
         }
       }
+      // Isolate both draws from the visible geometry. At a grazing
+      // angle the large, flat Low pitch can otherwise hide an entire
+      // contact. Compare the same pixels on paint and beyond the pitch.
+      camera.fov = 42
+      camera.updateProjectionMatrix()
+      player.visible = ball.visible = false
+      const stamps = scene.getObjectByName('Ground shadows')
+      const contact = scene.getObjectByName('Ball contact shadow')
+      for (const end of [-1, 1]) {
+        const x = end * 52.44, z = 14
+        camera.position.set(x - end * 2, 1.44, z + 5.1)
+        camera.lookAt(x, 0.67, z)
+        actor.position.set(x - 0.14, 0, z - 1.08)
+        const state = { players: [{ id: 'runner', pos: actor.position }],
+          ball: { pos: { x, y: pitch.ballRadius, z } } }
+        function read() {
+          renderer.render(scene, camera)
+          return [patch(x, 0, z), patch(x, 0, z - 1), patch(end * 52.61, 0, z)].map(p => p.mean)
+        }
+        rig.update(state, 0, camera)
+        const down = read()
+        contact.visible = stamps.visible = false
+        const base = read()
+        stamps.visible = true
+        state.ball.pos.y += 0.4
+        actor.position.y += 0.4
+        rig.update(state, 0, camera)
+        const up = read()
+        if (base[0] - down[0] < 35 || base[1] - down[1] < 30 ||
+            up[0] - down[0] < 20 || up[1] - down[1] < 15 ||
+            Math.abs(base[2] - down[2]) > 1 || Math.abs(base[2] - up[2]) > 1) {
+          throw new Error(JSON.stringify({ quality, end, down, up, base }))
+        }
+      }
+      ball.visible = player.visible = true
       // Compare just the turf at boot height to an identical render
       // without blades. A nonzero instance count alone missed fully faded
       // geometry on the far edge of the original near-camera patch.
       const blades = scene.getObjectByName('Turf blades')
-      camera.fov = 42
-      camera.updateProjectionMatrix()
       for (const [height, distance, end] of [[1.4, 4, -1], [1.44, 5.5, 1], [1.44, 5.5, -1], [1.8, 6, 1], [2.2, 8, -1]]) {
         const x = end * 35.6
         camera.position.set(x, height, distance)
@@ -646,7 +730,6 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
         player.position.copy(actor.position)
         player.position.y = 0.9
         rig.update({ players: [{ id: 'runner', pos: actor.position }], ball: { pos: ball.position } }, 0, camera)
-        const stamps = scene.getObjectByName('Ground shadows')
         renderer.render(scene, camera)
         const cast = patch(x - 0.8, 0, -0.46)
         stamps.visible = false

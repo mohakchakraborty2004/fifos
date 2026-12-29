@@ -79,7 +79,7 @@ export function createLighting(THREE, scene, { renderer, grass, quality, floodli
 
   /**
    * Use the presented position directly, including on replay seeks.
-   * @param {{ball:{pos:{x:number,y:number,z:number}},
+   * @param {{tick?:number, ball:{pos:{x:number,y:number,z:number}},
    *   settings?: {weather:string}, players?: Array<{id?:string,pos:{x:number,z:number},red?:boolean}>}} s
    * @param {number} dt
    * @param {import('three').Camera} camera
@@ -98,7 +98,7 @@ export function createLighting(THREE, scene, { renderer, grass, quality, floodli
         sky.intensity = wet ? 0.73 : 0.5
       }
     }
-    blades.update(camera)
+    blades.update(camera, s.tick, contacts.pressure)
   }
 
   let disposed = false

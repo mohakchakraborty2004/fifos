@@ -241,10 +241,23 @@ test('world cells survive patch changes and replay cuts on both tiers', () => {
       camera.lookAt(x, 0, 0)
       update({ ball: { pos: { x, y: 0.11, z: 0 } } }, 0, camera)
     }
-    look(0, 25)
+    look(0, 25) // Almost vertical. The projected blade height vanishes.
     assert.ok(blades.isInstancedMesh && !blades.visible)
+    assert.equal(blades.renderOrder, -2)
+    assert.equal(blades.material.depthWrite, false)
+    assert.equal(blades.material.side, THREE.DoubleSide)
+    assert.ok(blades.material.forceSinglePass && blades.material.transparent)
+    assert.equal(blades.material.toneMapped, quality !== 'low')
+    // At the same height with an oblique lens the foreground survives.
+    camera.position.set(0, 25, 32)
+    camera.lookAt(0, 0, 0)
+    update({ ball: { pos: { x: 0, y: 0.11, z: 0 } } }, 0, camera)
+    const { farStem, bladeFade } = blades.geometry.attributes
+    assert.ok(blades.visible && blades.count > 500 && blades.count < (quality === 'low' ? 3500 : 10000))
+    assert.ok(farStem.array.subarray(0, blades.count).every(v => v === 1))
+    assert.ok(bladeFade.array.subarray(0, blades.count).some(v => v > 0 && v < 1))
     look(-0.02)
-    assert.ok(blades.visible && blades.count < (quality === 'low' ? 4500 : 16000))
+    assert.ok(blades.visible && blades.count < (quality === 'low' ? 5000 : 17000))
     const { array, version } = blades.instanceMatrix
     const saved = array.slice(0, 16 * blades.count)
     look(-0.02)

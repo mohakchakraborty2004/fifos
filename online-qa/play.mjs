@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { until } from './client.mjs'
 
+// B12 clock and added are game seconds, even for compressed halves.
+const playedSeconds = s => (s.clock - s.added) * s.settings.halfSeconds / 2700
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 
 function direction(a, b) {
@@ -46,7 +48,7 @@ function drive(peer, bot, evidence, duelTick) {
       if (s.restart ? ours : side === s.period - 1) action = 'pass'
     } else if (near && (ours || s.possession == null)) {
       if (!evidence.pass) action = 'pass'
-      else if (distance(ball, goal) < 23 || s.clock > 12) action = 'shot'
+      else if (distance(ball, goal) < 23 || playedSeconds(s) > 12) action = 'shot'
     } else if (!ours && !evidence.tackle && distance(player.pos, ball) < 2.6) action = 'tackle'
   }
   if (!action) return peer.command(base)
@@ -104,8 +106,6 @@ function inspect(s, history, evidence) {
   }
   const goals = [...history.events.values()].filter(e => e.type === 'goal')
   assert.ok(s.score[0] + s.score[1] <= goals.length, 'score without unique goals')
-  if (s.restart?.kind === 'kickoff' && goals.some(e => e.tick < s.tick)) evidence.restart = s.tick
-  if (s.phase === 'kickoff' && goals.some(e => e.tick < s.tick)) evidence.restart = s.tick
 }
 
 /** Drive 30 Hz inputs while comparing authoritative ticks. A verdict requires
@@ -138,7 +138,7 @@ export async function play(peers, compare, evidence, reconnect, skipReplay) {
     }
     if (peers.every(p => p.state.phase === 'fulltime')) break
     if (peers.some(p => p.ended !== undefined)) throw new Error('socket closed during match')
-    if (s.phase === 'live' && reconnect && !recovered && s.clock >= 2 && bots.every(b => !b.pending)) {
+    if (s.phase === 'live' && reconnect && !recovered && playedSeconds(s) >= 2 && bots.every(b => !b.pending)) {
       await reconnect()
       recovered = true
       evidence.recoveredAt = home.state.tick
@@ -184,6 +184,15 @@ export async function play(peers, compare, evidence, reconnect, skipReplay) {
       e.type === 'kick' && e.playerId === playerId && e.tick >= command.tick &&
       e.tick - command.tick <= 45 && e.tick <= goal.tick && goal.tick - e.tick <= 240 &&
       (!e.action || e.action === 'shot'))))
+  // B12 sets restart during the goal hold. Only the subsequent restart
+  // event proves the game actually left that phase for a new kickoff.
+  const restart = scored && events.find(e => e.type === 'restart' && e.tick > scored.tick &&
+    e.restart?.kind === 'kickoff' && e.team === 1 - scored.team)
+  if (restart) {
+    evidence.restart = restart.tick
+    evidence.goalHoldTicks = restart.tick - scored.tick
+  }
+  const rejected = duplicate?.peer.errors.includes('STALE_SEQ')
   const acked = peers.every(p => p.ack > 0)
   const verify = () => {
     assert.deepEqual(s.score, [0, 1].map(side => goals.filter(e => e.team === side).length),
@@ -198,8 +207,12 @@ export async function play(peers, compare, evidence, reconnect, skipReplay) {
     if (skipReplay) {
       assert.equal(evidence.skipVotes?.length, 2, 'missing replay votes')
       assert.ok(evidence.restart > evidence.skipVotes[1], 'no restart after skip votes')
+      assert.ok(evidence.goalHoldTicks < 180, 'mutual skip did not shorten the goal hold')
+    } else {
+      assert.equal(evidence.goalHoldTicks, 180, 'scheduled goal hold must last three seconds')
     }
     assert.ok(duplicate, 'no delayed duplicate shot sent')
+    assert.ok(rejected, 'no stale sequence rejection for repeated shot release')
     assert.equal(duplicate.command.edge, 'release')
     const at = evidence.repeatedShot.at
     assert.ok(s.tick >= at + 30, 'duplicate shot observation window incomplete')

@@ -1,5 +1,5 @@
 import test from 'node:test'
-import { testLobby, testRooms, testJourney, testTimeout, playwrightTransport } from '../online-qa/index.mjs'
+import { testLobby, testRooms, testLoading, testQuit, testJourney, testTimeout, playwrightTransport } from '../online-qa/index.mjs'
 
 const skipReplay = process.env.FIFOS_QA_SKIP_REPLAY === '1'
 const url = process.env.FIFOS_QA_URL
@@ -8,6 +8,16 @@ const log = (t, result) => t.diagnostic(JSON.stringify(result))
 
 test('D01 rooms • invalid, simultaneous and third joins, expiry', { skip }, async t => {
   log(t, await testRooms({ url }))
+})
+
+test('D01 loading • locked settings and recovery from a missing acknowledgement', { skip }, async t => {
+  const { createSync } = await import('../sync/index.mjs')
+  log(t, await testLoading({ url, createSync }))
+})
+
+test('D01 quit • forfeit at load reaches the survivor’s sync client', { skip }, async t => {
+  const { createSync } = await import('../sync/index.mjs')
+  log(t, await testQuit({ url, createSync }))
 })
 
 test('D01 journey • two sockets, recovery, full time, rematch', { skip }, async t => {

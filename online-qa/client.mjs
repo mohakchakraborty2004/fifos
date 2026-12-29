@@ -93,8 +93,6 @@ export function measureSimulation() {
   return { onStepMs: ms => times.push(ms), summary: () => distribution(times) }
 }
 
-const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
-
 /** @typedef {import('../contracts/index.mjs').State} State */
 
 /** Independent sequencing, delta base, sync client, event ledger and timings
@@ -159,14 +157,10 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
     s.events.forEach(record)
 
     if (sync) {
-      const selected = s.selected[client.seat]
-      const position = () => sync.sample(now)?.players.find(p => p.id === selected)?.pos
-      const prior = position()
-      const point = prior && { ...prior }
       sync.receive(structuredClone(msg))
-      const after = position()
-      if (point && after && before?.phase === 'live' && s.phase === 'live' &&
-          before.selected[client.seat] === selected) corrections.push(distance(point, after))
+      const rendered = sync.sample(now)
+      assert.equal(rendered?.matchId, s.matchId, 'sync displaying wrong match')
+      client.displayedPhase = rendered.phase
     }
   }
 
@@ -190,7 +184,9 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
       }
       switch (msg.type) {
         case 'welcome':
-          if (!sync && createSync) sync = createSync({ send: transmit, seat: msg.seat })
+          if (!sync && createSync) sync = createSync({
+            send: transmit, seat: msg.seat, onCorrection: metres => corrections.push(metres)
+          })
           break
         case 'load':
           if (client.load?.matchId !== msg.matchId) {

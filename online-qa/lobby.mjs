@@ -42,7 +42,10 @@ export async function testLobby({ url, browser }) {
           client.phase = msg.state.phase
         }
         if (msg.type === 'delta' && msg.patch.phase) client.phase = msg.patch.phase
-        if ('ack' in msg) client.ack = msg.ack
+        if ('ack' in msg) {
+          client.ack = msg.ack
+          client.tick = msg.state?.tick ?? msg.tick
+        }
       })
     })
     await page.goto(url)
@@ -72,7 +75,7 @@ export async function testLobby({ url, browser }) {
     assert.deepEqual(home.load.clubs, ['CBA', 'VGR'])
     const both = [home, away]
     await until([], 'app kickoff', () =>
-      both.every(c => ['live', 'kickoff', 'restart'].includes(c.phase)), 15_000)
+      both.every(c => c.tick >= 180 && ['live', 'kickoff', 'restart'].includes(c.phase)), 15_000)
     // B04 defaults. Context selects J pass/contain and K shot/tackle.
     await Promise.all(both.map(async (c, i) => {
       const key = i ? 'KeyA' : 'KeyD'

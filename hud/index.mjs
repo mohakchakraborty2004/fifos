@@ -8,6 +8,8 @@ import { styles } from './styles.mjs'
  * @typedef {Object} Feedback
  * @property {number} [ping] Round trip milliseconds.
  * @property {string} [status] Connection state or short warning.
+ * @property {boolean} [replayActive] The displayed frame is a replay. State stays authoritative.
+ * @property {HTMLElement|null} [summaryRoot] Optional lobby slot for the full-time summary.
  * @property {number} [power] Local charge from 0 to 1.
  * @property {Team} [seat] Overrides the local team until changed.
  * @property {(head:import('../contracts/index.mjs').V3) => {x:number,y:number}|null} [project]
@@ -25,7 +27,10 @@ const template = `
   </div>
   <div id="calls" role="status" aria-atomic="true"><div id="first"></div><div id="second"></div></div>
 </div>
-<div id="network" role="status" hidden></div>
+<div id="signals">
+  <div id="network" role="status" hidden></div>
+  <div id="replay" role="status" hidden>Replay</div>
+</div>
 <div id="card">
   <div class="identity"><span id="number"></span><i id="badge"></i><span id="name"></span><span id="next"></span></div>
   <div class="gauge">STA<span id="stamina" role="meter" aria-label="Stamina"><i></i></span></div>
@@ -41,10 +46,23 @@ const template = `
   </div>
 </div>
 <div id="cursor" hidden></div>
-<div id="summary" role="status" hidden>
-  <div class="heading"><span id="result"></span><span id="endTime"></span></div>
+<div id="summary" role="region" aria-label="Match summary" hidden>
+  <div class="heading" role="status"><span id="result"></span><span id="endTime"></span></div>
   <div class="result"><i class="mark home"></i><span id="left"></span><span id="finalScore"></span><span id="right"></span><i class="mark away"></i></div>
-  <div id="stats"></div>
+  <div id="details">
+    <div id="numbers">
+      <div id="statsTitle" class="label">
+        <span id="homeColumn"></span><span id="statsHeading">Match stats</span><span id="awayColumn"></span>
+      </div>
+      <div id="statScroll" class="scroll" tabindex="0" role="region" aria-labelledby="statsTitle">
+        <table aria-label="Home and away statistics"><tbody id="stats"></tbody></table>
+      </div>
+    </div>
+    <div id="recent">
+      <div id="eventsTitle" class="label">Recent events</div>
+      <ol id="events" class="scroll" tabindex="0" aria-labelledby="eventsTitle"></ol>
+    </div>
+  </div>
 </div>`
 
 /** @typedef {ReturnType<typeof present>} View */
@@ -90,7 +108,8 @@ export function createHUD({ root, clubs, seat }) {
   /** @type {string | undefined} */
   let matchId
   let lastTick = -1
-  let lastRows = ''
+  let lastDetails = ''
+  let mount = root
   host.setAttribute('aria-label', 'Match')
   host.setAttribute('role', 'group')
   host.hidden = true
@@ -99,19 +118,31 @@ export function createHUD({ root, clubs, seat }) {
   /** @param {View['broadcast']} broadcast @param {string} score */
   function renderSummary({ summary, teams, clock }, score) {
     if (!summary) return
-    write(ui.result, summary.result)
+    write(ui.result, mount === root ? summary.result : summary.result.replace(/^Full-time · /, ''))
     write(ui.endTime, clock)
     write(ui.left, teams[0])
     write(ui.right, teams[1])
     write(ui.finalScore, score)
-    const key = JSON.stringify(summary.rows)
-    if (lastRows === key) return
-    lastRows = key
+    write(ui.homeColumn, teams[0])
+    write(ui.awayColumn, teams[1])
+    const key = JSON.stringify([summary.rows, summary.events])
+    if (lastDetails === key) return
+    lastDetails = key
+    ui.numbers.hidden = !summary.rows.length
+    ui.recent.hidden = !summary.events.length
+    ui.statsHeading.className = summary.rows.length > 4 ? 'more' : ''
+    ui.eventsTitle.className = summary.events.length > 4 ? 'label more' : 'label'
+    ui.events.replaceChildren()
+    for (const text of summary.events) {
+      const entry = doc.createElement('li')
+      entry.textContent = text
+      ui.events.append(entry)
+    }
     ui.stats.replaceChildren()
     for (const { home, label, away } of summary.rows) {
-      const row = doc.createElement('div')
+      const row = doc.createElement('tr')
       for (const value of [home, label, away]) {
-        const col = doc.createElement('span')
+        const col = doc.createElement(value === label ? 'th' : 'td')
         col.textContent = String(value)
         row.append(col)
       }
@@ -164,7 +195,17 @@ export function createHUD({ root, clubs, seat }) {
   /** @param {State} s @param {Feedback} feedback */
   function update(s, feedback = {}) {
     if (previous.has(s.matchId) || (matchId === s.matchId && s.tick < lastTick)) return
-    if (matchId != null && matchId !== s.matchId) previous.add(matchId)
+    if (matchId != null && matchId !== s.matchId) {
+      previous.add(matchId)
+      ui.statScroll.scrollTop = ui.events.scrollTop = 0
+    }
+    // Move only our own host. Lobby re-renders can provide a fresh slot after the final snapshot.
+    const target = s.phase === 'fulltime' ? feedback.summaryRoot ?? root : root
+    if (target !== mount) {
+      target.append(host)
+      host.className = target === root ? '' : 'inline'
+      mount = target
+    }
     matchId = s.matchId
     lastTick = s.tick
     seat = feedback.seat ?? seat
@@ -172,9 +213,11 @@ export function createHUD({ root, clubs, seat }) {
     const { teams, score, period, clock, added, lines, summary } = view.broadcast
     const tally = score.join(' – ')
     host.hidden = false
-    ui.network.hidden = !view.warning
+    ui.network.hidden = !view.warning || mount !== root
+    ui.replay.hidden = !feedback.replayActive
     write(ui.network, view.warning)
-    ui.board.hidden = ui.radar.hidden = !!summary
+    ui.board.hidden = !!summary
+    ui.radar.hidden = !!summary || !!feedback.replayActive
     ui.summary.hidden = !summary
     renderLocal(view.local, feedback.project)
     if (summary) {
@@ -191,7 +234,7 @@ export function createHUD({ root, clubs, seat }) {
     ui.first.className = view.broadcast.countingDown ? 'countdown' : ''
     write(ui.first, lines[0] ?? '')
     write(ui.second, lines[1] ?? '')
-    renderRadar(view)
+    if (!ui.radar.hidden) renderRadar(view)
   }
 
   return { update, dispose: () => host.remove() }

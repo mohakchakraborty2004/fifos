@@ -111,11 +111,13 @@ test('local stamina, projected position, power, network and next selection follo
   assert.equal(view(s).local.name, 'Orlen')
 })
 
-test('summary shows paired stats including zero and hides live cues', () => {
+test('summary distinguishes missing stats from zero and hides live cues', () => {
   const s = frame({ phase: 'fulltime', score: [0, 2], stats: [{ shots: 0, saves: 1 }, { shots: 8 }] })
   const { broadcast, local, dots } = view(s)
   assert.deepEqual(broadcast.summary, {
-    result: 'Full-time · VGR win', rows: [{ label: 'Shots', home: 0, away: 8 }]
+    result: 'Full-time · VGR win', events: [], rows: [
+      { label: 'Shots', home: 0, away: 8 }, { label: 'Saves', home: 1, away: '—' }
+    ]
   })
   assert.equal(local, null)
   assert.deepEqual(dots, [])
@@ -128,7 +130,7 @@ class Element {
   attributes = new Map()
   style = { setProperty(key, value) { this[key] = value } }
   ownerDocument = { createElement: () => new Element() }
-  append(child) { this.children.push(child); child.parent = this }
+  append(child) { if (child.parent) child.remove(); this.children.push(child); child.parent = this }
   remove() { this.parent.children = this.parent.children.filter(c => c !== this) }
   replaceChildren() { this.children = [] }
   getAttribute(key) { return this.attributes.get(key) }
@@ -199,5 +201,118 @@ test('both seats show the C10 countdown including zero, then restore normal capt
       assert.deepEqual(s, before)
     }
     for (const client of clients) client.dispose()
+  }
+})
+
+function finalFrame() {
+  const goal = event('goal', 1, { tick: 440 })
+  return frame({
+    phase: 'fulltime', period: 2, clock: 2700, score: [1, 0],
+    events: [goal, event('save', 2, { tick: 599 }), goal, event('fulltime', 3)],
+    stats: [
+      { goals: 1, shots: 1, shotsOnTarget: 1, saves: 1, passes: 2, tackles: 1,
+        corners: 0, fouls: 0, yellowCards: 0, redCards: 0, possessionTicks: 1, possession: 33 },
+      { goals: 0, shots: 1, shotsOnTarget: 1, saves: 0, passes: 0, tackles: 1,
+        corners: 0, fouls: 0, yellowCards: 0, redCards: 0, possessionTicks: 2, possession: 67 }
+    ]
+  })
+}
+
+test('B12 stats and recent events have stable home-away order for both seats', () => {
+  const s = finalFrame()
+  const before = structuredClone(s)
+  const summary = view(s).broadcast.summary
+  assert.deepEqual(view(s, 1).broadcast.summary, summary)
+  assert.deepEqual(summary.rows.map(r => [r.home, r.label, r.away]), [
+    ['33%', 'Possession', '67%'], [1, 'Shots', 1], [1, 'Shots on target', 1], [1, 'Saves', 0],
+    [0, 'Corners', 0], [0, 'Fouls', 0], [2, 'Passes', 0], [1, 'Tackles', 1],
+    [0, 'Yellow cards', 0], [0, 'Red cards', 0]
+  ])
+  assert.deepEqual(summary.events, ['Save · CBA · Bando', 'Goal · CBA · Bando'])
+  assert.deepEqual(s, before)
+  for (const seat of [0, 1]) {
+    const partial = { ...s, stats: [null, { possession: 0, goals: 0, possessionTicks: 200 }] }
+    assert.deepEqual(view(partial, seat).broadcast.summary.rows, [{ label: 'Possession', home: '—', away: '0%' }])
+    const missing = view({ ...s, stats: undefined }, seat).broadcast.summary
+    assert.deepEqual(missing.rows, [])
+    assert.deepEqual(missing.events, summary.events)
+  }
+})
+
+test('shootout and forfeit outcomes use the official winner and retain the match score', () => {
+  for (const seat of [0, 1]) {
+    const s = { ...finalFrame(), score: [2, 2], winner: 1, endReason: 'shootout', shootout: { score: [3, 4] } }
+    const { broadcast } = view(s, seat)
+    assert.equal(broadcast.summary.result, 'VGR win · Penalties 3 – 4')
+    assert.deepEqual(broadcast.score, [2, 2])
+    s.endReason = 'forfeit'
+    s.score = [3, 0]
+    assert.equal(view(s, seat).broadcast.summary.result, 'VGR win by forfeit')
+    s.winner = 0
+    assert.equal(view(s, seat).broadcast.summary.result, 'CBA win by forfeit')
+  }
+})
+
+test('late lobby slot, repeated updates, replacement slot, rematch and exit preserve ownership', () => {
+  for (const seat of [0, 1]) {
+    const root = new Element()
+    const slot = new Element()
+    const action = new Element()
+    slot.append(action)
+    const hud = createHUD({ root, clubs, seat })
+    const s = finalFrame()
+    hud.update(s)
+    const host = root.children[0]
+    const { ui } = host
+    assert.equal(ui.summary.hidden, false)
+    assert.equal(ui.finalScore.textContent, '1 – 0')
+    assert.equal(ui.stats.children.length, 10)
+    assert.equal(ui.events.children.length, 2)
+    hud.update(s, { summaryRoot: slot })
+    assert.deepEqual(root.children, [])
+    assert.deepEqual(slot.children, [action, host])
+    const row = ui.stats.children[0]
+    ui.statScroll.scrollTop = 90
+    ui.events.scrollTop = 10
+    hud.update(structuredClone(s), { summaryRoot: slot })
+    assert.equal(ui.stats.children[0], row)
+    assert.equal(ui.statScroll.scrollTop, 90)
+    assert.equal(ui.events.scrollTop, 10)
+    const replacement = new Element()
+    hud.update(s, { summaryRoot: replacement })
+    assert.deepEqual(slot.children, [action])
+    assert.deepEqual(replacement.children, [host])
+    hud.update(frame({ matchId: 'new', tick: 1 }), { summaryRoot: replacement })
+    assert.deepEqual(replacement.children, [])
+    assert.equal(root.children[0], host)
+    assert.equal(ui.summary.hidden, true)
+    assert.equal(ui.statScroll.scrollTop, 0)
+    hud.update({ ...s, matchId: 'new' }, { summaryRoot: slot })
+    hud.dispose()
+    assert.deepEqual(slot.children, [action])
+  }
+})
+
+test('replay hides spatial cues, keeps one label, score and ping, then resumes on the same tick', () => {
+  for (const seat of [0, 1]) {
+    const root = new Element()
+    const hud = createHUD({ root, clubs, seat })
+    const host = root.children[0]
+    const { ui } = host
+    const s = frame({ score: [2, 1], phase: 'goal', events: [event('goal', 1)] })
+    const options = { power: 0.6, ping: 192, project: () => ({ x: 30, y: 60 }) }
+    hud.update(s, options)
+    for (const replayActive of [true, true, false, undefined]) {
+      const project = replayActive ? () => assert.fail('projected live cursor') : options.project
+      hud.update(s, { ...options, replayActive, project })
+      assert.equal(host.innerHTML.match(/id="replay"/g).length, 1)
+      assert.equal(ui.replay.hidden, !replayActive)
+      for (const cue of [ui.card, ui.radar, ui.cursor]) assert.equal(cue.hidden, !!replayActive)
+      assert.equal(ui.board.hidden, false)
+      assert.equal(ui.score.textContent, '2 – 1')
+      assert.equal(ui.network.hidden, false)
+      assert.equal(ui.network.textContent, '192 ms')
+    }
+    hud.dispose()
   }
 })

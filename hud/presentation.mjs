@@ -1,6 +1,9 @@
 /**
  * @typedef {{kind:'keeper'|'throw'|'goalKick',team:0|1,seconds:number}} Countdown
- * @typedef {import('../contracts/index.mjs').State & {discipline?:{countdown?:Countdown|null}}} State
+ * @typedef {import('../contracts/index.mjs').State & {
+ *   discipline?:{countdown?:Countdown|null}, winner?:0|1|null, endReason?:string|null,
+ *   shootout?:{score:number[]}|null
+ * }} State
  */
 /** @typedef {import('../contracts/index.mjs').Event} MatchEvent */
 
@@ -52,6 +55,13 @@ const highlights = {
   tackle: { label: 'Tackle', priority: 1 }
 }
 
+/** @param {MatchEvent} event @param {string[]} teams @param {Roster} roster */
+function eventText({ type, color, team, playerId }, teams, roster) {
+  let label = highlights[type].label
+  if (type === 'card' && (color === 'red' || color === 'yellow')) label = color + ' card'
+  return [label, team == null ? null : teams[team], nameOf(roster, playerId)].filter(Boolean).join(' · ')
+}
+
 /** @param {State} s @param {Roster} roster */
 function callouts(s, roster) {
   /** @type {Map<string,MatchEvent>} */
@@ -82,34 +92,61 @@ function callouts(s, roster) {
     lines.push(phaseNames[s.phase])
   }
   if (s.phase === 'live' && s.advantage) lines.push('Advantage')
-  for (const { type, team, playerId, color } of ordered.slice(0, 2 - lines.length)) {
-    let label = highlights[type].label
-    if (type === 'card' && (color === 'red' || color === 'yellow')) label = color + ' card'
-    const club = team == null ? null : s.clubs[team]
-    lines.push([label, club, nameOf(roster, playerId)].filter(Boolean).join(' · '))
-  }
+  for (const event of ordered.slice(0, 2 - lines.length)) lines.push(eventText(event, s.clubs, roster))
   return lines
 }
 
+// Display order is part of the broadcast. The score already accounts for goals.
 const statLabels = {
-  shots: 'Shots', shotsOnTarget: 'On target', saves: 'Saves', corners: 'Corners',
-  fouls: 'Fouls', passes: 'Passes', tackles: 'Tackles', yellowCards: 'Yellow cards',
-  redCards: 'Red cards'
+  possession: 'Possession', shots: 'Shots', shotsOnTarget: 'Shots on target', saves: 'Saves',
+  corners: 'Corners', fouls: 'Fouls', passes: 'Passes', tackles: 'Tackles',
+  yellowCards: 'Yellow cards', redCards: 'Red cards'
 }
 
-/** Show only paired counts supplied by the snapshot, including explicit zeroes.
- * @param {State} s
- */
-function summary(s) {
-  const [a, b] = s.score
-  const result = s.phase === 'halftime' ? 'Half-time'
-    : a === b ? 'Full-time · Level' : `Full-time · ${s.clubs[a > b ? 0 : 1]} win`
+/** @param {State} s */
+function resultText(s) {
+  if (s.phase === 'halftime') return 'Half-time'
+  if (s.endReason === 'minimumPlayers') return 'Abandoned · Too few players'
+  if (s.endReason === 'forfeit') {
+    return s.winner == null ? 'Forfeit' : `${s.clubs[s.winner]} win by forfeit`
+  }
+  const penalties = s.shootout?.score
+  const [a, b] = penalties ?? s.score
+  const winner = s.winner ?? (a === b ? null : a > b ? 0 : 1)
+  if (winner == null) return 'Full-time · Level'
+  const win = s.clubs[winner] + ' win'
+  return penalties ? `${win} · Penalties ${a} – ${b}` : 'Full-time · ' + win
+}
+
+/** @param {State} s @param {Roster} roster */
+function summary(s, roster) {
+  const full = s.phase === 'fulltime'
   const rows = []
   for (const [key, label] of Object.entries(statLabels)) {
-    const [home, away] = s.stats.map(stats => /** @type {Record<string,number>} */ (stats)[key])
-    if (Number.isFinite(home) && Number.isFinite(away)) rows.push({ label, home, away })
+    const values = [0, 1].map(team => {
+      const stats = /** @type {Record<string,number>|undefined} */ (s.stats?.[team])
+      const value = stats?.[key]
+      if (value == null || !Number.isFinite(value)) return null
+      return key === 'possession' ? Math.round(value * 10) / 10 + '%' : value
+    })
+    const [home, away] = values
+    if (home == null && away == null) continue
+    rows.push({ label, home: home ?? '—', away: away ?? '—' })
+    if (!full && rows.length === 4) break
   }
-  return { result, rows: rows.slice(0, 4) }
+  // The snapshot event list is bounded. Never treat its contents as match totals.
+  /** @type {Map<string,MatchEvent>} */
+  const recent = new Map()
+  if (full) {
+    for (const event of s.events) {
+      if (event.tick > s.tick || (event.matchId != null && event.matchId !== s.matchId)) continue
+      if (highlights[event.type]?.priority >= 2) recent.set(event.id, event)
+    }
+  }
+  const events = [...recent.values()]
+    .sort((a, b) => b.tick - a.tick || (a.id < b.id ? -1 : 1))
+    .map(event => eventText(event, s.clubs, roster))
+  return { result: resultText(s), rows, events }
 }
 
 /**
@@ -118,9 +155,9 @@ function summary(s) {
  * @param {State} s
  * @param {Roster} roster
  * @param {0|1} seat
- * @param {{ping?:number,status?:string,power?:number}} options
+ * @param {{ping?:number,status?:string,power?:number,replayActive?:boolean}} options
  */
-export function present(s, roster, seat, { ping = 0, status, power = 0 }) {
+export function present(s, roster, seat, { ping = 0, status, power = 0, replayActive = false }) {
   const finished = s.phase === 'halftime' || s.phase === 'fulltime'
   const broadcast = {
     teams: [...s.clubs], score: [...s.score], attack: [...s.attack], period: periodNames[s.period - 1],
@@ -128,10 +165,10 @@ export function present(s, roster, seat, { ping = 0, status, power = 0 }) {
     added: s.added > 0 ? '+' + Math.ceil(s.added / 60) : '',
     countingDown: !finished && !!s.discipline?.countdown,
     lines: finished ? [] : callouts(s, roster),
-    summary: finished ? summary(s) : null
+    summary: finished ? summary(s, roster) : null
   }
 
-  const players = finished ? [] : s.players.filter(p => !p.red)
+  const players = finished || replayActive ? [] : s.players.filter(p => !p.red)
   const selected = players.find(p => p.team === seat && p.id === s.selected[seat])
   const next = players.find(p => p.team === seat && p !== selected && p.id === s.nextSelected[seat])
   const local = selected ? {

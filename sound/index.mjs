@@ -17,6 +17,27 @@ function variation(id) {
   return (hash & 65535) / 65536
 }
 
+// B02 reports incident normal speed (m/s), proportional to the net impulse.
+// Ignore settling below 0.1 m/s and compress the range up to a firm shot.
+const netFloor = 0.1
+/** @param {number} speed */
+function netGain(speed) {
+  return Math.min(1, Math.log1p(speed - netFloor) / Math.log1p(8))
+}
+
+/** @typedef {{event:MatchEvent, speed:number}} NetHit */
+/** @param {NetHit} a @param {NetHit} b */
+function sameRustle(a, b) {
+  // Within a 20 Hz batch, fold light chatter into the strongest contact
+  // on one ball-sized patch. Two forceful strikes always keep their voices.
+  if (Math.min(a.speed, b.speed) >= 1 || a.event.part !== b.event.part ||
+      Math.abs(a.event.tick - b.event.tick) >= 3) return false
+  const p = a.event.pos, q = b.event.pos
+  if (!p || !q) return false
+  const dy = ('y' in p ? p.y : 0) - ('y' in q ? q.y : 0)
+  return Math.hypot(p.x - q.x, dy, p.z - q.z) <= 0.22
+}
+
 /** @param {State} state @param {MatchEvent} event @param {Position} pos */
 function crowdCue(state, event, pos) {
   switch (event.type) {
@@ -86,8 +107,8 @@ function createMixer(context, volume) {
     source.start(when)
   }
 
-  /** @param {State} state @param {MatchEvent} event @param {Team} seat */
-  function emit(state, event, seat) {
+  /** @param {State} state @param {MatchEvent} event @param {Team} seat @param {number} [strength] */
+  function emit(state, event, seat, strength = 1) {
     const pos = event.pos ?? state.players.find(p => p.id === event.playerId)?.pos ?? state.ball.pos
     // Broadcast view from +Z. Both seats hear +X on the right, even after half-time.
     const pan = clamp(pos.x / 62, 0.88)
@@ -97,7 +118,7 @@ function createMixer(context, volume) {
     const type = event.type
     if (type === 'kick' || type === 'touch' || type === 'tackle' || type === 'save' ||
         type === 'net' || type === 'post' || type === 'whistle') {
-      play(effects[type], pan, 0.71 + 0.21 * depth, 0.94 + v * 0.12, now)
+      play(effects[type], pan, (0.71 + 0.21 * depth) * strength, 0.94 + v * 0.12, now)
     }
 
     const cue = crowdCue(state, event, pos)
@@ -166,11 +187,23 @@ export function createSound() {
     if (disposed) return
     const active = context?.state === 'running' ? mixer : undefined
     active?.ensureCrowd()
+    /** @type {NetHit[]} */
+    const hits = []
     for (const event of state.events) {
       if (!event.id || seen.has(event.id)) continue
       seen.add(event.id)
-      active?.emit(state, event, seat)
+      if (!active) continue
+      if (event.type !== 'net' || typeof event.speed !== 'number') {
+        active.emit(state, event, seat)
+        continue
+      }
+      if (!Number.isFinite(event.speed) || event.speed <= netFloor) continue
+      const hit = { event, speed: event.speed }
+      const index = hits.findIndex(other => sameRustle(hit, other))
+      if (index < 0) hits.push(hit)
+      else if (hit.speed > hits[index].speed) hits[index] = hit
     }
+    for (const { event, speed } of hits) active?.emit(state, event, seat, netGain(speed))
   }
 
   function dispose() {

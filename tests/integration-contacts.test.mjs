@@ -111,11 +111,6 @@ test('mirrored passes retain sub-tick ball centres and optional v1 fields across
       const delta = ['x','y','z'].map(k=>item.pos[k]-item.contactPoint[k])
       assert.ok(Math.abs(Math.hypot(...delta)-radius)<1e-6)
     }
-    // Probe v1 compatibility with the optional intercept field before the
-    // keeper revision lands. No injected data enters the simulation.
-    const keeper = extended.players.find(p=>p.position==='GK')
-    keeper.keeper = {...keeper.keeper,target:xyz(48,.78,-1)}
-    keeper.keeper.target.t = .21
     compareSeats(before,extended)
     const replay = createReplay({seat:1,send:assert.fail})
     replay.record(before)
@@ -173,6 +168,9 @@ test('keeper hand, intercept and confirmed parry survive the next 20 Hz frame fr
       assert.equal(s.lastTouch,null)
       continue
     }
+    const prior = previous.players.find(p=>p.id===keeper.id).keeper.target
+    assert.ok(prior.t>0 && prior.t<.1)
+    assert.equal(prior.z,z)
     assert.equal(s.lastTouch.kind,'parry')
     const hit = structuredClone(s.lastTouch)
     assert.equal(hit.playerId,keeper.id)
@@ -277,4 +275,46 @@ test('confirmed goal tail can seek back across net impact without leaking or dup
   assert.deepEqual(s.score,[1,0])
   replay.dispose()
   client.dispose()
+})
+
+test('the opening shot, cutback and curling strike retain their independent outcomes',async()=>{
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {playOpening,playCurvedShot} = await import('../sim-qa/opening.mjs')
+  for (const [seed,route,tick,scorer] of [[20260056,'shot',189,'CBA-orl'],[42,'cutback',415,'CBA-sar']]) {
+    const drill = createPractice({seed})
+    await playOpening(drill,route)
+    const s = drill.getState()
+    assert.deepEqual(s.events.filter(e=>e.type==='goal').map(e=>[e.tick,e.playerId]),[[tick,scorer]])
+    assert.deepEqual(s.score,[1,0])
+  }
+  const curl = await playCurvedShot(42)
+  assert.equal(curl.save.kind,'parry')
+  assert.equal(curl.save.tick,183)
+  assert.deepEqual(curl.score,[0,0])
+})
+
+test('keeper intercept targets survive two-seat replication and a goal replay seek',async()=>{
+  const {s,tick} = (await matchFactory(20260064))()
+  const keeper = s.players.find(p=>p.id==='VGR-ave')
+  place(keeper,51,0)
+  launch(s,xyz(40,1,3.25),xyz(27,2))
+  const replay = createReplay({seat:1,send:assert.fail})
+  const frames = [structuredClone(s)]
+  replay.record(s)
+  while (s.phase==='live' && s.tick<60) {
+    tick()
+    if (s.tick%3===0 || s.phase==='goal') {
+      compareSeats(frames.at(-1),s)
+      frames.push(structuredClone(s))
+      replay.record(s)
+    }
+  }
+  assert.equal(s.phase,'goal')
+  const targetFrame = frames.find(f=>f.players.find(p=>p.id===keeper.id).keeper?.target)
+  assert.ok(targetFrame)
+  const at = tick=>(tick-Math.min(tick,Math.max(0,s.tick-30))/2)*1000/60+.01
+  assert.deepEqual(replay.sample(0),frames[0])
+  assert.deepEqual(replay.sample(at(s.tick)),s)
+  assert.deepEqual(replay.sample(at(targetFrame.tick)),targetFrame)
+  replay.dispose()
 })

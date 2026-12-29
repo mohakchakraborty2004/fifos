@@ -1,18 +1,35 @@
 import {parseArgs} from 'node:util'
 import {inspectDuel} from './index.mjs'
+import {distribution} from './stance.mjs'
 
 const {values,positionals} = parseArgs({allowPositionals:true,options:{
-  json:{type:'boolean'},geometry:{type:'boolean'},hz:{type:'string'},seed:{type:'string'}
+  'check-slip':{type:'boolean'},json:{type:'boolean'},geometry:{type:'boolean'},hz:{type:'string'},seed:{type:'string'}
 }})
 const rates = values.hz ? [Number(values.hz)] : [30,60,120]
 const routes = positionals.length ? positionals : ['inside','loss','outside','fall']
 const results = []
 for (const route of routes) {
   const report = await inspectDuel(Number(values.seed??42),route,{rates,geometry:values.geometry})
-  if (values.json) results.push(report)
-  else print(report)
+  results.push(report)
+  if (!values.json) print(report)
 }
 if (values.json) console.log(JSON.stringify(results))
+
+// One observation per stance, never pool multiple draw rates or meshes.
+for (const hz of rates) for (const mode of ['live','pitchside']) {
+  const tracks = results.flatMap(r=>r.tracks.filter(t=>t.mode===mode && t.hz===hz))
+  if (!tracks.length) continue
+  for (const level of ['close','broadcast']) {
+    const windows = tracks.flatMap(t=>Object.values(t.players).flatMap(p=>
+      ['L','R'].flatMap(s=>p[level]?.[s].windows??[])))
+    const slip = distribution(windows.filter(w=>w.type==='loaded').map(w=>w.slipMm))
+    if (!values.json) console.log(mode,hz,level,'pooled stance slip mm',slip)
+    if (values['check-slip'] && (!slip.count || slip.p95>20)) {
+      console.error(mode,hz,level,'expected measured p95 <=20 mm, actual',slip)
+      process.exitCode = 1
+    }
+  }
+}
 
 function print({scenario:s,tracks}) {
   const fmt = n=>n==null ? 'n/a' : n.toFixed(2)
@@ -22,6 +39,11 @@ function print({scenario:s,tracks}) {
     console.log(t.mode,t.hz,'Hz',t.frames.length,'distinct draws in 90–204')
     for (const [id,p] of Object.entries(t.players)) {
       if (!p.samples) continue
+      const slot = id===s.attacker ? 0 : 1
+      for (const impact of s.impacts.filter(i=>i.playerId===id)) {
+        const sample = t.frames.find(f=>f.tick>=impact.tick)?.players[slot]
+        if (sample?.impact===impact.kind) console.log(id,impact.kind,'onset joint step',sample.jointStep)
+      }
       console.log(id,'hip Y m, pelvis yaw, chest twist, lean forward and sideways deg',
         ...[p.hipsY,p.hipsYaw,p.twist,p.forwardLean,p.sideLean].map(pair=>pair.map(fmt).join('..')))
       for (const level of ['close','broadcast']) {

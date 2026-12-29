@@ -6,6 +6,7 @@ else printSummary(report)
 
 function printSummary({seed,slider,opponent,onset,recovered,frames}) {
   console.log('Seed',seed,slider,'vs',opponent,'slide',onset,'recovered',recovered)
+  console.log('Slide onset joint step',frames[0].jointStep)
   const lowest = frames.reduce((a,b)=>a.hipsY<b.hipsY ? a : b)
   console.log('Lowest hips',lowest.hipsY.toFixed(4),'m at tick',lowest.tick)
   for (const level of ['broadcast','close']) {

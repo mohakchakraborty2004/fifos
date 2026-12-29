@@ -1,3 +1,4 @@
+import {jointSteps} from './joint-steps.mjs'
 import {createReplay} from '../replay/index.mjs'
 import {createPitchside} from '../camera/pitchside.mjs'
 import * as THREE from 'three'
@@ -42,8 +43,9 @@ function track(views,player) {
   const actor = {...player}
   const model = views.model(actor)
   const probes = model.levels.map(mesh=>[bootProbe(mesh,'left'),bootProbe(mesh,'right')])
+  const measureStep = jointSteps()
   let previous, pose
-  function draw(state,elapsed,replay,observe,meshes) {
+  function draw(state,elapsed,replay,observe,meshes,hidden) {
     const p = state.players.find(q=>q.id===actor.id)
     if (!p || p.red) return null
     for (const k in actor) if (!(k in p)) delete actor[k]
@@ -58,6 +60,7 @@ function track(views,player) {
     },replay?{replay:true}:undefined)
     const matrices = [model.root,...Object.values(model.joints)].flatMap(j=>j.matrixWorld.toArray())
     if (previous===tick) same(pose,matrices)
+    if (!hidden && previous!==tick) row.jointStep = measureStep(model.joints,tick)
     previous = tick
     pose = matrices
     return observe ? Object.assign(row,trunk(model,p)) : undefined
@@ -117,7 +120,7 @@ function scan(states,scenario,hz,replay,geometry) {
       return Math.hypot(a.x-b.x,a.z-b.z)
     }
     const meshes = inspect && geometry && ids.every(id=>s.players.some(p=>p.id===id && !p.red)) && separation()<2 ? [[],[]] : null
-    const rows = actors.map(a=>a.draw(s,elapsed,!!replay,inspect,meshes))
+    const rows = actors.map(a=>a.draw(s,elapsed,!!replay,inspect,meshes,hidden))
     if (inspect) {
       const camera = replay ? lens : views.camera
       frames.push({tick:s.tick,phase:s.phase,ball:{...s.ball.pos},lens:{fov:camera.fov,

@@ -495,3 +495,126 @@ Positive gaps indicate separation. Negative gaps indicate overlap.
 Both peaks occur on the save tick. At 30 FPS the two-tick intervals
 average out the spike. The curl also checks a single non-deliberate parry,
 glove collision within 1 mm and a slower, loose rebound away from goal.
+
+## Seed 42 wing duels
+
+Use Node 22 and the integrated Three.js lockfile. Run the same commands in
+each comparison tree. The geometry scan is opt-in. The slip check returns
+exit code 1 on the engineering control `afa2dc1`.
+
+```sh
+D02_STRICT=1 node --test tests/D02.test.mjs tests/C06.test.mjs
+node sim-qa/duel-report.mjs --check-slip
+node sim-qa/duel-report.mjs inside loss --hz 60 --geometry
+node sim-qa/duel-report.mjs fall --hz 60
+node sim-qa/duel-report.mjs outside --json
+node sim-qa/slide-report.mjs
+node sim-qa/boot-report.mjs --carry
+```
+
+Append `--json` to the geometry command to inspect `tracks[].crossings`
+with tick, mesh, exact triangle pair counts by limb and deepest sampled
+vertex. The generic triangle routine labels the attacker `slider` and the
+defender `opponent`. The crossing check includes inter-player clothing
+and runs when both players are visible and their roots are under 2 m apart.
+A six-axis interior check on an open garment can miss penetrations. Depth
+is a sampled distance to the nearest surface. Adjacent crossing counts
+are affected by mesh density. Compare tick counts per detail level.
+
+Use the same input trace on both builds. A recording observer must copy the
+mutable practice state synchronously. To replay a saved trace, step a fresh
+`createPractice({seed:42})` once per input with the same initial clubs.
+
+```js
+import {playDuel,inspectDuel} from './sim-qa/index.mjs'
+const frames = []
+const result = await playDuel(42,'inside',(input,state)=>{
+  frames.push(structuredClone({input,state}))
+})
+const report = await inspectDuel(42,'inside',{rates:[60],geometry:true})
+```
+
+The drill runs 330 native ticks, full 11v11 with a human command stream on
+seat 0 and AI on seat 1. No placement or ball writes after creation. All four
+routes start with Sarlo's through ball, press 3 and release 45. Field axes
+are +X attack and +Z near camera. Route inputs live in `duel-inputs.mjs`.
+The camera and pose comparisons cover 90–204. Times below are simulation
+ticks, independent of the source video's edit points.
+
+| Route | CBA-orl | Opponent and phase markers |
+| --- | --- | --- |
+| inside | Receive 116, touch 129, pressure 134, cut 136, L shot 145 | VGR-ven misses 120, recovers 149. Keeper dives 187 and parries 197. Live throughout |
+| loss | Receive 116, cut 124, stumble 132 | VGR-ven misses 120, stumbles 132, recovers 149, L pass 150. Live throughout |
+| outside | Receive 117, opposite cut 128, regain 154, R shot 157 | VGR-hal passes 151, misses 156, recovers 185. Keeper dives 200. Goal 237, net 248 |
+| fall | Sprint 98, receive 114, fall 120 | VGR-ven player-first tackle, red and stoppage 120. Direct restart 150 and taker placement 151 |
+
+The fall gives a pose comparison for an upright collision followed by a
+backward fall. Ven is removed by the real red-card decision at 120.
+At 151 a hard restart placement shifts Orlen 0.674 m and raises the hips
+from 0.190 to 0.642 m in one tick. Keep this discontinuity separate from
+the normal slide recovery. The shared seed 42 Sarlo slide starts at 97,
+hips reach 0.549 m at 104 and return to 0.892 m at recovery 154.
+
+### Sampling and interpretation
+
+- Both B10 levels use the same pose. Live broadcast uses seat 0, 16:9,
+  perspective near/far 0.2/300 m, height 25 m, zoom 1, speed 1, reduced
+  motion off. The lens varies with play. The JSON includes FOV, eye and
+  quaternion. Live 30 FPS samples even ticks. At 120 FPS repeated native
+  ticks must preserve joint matrices and contribute only one observation.
+- Only outside produces a goal replay. C16 records every third tick.
+  The replay starts at 87, advances at double speed through 207 then
+  normal speed through 321. Pitchside uses 42° vertical FOV. At 30/60/120
+  FPS the real sampler returned 89/177/354 frames including holds and
+  advanced 10/0/0 hidden states. `drawn` and `warmed` preserve both paths.
+  Missing touches between snapshots have no measured sample.
+- The heel and forefoot use fixed patches in the bottom 4 mm of each
+  bind-pose boot. Require both patches within 5 mm of turf for at least
+  two successive distinct draws. Exclude toe-only, heel-only, fall,
+  slide and pivots over 12° from the first loaded yaw. Preserve single
+  samples and pivots for audit. These height and yaw rules are a proxy
+  for loading. No horizontal speed, stride label or IK lock selects it.
+- Slip is the greatest horizontal displacement of either patch centroid
+  from its own initial position in that stance. Use nearest-rank p95
+  per rate and level, with each window counted once. `--check-slip`
+  requires a measured p95 at most 20 mm. Air windows record both boots
+  over 20 mm and require inspection in context.
+- Pelvis yaw is relative to root, chest twist relative to pelvis. Lean
+  uses the hips-to-chest axis in root space. Joint steps report maximum
+  local rotation and maximum world translation separately, including
+  transitions into fall and slide. A tilt near horizontal makes projected
+  yaw a poor indicator during a fall.
+- Distances are sampled from skinned boot triangles. Use the named foot
+  when supplied, otherwise the nearer foot with a tilde. A negative gap
+  indicates overlap. The confirmed sphere centre, contact surface point
+  and later tick-end ball position are separate. No pose gets fed back
+  into the simulation.
+
+### Engineering control and upper-body comparison
+
+At `afa2dc1`, across all four routes, pooled loaded stance measurements
+in millimetres were as follows. The existing 13 cutback-drill impacts on
+each seed remained within 8.30 mm. New duel samples expose larger gaps.
+
+| Mode | Samples per mesh | Close p95 / max | Broadcast p95 / max |
+| --- | ---: | ---: | ---: |
+| Live 30 | 38 | 36.22 / 67.09 | 38.04 / 67.09 |
+| Live 60 and repeated 120, each | 43 | 64.99 / 128.14 | 66.94 / 128.14 |
+| Outside replay, each rate | 12 | 45.42 / 45.42 | 45.42 / 45.42 |
+
+At 60 Hz check the loss route's Ven R plant 135–159 and L pass 150
+(+384.71 mm close, +391.9 mm broadcast). Orlen's inside L shot 145
+has +155.06 mm error. Outside, check the later ball overlap at tick 122
+(106 mm) and Hal's L pass 151 (+30.71 mm). The longest live two-boot
+clearance run is Ven 161–168 after the loss, eight samples peaking at
+48.34 mm. A sustained clearance alone does not establish a jump.
+
+On the same base with C06 `b1481ed`, at 60 Hz both meshes cleared all
+upper-body crossings. Inside fell from eight crossing ticks to five,
+retaining right boot against right boot 133–135, right leg against left
+leg 135–136 and right foot against left foot 138. Loss fell from eight
+to two, right boots at 132–133. Outside, fall and the shared slide had
+zero detected crossings. At slide onset the largest joint rotation
+increased from 0.384 to 1.008 rad. At fall onset it rose from 0.249 to
+0.752 rad. The new peaks warrant a transition fix. These headless pose
+checks do not measure shader quality, visual readability or GPU speed.

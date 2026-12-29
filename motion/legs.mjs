@@ -221,10 +221,12 @@ export function createLeg(THREE, joints, side, sign) {
     return socket.y - goal.y - sqrt(Math.max(0, length * length - horizontal * horizontal))
   }
 
-  function solve(root, hips, drop) {
-    const dx = goal.x - socket.x
-    const dy = socket.y - drop - goal.y
-    const dz = goal.z - socket.z
+  function solve(root, hips, drop, offset) {
+    // Offset only the free ankle in this pose. Neither the stance nor
+    // the next tick's target history depends on sub-tick redraws.
+    const dx = goal.x - socket.x + (offset?.x ?? 0)
+    const dy = socket.y - drop - goal.y - (offset?.y ?? 0)
+    const dz = goal.z - socket.z + (offset?.z ?? 0)
     // Rotate into the knee plane, then solve the triangle without stretching.
     const yaw = clamp(wrap(heading - root.rotation.y), -.85, .85)
     const x = dx * cos(yaw) - dz * sin(yaw)

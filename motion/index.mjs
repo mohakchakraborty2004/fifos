@@ -55,6 +55,9 @@ function createSolver(THREE, { root, joints }) {
   const previousArm = new THREE.Quaternion()
   const previousElbow = new THREE.Quaternion()
   const gloves = createGloves(THREE, root, joints)
+  const offset = new THREE.Vector3()
+  const sampled = new THREE.Vector3()
+  let displayedDrop, timedStrike = false
   const point = new THREE.Vector3()
   const nextStep = new THREE.Vector3()
   const previousStep = new THREE.Vector3()
@@ -125,8 +128,9 @@ function createSolver(THREE, { root, joints }) {
   /** @param {import('../contracts/index.mjs').Player & {impact?:import('./dynamics.mjs').Impact,keeper?:{mode:string,hand:import('../contracts/index.mjs').V3,sign?:number,target?:{x:number,y:number,z:number,t:number}}}} p
    * @param {import('../contracts/index.mjs').State} s
    * @param {number} dt Rendered seconds since last update.
+   * @param {number} [tickFraction] Ball time within this tick, 1 for the endpoint.
    */
-  function update(p, s, dt) {
+  function update(p, s, dt, tickFraction) {
     if (disposed) return
     const distance = hypot(p.pos.x - root.position.x, p.pos.z - root.position.z)
     // A restart is awarded before C12 places its taker. Discard old
@@ -200,14 +204,28 @@ function createSolver(THREE, { root, joints }) {
     previous.vz = p.vel.z
     previous.balance = p.balance
     previous.recovery = p.recovery
-    sample(p, s, yawGoal, reset)
+    sample(p, s, yawGoal, reset, tickFraction)
   }
 
-  function sample(p, s, yawGoal, reset) {
+  function displayOffset(s,fraction) {
+    const elapsed = Number.isFinite(fraction) && fraction<=1 && fraction>contact.fraction ?
+      (fraction-contact.fraction)/HZ : 0
+    boot.withdraw(sampled,point,s.ball.pos,elapsed)
+  }
+
+  function sample(p, s, yawGoal, reset, tickFraction) {
     // Simulation time, never the number of redraws, drives damping and strikes.
     // Repeated snapshots can still carry interpolated world positions.
     if (!reset && tick === s.tick && p.pos.x === root.position.x &&
-      p.pos.z === root.position.z && facing === yawGoal && stride === p.stride) return
+      p.pos.z === root.position.z && facing === yawGoal && stride === p.stride) {
+      // A retry can move the presentation cursor without advancing gait.
+      // Reuse the immutable socket and target from the original solve.
+      if (timedStrike) {
+        displayOffset(s,tickFraction)
+        if (!offset.equals(sampled)) kicking.solve(root,hips,displayedDrop,offset.copy(sampled))
+      }
+      return
+    }
     const dt = reset ? 0 : (s.tick - tick) / HZ
     const blend = rate => reset ? 1 : 1 - exp(-rate * dt)
     facing = yawGoal
@@ -350,7 +368,12 @@ function createSolver(THREE, { root, joints }) {
     }
     const stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
       preparing ? age : 0,reset,dribble,kicking,accel,contact?.rear)
-    carry.rear(p,s.ball,yaw,front,across,s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
+    // A heel trap sets the other boot from the actual collision. The
+    // displayed ball can already be several centimetres past this point.
+    const impact = dribble && contact.tick===s.tick && event?.contactPoint
+    carry.rear(p,s.ball,yaw,impact ? (point.x-p.pos.x)*sin(yaw)+(point.z-p.pos.z)*cos(yaw) : front,
+      impact ? (point.x-p.pos.x)*cos(yaw)-(point.z-p.pos.z)*sin(yaw) : across,
+      s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
       age,reset,dribble,kicking)
     reach.approach(p,s,yaw,front,across,spin,speed,contact,age,reset)
     for (const leg of legs) {
@@ -440,8 +463,15 @@ function createSolver(THREE, { root, joints }) {
     height = hips.position.y
     // Move the entire skeleton for aerial contact. The root stays on the pitch.
     hips.position.y += Math.max(jump, 0)
+    timedStrike = upright && strike>0 && contact.tick===s.tick &&
+      Number.isFinite(event?.t) && event.t>=0 && event.t<1 && !!event.contactPoint
+    if (timedStrike) {
+      displayOffset(s,tickFraction)
+      offset.copy(sampled)
+      displayedDrop = drop
+    }
     for (const leg of legs) {
-      leg.solve(root, hips, drop)
+      leg.solve(root, hips, drop, timedStrike && leg===kicking ? offset : undefined)
       const { side, sign } = leg
       const arm = joints[side + 'Arm']
       const elbow = joints[side + 'ForeArm']

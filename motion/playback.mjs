@@ -4,7 +4,7 @@ const LIMIT = 235
 // Keep only the inputs read by the motion graph. Copy by value because a
 // practice match mutates its snapshots in place. The serialized input doubles
 // as an exact key for same-tick corrections and a recipe for a changed branch.
-function input(p, s) {
+function input(p, s, fraction) {
   const {id, team, number, position, pos, vel, facing, stride, balance, recovery, impact, keeper} = p
   const {matchId, tick, phase, possession, lastTouch, ball} = s
   const players = []
@@ -20,7 +20,7 @@ function input(p, s) {
       keeper:keeper && {mode:keeper.mode,sign:keeper.sign,hand:keeper.hand,target:keeper.target}},
     {matchId, tick, phase, possession, lastTouch, players,
       ball:{pos:ball.pos,vel:ball.vel,heldBy:ball.heldBy},
-      events:s.events.filter(e => e.playerId === id)}
+      events:s.events.filter(e => e.playerId === id)},fraction
   ])
 }
 
@@ -63,12 +63,15 @@ export function createPlayback({root,joints}, createSolver) {
     replay = shown = savedLive = undefined
   }
 
-  /** @param {{replay?:boolean}} [options] Omit for live frames. */
+  /** @param {{replay?:boolean, tickFraction?:number}} [options]
+   * tickFraction describes s.ball.pos in [0,1] of s.tick. Use 1 for a
+   * confirmed endpoint. Unknown time retains the accepted impact pose. */
   function update(p,s,dt,options) {
     if (disposed) return
+    const fraction = options?.tickFraction
     if (!options?.replay) {
       if (replay) leave()
-      live.update(p,s,dt)
+      live.update(p,s,dt,fraction)
       return
     }
 
@@ -83,7 +86,7 @@ export function createPlayback({root,joints}, createSolver) {
       frames.length = 0
       begin()
     }
-    const key = input(p,s)
+    const key = input(p,s,fraction)
     const last = frames.at(-1)
     if (last && s.tick <= last.tick) {
       const i = frames.findIndex(f => f.tick >= s.tick)
@@ -98,14 +101,14 @@ export function createPlayback({root,joints}, createSolver) {
       frames.length = i
       begin()
       for (const f of frames) {
-        const [actor,state] = JSON.parse(f.key)
-        replay.update(actor,state,dt)
+        const [actor,state,time] = JSON.parse(f.key)
+        replay.update(actor,state,dt,time)
       }
     } else if (last && shown !== last) {
       // Continue with the pose that belongs to the parked solver.
       restore(last.pose)
     }
-    replay.update(p,s,dt)
+    replay.update(p,s,dt,fraction)
     shown = {tick:s.tick,key,pose:store()}
     frames.push(shown)
   }

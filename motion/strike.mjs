@@ -8,9 +8,10 @@ export function createStrike(THREE, root) {
   const tip = new THREE.Vector3()
   const normal = new THREE.Vector3()
   const anchor = new THREE.Vector3()
-  let yaw, direction
+  let yaw, direction, tangent
 
   function place(leg, ball, surface, heading) {
+    tangent = false
     yaw = direction = heading
     const h = leg.toeLength / .09
     if (surface && mesh) {
@@ -35,6 +36,7 @@ export function createStrike(THREE, root) {
         }
       }
       if (best > -Infinity) {
+        tangent = true
         anchor.set(surface.x - Math.cos(yaw)*tip.x - Math.sin(yaw)*tip.z,
           Math.max(leg.sole,surface.y-tip.y),
           surface.z + Math.sin(yaw)*tip.x - Math.cos(yaw)*tip.z)
@@ -54,5 +56,21 @@ export function createStrike(THREE, root) {
       anchor.z + Math.cos(direction)*amount*.39 + Math.sin(direction)*arc)
     return yaw + clamp(wrap(direction-yaw),-.42,.42)*amount - leg.sign*.16*amount
   }
-  return {place,sweep}
+  // Sample the remaining part of this tick against the displayed ball.
+  // The tangent normal points from the boot into the ball. If the ball
+  // comes back through that plane, yield along the normal, unloading the
+  // ankle. No estimate from outgoing velocity or unobserved frames.
+  function withdraw(out,centre,ball,seconds) {
+    out.set(0,0,0)
+    if (!tangent || !(seconds>0)) return
+    const along = (centre.x-ball.x)*normal.x+(centre.y-ball.y)*normal.y+
+      (centre.z-ball.z)*normal.z
+    if (along<=0) return
+    const travel = Math.min(along,6*seconds)
+    out.copy(normal).multiplyScalar(-travel)
+    out.y = Math.max(0,out.y)+travel*.13
+    out.applyAxisAngle(root.up,-root.rotation.y)
+  }
+
+  return {place,sweep,withdraw}
 }

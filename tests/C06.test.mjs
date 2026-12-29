@@ -1403,3 +1403,77 @@ test('turn release and incoming pass acquisition keep adjacent joints continuous
     }
   }
 })
+
+test('a timed boot yields after the tangent, including retries, seek and the next step', {
+  skip:!existsSync(new URL('../sim-qa/duel-inputs.mjs',import.meta.url))
+},async t => {
+  const {playDuel} = await import('../sim-qa/duel-inputs.mjs')
+  const frames = []
+  await playDuel(42,'outside',(_,s)=>{
+    if (s.tick<=120) frames[s.tick] = structuredClone(s)
+  })
+  for (const [id,tick,side] of [['CBA-sar',44,'right'],['CBA-orl',117,'left']]) {
+    const s = frames[tick], hit = s.lastTouch
+    const actor = frame => frame.players.find(p=>p.id===id)
+    assert.equal(hit.tick,tick)
+    const hold = side==='left' ? 'rightFoot' : 'leftFoot'
+    for (const replay of [false,true]) for (const hz of [30,60,120]) {
+      const dt = hz===30 ? 2 : 1
+      const model = modelFor(actor(s))
+      const {joints,root} = model
+      const pose = ()=>Object.values(joints).flatMap(j=>j.matrixWorld.toArray())
+      const at = part=>joints[part].getWorldPosition(vector())
+      const draw = (frame,tickFraction)=>model.draw(frame,hz,{tickFraction,replay},actor(frame))
+      for (let k=dt===1 || tick%2 ? 1 : 2;k<tick;k+=dt) draw(frames[k],1)
+      const before = at(side+'Foot')
+      draw(s,hit.t)
+      const contactPose = pose(), support = at(hold)
+      for (const mesh of surfaces(root)) {
+        assert.ok(bootDistance(mesh,side,hit.contactPoint)<.001)
+        close(bootDistance(mesh,side,hit.pos),.11,.001)
+      }
+      draw(s,undefined)
+      assert.deepEqual(pose(),contactPose)
+      for (const fraction of [-1,1.1,NaN]) {
+        draw(s,fraction)
+        assert.deepEqual(pose(),contactPose)
+      }
+      let last = at(side+'Foot')
+      for (const u of [.25,.5,.75,1]) {
+        const sample = u===1 ? s : structuredClone(s)
+        if (u!==1) sample.ball.pos = vector().copy(hit.pos).lerp(s.ball.pos,u)
+        draw(sample,hit.t+u*(1-hit.t))
+        const ankle = at(side+'Foot')
+        close(at(hold).distanceTo(support),0)
+        assert.ok(ankle.distanceTo(last)<.027)
+        last = ankle
+      }
+      draw(s,1)
+      const endPose = pose()
+      assert.notDeepEqual(endPose,contactPose)
+      assert.ok(last.distanceTo(before)<.25*dt)
+      for (const mesh of surfaces(root)) {
+        const gap = bootDistance(mesh,side,s.ball.pos)-.11
+        assert.ok(gap>=-1e-5 && gap<.01,id+' endpoint gap '+gap)
+      }
+      draw(s,1)
+      assert.deepEqual(pose(),endPose)
+      draw(s,hit.t)
+      assert.deepEqual(pose(),contactPose)
+      draw(s,1)
+      assert.deepEqual(pose(),endPose)
+      const old = anglesOf(joints)
+      draw(frames[tick+dt],1)
+      const next = pose()
+      assert.ok(angularStep(old,anglesOf(joints))<.55*dt)
+      assert.ok(at(side+'Foot').distanceTo(last)<.25*dt)
+      if (replay) {
+        draw(s,1)
+        assert.deepEqual(pose(),endPose)
+        draw(frames[tick+dt],1)
+        assert.deepEqual(pose(),next)
+      }
+      model.dispose()
+    }
+  }
+})

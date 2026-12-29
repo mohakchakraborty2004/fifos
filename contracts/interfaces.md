@@ -31,6 +31,10 @@ World units are metres and seconds. Y points up, X toward the away goal in perio
 
 Integration captures `ctx.prevLastTouch` before physics, including explicit null when there has been no touch. C11 uses this history until a confirmed in-play touch supersedes it at or before the first crossing. B02 still owns `s.lastTouch`. The context stays local to the tick.
 
+C11 checks earlier offences and restart restrictions before calling C10 `recallForGoal(s,goal,ctx)` on a legal live crossing. C10 returns the original restart with applicable sanctions only if the opponents would score before advantage was realised or expired. Otherwise it returns null. The crossing time bounds the decision, and C11 passes the final ruling to sanction settlement once.
+
+A prepared penalty can change keeper without changing its award or preparation tick. C12 rechecks eligibility before release and keeps the taker’s charge. C01 treats a new keeper ID on that prepared penalty as a placement change for both views.
+
 For a confirmed penalty outside shootouts, B12 keeps the release tick in `s.lifecycle.pendingPenalty`. It survives an authoritative clone. The codec omits that field from snapshots and deltas, and event messages never carry it. B12 provides `ctx.pendingPenalty` and `ctx.penaltyExtended` to C11 before the ruling, including the tick that exhausts added time. C11 reports `penaltyComplete` when the kick is resolved. Before expiry that signal can accompany continuing play. During an extension a moving parry or frame rebound keeps the kick alive. A retake starts a new attempt.
 
 B12 determines when a period ends, accounting for added time, goals and penalty extensions. At the boundary, before personnel and statistics are updated, it calls C10 `settlePeriodSanctions(s,decision,ctx)`. This consumes pending or queued sanctions once and returns the ruling with applicable cards, a card-only decision or null. A card alone creates no restart. C11 retains authority over goals and restarts. On an advantage recall, the original restart stands. Independent misconduct at the whistle can still draw a card. Later contacts cannot change that ruling.

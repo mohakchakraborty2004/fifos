@@ -421,3 +421,9 @@ The preview and comparison reference remains `feea11b`. The comparison uses iden
 - A recall preserves the original direct free kick at (1, 2). A separate serious slide at (−3, 1) at the whistle sends off CBA-orl and preserves VGR-blu’s caution. Personnel, statistics and events record both once. Moving the second slide past the whistle leaves only the original caution.
 - An authoritative clone matched tick by tick from release through the goal. Both seats received full restores, deltas and a single goal event without the tracker or completion signal. The seed-42 one-second-half AI knockout matched the prior public state on all 2,374 ticks through a 4–1 shootout.
 - Node 22 passed 985 checks with 59 optional checks skipped. The focused set passed 317/317. Separate loopback checks covered offline keeper input, reload and a lost swap welcome (3/3).
+
+## Goals during advantage and reserve keepers
+
+- In the seed-42 failed advantage on `543724b`, a slide at tick 1 left the ball rolling into the fouled side’s goal at tick 3. Both seats now get the original direct free kick at (−52.08, 0), 0–0 and one caution. Neither seat gets a goal event or replay. The crossing checks include earlier and later shots, a same-tick foul, expiry and goals for the benefiting team.
+- A reserve entering before or after penalty preparation takes over from the outfield stand-in. Both seats show only the reserve on the line at tick 6, 25 ms later and at tick 9. The original preparation tick and charge survive. In a separate live loopback test with two WebSockets, VGR-cor and CBA-nor each caught the tick-16 kick at 53. If no reserve can enter, the outfield stand-in still lacks full keeper save and catch behavior after release.
+- Node 22 passed 1,006 checks with 59 opt-in skips. The focused set passed 348/348. Chromium and loopback checks for keeper input, reload and swap recovery passed 3/3. These results exclude the experimental turning, dribbling and bounce changes.

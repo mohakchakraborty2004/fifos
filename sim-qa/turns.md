@@ -100,3 +100,48 @@ direction cue described above. It checks the named boot within
 10 mm of the sphere at impact, the opposite boot for penetration over 10 mm
 at impact, and both boots for penetration over 10 mm at the endpoint. Positive follow-through clearance
 is expected. It does not impose a target contact tick or a fixed foot.
+
+## Sprint contacts and release
+
+```sh
+node sim-qa/turn-report.mjs sprint-contacts
+D02_SPRINT_CONTACTS=1 node --test --test-name-pattern='D02 sprint surface' tests/D02.test.mjs
+node sim-qa/turn-report.mjs contacts '{"mode":"practice","gear":"sprint","cut":201,"angle":180,"from":201,"to":245}'
+node sim-qa/turn-report.mjs feet '{"mode":"practice","gear":"sprint","cut":201,"angle":-135,"releaseSprint":189}'
+node sim-qa/turn-report.mjs turns '{"mode":"practice","gear":"sprint","cut":201,"angle":0,"releaseSprint":195}'
+```
+
+The first command scans seed 42 at 60 Hz. It prints one line for each of the
+72 live practice routes (cuts 195–203 at ±45°, ±90°, ±135° and ±180°) and
+a final summary. Each window includes the cut tick through cut + 44. A route
+renews on the first confirmed Orlen dribble in that window. Empty routes remain
+in the denominator for renewal and supply no skin samples. Count each touch
+once across meshes for total misses. Per mesh, gaps and penetrations refer to
+the named boot at impact. Opposite and endpoint count excessive penetration
+by the other boot at impact and by either boot at the displayed endpoint.
+These categories can overlap. Adjacent counts touches with penetration over
+10 mm on either boot one or two ticks before or after, separately from misses.
+
+The sprint flag for the test runner enables eight selected routes across both
+30 Hz phases, 60 and 120 Hz. Each must renew and touch again. The same 10 mm
+limits apply as in the walking and jogging checks. For a separate withdrawal
+comparison, practice `playTurn` accepts `releaseSprint`, the first tick with
+the sprint button up. Omit it to keep sprint held from tick 166. Compare the
+same cut at 201 with releases at 189, 195 and 201, including the straight
+control at angle 0.
+
+For the continuous draw history between contacts and through a whistle, use
+
+```sh
+node sim-qa/turn-report.mjs window '{"mode":"practice","gear":"jog","angle":-135,"from":232,"to":271}'
+node sim-qa/turn-report.mjs window '{"mode":"practice","gear":"sprint","angle":45,"from":212,"to":232}'
+```
+
+Repeat the sprint with angle −45 for the other foot. Each line contains the
+rate, confirmed hits and all draws within the inclusive state tick range.
+`gapMm` measures each boot against the displayed ball and `floorMm` gives its
+lowest vertex, using the same mesh and side order as the impact arrays.
+`toes` contains the left and right joint positions in world metres. Local
+120 Hz draws repeat the preceding tick at half steps. Separate stoppage from
+live travel using phase and root displacement, since the whistle can freeze
+position while the state still carries a velocity.

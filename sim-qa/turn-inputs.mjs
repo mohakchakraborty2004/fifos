@@ -56,10 +56,10 @@ function stick(t,cut,angle,gear,stop,cue) {
 
 /** Live AI opposition. carrier describes intent, never a possession override. */
 export function playTurn({seed=42,weather='dry',angle=90,gear='jog',carrier=true,
-  cut=199,stop=false,cue=true}={},record=()=>{}) {
+  cut=199,stop=false,cue=true,releaseSprint=Infinity}={},record=()=>{}) {
   return practice(seed,weather,cut+119,(s,t)=>{
     const move = t<112 ? xy() : t<166 ? xy(1) : stick(t,cut,angle,gear,stop,cue)
-    return opening(s,carrier?'through':'high',move,gear==='sprint' && t>=166)
+    return opening(s,carrier?'through':'high',move,gear==='sprint' && t>=166 && t<releaseSprint)
   },record)
 }
 

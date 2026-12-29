@@ -106,8 +106,10 @@ export async function inspectTurn(options={},rates=localRates) {
 
 /** One true-impact history per observed hit. All prior poses use the same
  * endpoint options as the displayed trace. Count one hit per tick even if
- * the cadence displays the state twice. A skipped tick has no rendered hit. */
-export function inspectTurnContacts(options={},rate={fps:60}) {
+ * the cadence displays the state twice. A skipped tick has no rendered hit.
+ * onFrame observes every local draw in range, including loose balls, repeated
+ * states and stoppages. It never observes the isolated impact histories. */
+export function inspectTurnContacts(options={},rate={fps:60},onFrame) {
   const {mode='lane',id='CBA-orl',from=0,to=Infinity} = options
   const frames = [], hits = []
   const run = {lane:playLane,practice:playTurn,pad:playPad}[mode]
@@ -124,12 +126,12 @@ export function inspectTurnContacts(options={},rate={fps:60}) {
   })
   const views = createViews({kitMotion:true})
   const schedule = []
-  playback(frames,rate,(s,{dt})=>schedule.push({s,dt}))
+  playback(frames,rate,(s,{dt,t})=>schedule.push({s,dt,t}))
   function scan(target) {
     const p = {}, samples = new Map()
     let model,boots
     try {
-      for (const {s,dt} of schedule) {
+      for (const {s,dt,t} of schedule) {
         const q = s.players.find(q=>q.id===id)
         if (!q || q.red) break
         for (const key of Object.keys(p)) if (!(key in q)) delete p[key]
@@ -141,7 +143,8 @@ export function inspectTurnContacts(options={},rate={fps:60}) {
         const h = s.lastTouch
         const local = h?.playerId===id && h.tick===s.tick && Number.isFinite(h.t) && h.t>=0 && h.t<=1
         const opts = local ? {tickFraction:target?.tick===s.tick ? h.t : 1} : undefined
-        const sample = target ? s.tick===target.tick : hits.some(hit=>Math.abs(hit.tick-s.tick)<=2)
+        const report = !target && onFrame && s.tick>=from && s.tick<=to
+        const sample = target ? s.tick===target.tick : report || hits.some(hit=>Math.abs(hit.tick-s.tick)<=2)
         views.update(s,dt)
         const levels = []
         model.draw(s,dt,(_,level)=>{
@@ -151,6 +154,12 @@ export function inspectTurnContacts(options={},rate={fps:60}) {
             return 1000*(b.distanceTo(target?.pos??s.ball.pos)-radius)
           })
         },opts)
+        if (report) {
+          const toe = side=>model.joints[side+'Toe'].getWorldPosition(new Vector3()).toArray()
+          onFrame({t,tick:s.tick,id,phase:s.phase,selected:s.selected[p.team],possession:s.possession,
+            root:p.pos,ball:s.ball.pos,foot:local?h.foot:undefined,toes:[toe('left'),toe('right')],
+            gapMm:levels,floorMm:boots.map(pair=>pair.map(b=>b.clearanceMm()))})
+        }
         if (sample && !samples.has(s.tick)) samples.set(s.tick,levels)
         if (target && sample) break
       }

@@ -6,9 +6,10 @@ import { createDirectory } from '../rooms/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
 import { clubs, rosterVersion } from '../roster/index.mjs'
 import { samples } from '../contracts/samples.mjs'
+import { createSync, encodeSnapshot } from '../sync/index.mjs'
 
 // In-process WebSocket boundary. Exercise A02 via advance() and A04 with real
-// credentials. Only the simulation and snapshot encoder are contract fixtures.
+// credentials. The simulation is a fixture, the wire codec is C01.
 function setup(t, options = {}) {
   const wss = new EventEmitter()
   const loops = [], steps = [], messages = [], configs = []
@@ -27,13 +28,7 @@ function setup(t, options = {}) {
     },
     message(state, seat, msg) { messages.push({ state, seat, msg }) }
   }
-  const codec = {
-    encodeSnapshot(state, previous, ack, serverTime) {
-      if (!previous) return { v: 1, type: 'snapshot', state, ack, serverTime }
-      const { tick, matchId, players } = state
-      return { v: 1, type: 'delta', matchId, tick, baseTick: previous.tick, patch: { players }, ack, serverTime }
-    }
-  }
+  const codec = { encodeSnapshot }
   const host = createHost({ wss, simulation, clubs, rosterVersion, codec, createDirectory, options,
     createLoop(config) {
       assert.equal(config.hz, 60)
@@ -343,4 +338,92 @@ test('load timeout, voluntary quit and both players lost are distinct', t => {
   second.b.close()
   t.mock.timers.tick(45_000)
   assert.equal(host.rooms.size, 0)
+})
+
+test('C01 reconciles processed sequences per seat across a keyframe, recovery and rematch', t => {
+  const { pair, connect, simulation, loops } = setup(t)
+  const { a, b, load } = pair()
+  const peers = [a, b]
+  const clients = peers.map((_, seat) => createSync({
+    seat, send: msg => peers[seat].post(msg.type, msg)
+  }))
+  t.after(() => clients.forEach(client => client.dispose()))
+  const cursors = [0, 0]
+  function deliver(expected) {
+    for (const [seat, peer] of peers.entries()) {
+      for (const msg of peer.received.slice(cursors[seat])) {
+        if (msg.type === 'welcome' && !msg.room.matchId) continue
+        if (['welcome', 'load', 'snapshot', 'delta'].includes(msg.type)) {
+          assert.equal(clients[seat].receive(msg), true, msg.type)
+        }
+      }
+      cursors[seat] = peer.received.length
+      const frame = peer.received.findLast(m => m.type === 'delta' || m.type === 'snapshot')
+      assert.equal(frame.ack, expected[seat])
+      assert.equal(clients[seat].sample().tick, frame.tick ?? frame.state.tick)
+    }
+  }
+
+  const matchId = load()
+  deliver([-1, -1])
+  for (const seq of [1, 2, 3, 4]) assert.ok(clients[0].input(input(matchId, { seq }).command))
+  assert.ok(clients[1].input(input(matchId, { seq: 7 }).command))
+  loops[0].advance(3 / 60)
+  deliver([3, 7]) // fourth action still queued
+  loops[0].advance(27 / 60)
+  deliver([4, 7])
+  const keyframe = b.last('snapshot')
+  assert.equal(keyframe.state.tick, 30)
+  b.close()
+  loops[0].advance(1 / 60)
+  peers[1] = connect()
+  cursors[1] = 0
+  peers[1].post('resume', { token: b.last('welcome').token })
+  deliver([4, 7])
+  assert.equal(clients[1].sample().tick, 31)
+  loops[0].advance(2 / 60)
+  deliver([4, 7])
+  assert.equal(a.last('delta').baseTick, 30)
+  assert.equal(peers[1].last('delta').baseTick, 31)
+
+  const step = simulation.step
+  simulation.step = (...args) => { step(...args); args[0].phase = 'fulltime' }
+  loops[0].advance(1 / 60)
+  simulation.step = step
+  deliver([4, 7])
+  for (const peer of peers) peer.post('rematch')
+  const next = a.last('load').matchId
+  assert.notEqual(next, matchId)
+  for (const peer of peers) peer.post('loaded', { matchId: next })
+  deliver([-1, -1])
+  assert.equal(clients[1].receive(keyframe), false)
+  assert.equal(clients[0].sample().matchId, next)
+  assert.ok(clients[0].input(input(next, { seq: 5 }).command))
+  assert.ok(clients[1].input(input(next, { seq: 1 }).command))
+  loops[1].advance(3 / 60)
+  deliver([5, 1])
+})
+
+test('C01 accepts a terminal forfeit immediately after a delta without advancing play', t => {
+  const { pair, loops } = setup(t)
+  const { a, b, load } = pair()
+  const matchId = load()
+  const sync = createSync({ seat: 0, send: msg => a.post(msg.type, msg) })
+  t.after(() => sync.dispose())
+  sync.receive(a.last('load'))
+  assert.ok(sync.receive(a.last('snapshot')))
+  sync.input(input(matchId).command)
+  loops[0].advance(3 / 60)
+  assert.ok(sync.receive(a.last('delta')))
+  const before = sync.sample()
+  b.post('leave')
+  assert.ok(sync.receive(a.last('event')))
+  const end = a.last('snapshot')
+  assert.ok(sync.receive(end))
+  assert.equal(end.ack, 1)
+  const final = sync.sample()
+  assert.equal(final.phase, 'fulltime')
+  assert.equal(final.clock, before.clock)
+  assert.deepEqual(final.score, before.score)
+  assert.equal(final.events.at(-1).tick, final.tick)
 })

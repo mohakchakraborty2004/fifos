@@ -127,8 +127,10 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
       if (!paused) replicate(true)
     },
     forfeit(winner) {
-      // Record the administrative winner without manufacturing a goal.
       stop()
+      // C01 discards repeated ticks. Give the administrative decision its own
+      // terminal tick without running physics, consuming input or adding time.
+      state.tick++
       state.phase = 'fulltime'
       state.events.push({ id: state.matchId + ':forfeit', tick: state.tick,
         type: 'fulltime', team: winner, reason: 'forfeit' })

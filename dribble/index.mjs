@@ -1,3 +1,5 @@
+import { effectiveKeeper } from '../contracts/keeper.mjs'
+
 /**
  * @typedef {import('../contracts/index.mjs').Player & {nextDribbleTick?:number}} Player
  * @typedef {import('../contracts/index.mjs').V2} V2
@@ -235,7 +237,7 @@ export function planTouches(s, ctx) {
   let nearest = Infinity
   for (const p of /** @type {Player[]} */ (s.players)) {
     // A committed dive leaves passive collisions and glove saves to their planners.
-    if (p.position === 'GK' && p.keeper?.mode === 'dive') continue
+    if (p.keeper?.mode === 'dive' && effectiveKeeper(s,p.team)?.id === p.id) continue
     if (p.red || p.recovery > 0 || ctx.contacts.some(c => c.playerId === p.id)) continue
     const locked = p.nextDribbleTick != null && s.tick < p.nextDribbleTick
     const command = ctx.commands[p.id]

@@ -424,7 +424,7 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
       contentType: 'text/html',
       body: '<script type="importmap">{"imports":{"three":"/three.module.js"}}</script>'
     })
-    if (!/^\/(three\.(core|module)\.js|(pitch|lighting)\/\w+\.mjs)$/.test(path)) return route.abort()
+    if (!/^\/(three\.(core|module)\.js|(pitch|lighting|athlete|roster)\/\w+\.mjs)$/.test(path)) return route.abort()
     const url = path.startsWith('/three.')
       ? new URL(path.slice(1), import.meta.resolve('three'))
       : new URL('..' + path, import.meta.url)
@@ -625,6 +625,76 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
     }
     return { frames, close, peakHDR, sheen, replay }
   })
+  // Isolate B10 self-occlusion from foot contacts, mapped shadows and kit
+  // colour. Keep a fixed neutral source while the arm moves away and back.
+  const body = await page.evaluate(async () => {
+    const T = await import('three')
+    const { createAthlete } = await import('/athlete/index.mjs')
+    const { clubs } = await import('/roster/index.mjs')
+    const { createOcclusion } = await import('/lighting/occlusion.mjs')
+    const club = clubs.find(c => c.id === 'CBA')
+    const player = club.players.find(p => p.id === 'CBA-sar')
+    const { root, joints, dispose } = createAthlete(T, { player, club })
+    const scene = new T.Scene()
+    scene.add(root, new T.AmbientLight(0xffffff, Math.PI))
+    const camera = new T.OrthographicCamera(-0.65, 0.65, 0.65, -0.65, 0.1, 10)
+    camera.position.set(0, 1.32, 3)
+    const renderer = new T.WebGLRenderer()
+    renderer.setSize(320, 320)
+    const gl = renderer.getContext()
+    const materials = root.levels[0].object.material
+    const hooks = materials.map(m => m.onBeforeCompile)
+    for (const m of materials) {
+      m.color.setHex(0xaaaaaa)
+      m.vertexColors = false
+      m.map = m.normalMap = m.roughnessMap = null
+    }
+    const occlusion = createOcclusion(T)
+    function sample(update) {
+      root.updateMatrixWorld(true)
+      update?.()
+      renderer.render(scene, camera)
+      const pixels = new Uint8Array(320 * 320 * 4)
+      gl.readPixels(0, 0, 320, 320, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+      return pixels
+    }
+    const before = sample()
+    const calls = renderer.info.render.calls
+    const update = occlusion.bind(root)
+    const after = sample(update)
+    const extraCalls = renderer.info.render.calls - calls
+    function region(joint, radius) {
+      const centre = joint.getWorldPosition(new T.Vector3()).project(camera)
+      const x = Math.round((1 + centre.x) * 160)
+      const y = Math.round((1 + centre.y) * 160)
+      let count = 0
+      for (let j = y - radius; j <= y + radius; j++) {
+        for (let i = x - radius; i <= x + radius; i++) {
+          const k = (j * 320 + i) * 4
+          if (before[k] - after[k] >= 10) count++
+        }
+      }
+      return count
+    }
+    const neck = region(joints.neck, 23), arm = region(joints.leftArm, 40)
+    joints.leftArm.rotation.z = 1.3
+    const away = sample(update)
+    joints.leftArm.rotation.z = 0
+    const repeated = sample(update)
+    occlusion.dispose()
+    const restored = sample()
+    const result = { neck, arm, extraCalls,
+      moved: away.some((v, i) => after[i] !== v),
+      replay: repeated.every((v, i) => after[i] === v),
+      restored: restored.every((v, i) => before[i] === v) &&
+        materials.every((m, i) => m.onBeforeCompile === hooks[i]) }
+    dispose()
+    renderer.dispose()
+    return result
+  })
+  t.diagnostic(JSON.stringify(body))
+  assert.ok(body.arm > 40 && body.neck > 40 && body.extraCalls === 0)
+  assert.ok(body.moved && body.replay && body.restored)
   assert.deepEqual(errors, [])
   assert.ok(Number.isFinite(samples.peakHDR) && samples.peakHDR > 4)
   assert.equal(samples.close.length, 16)

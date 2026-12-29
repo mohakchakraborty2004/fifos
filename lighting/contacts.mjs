@@ -1,3 +1,5 @@
+import { createOcclusion } from './occlusion.mjs'
+
 const BALL_RADIUS = 0.11
 
 // A small extra occlusion term for the last few centimetres, where a
@@ -51,6 +53,7 @@ export function createContacts(T, scene, key, low) {
   const stamp = new T.Object3D()
   const a = new T.Vector3(), b = new T.Vector3()
   const cache = new WeakMap()
+  const occlusion = low ? null : createOcclusion(T)
   let projection = 0, contact = 0
 
   function project(x, z, alongX, alongZ, length, width, alpha) {
@@ -76,7 +79,7 @@ export function createContacts(T, scene, key, low) {
           left: joint('leftFoot'), right: joint('rightFoot'),
           leftToe: joint('leftToe'), rightToe: joint('rightToe')
         }
-        cache.set(root, Object.values(bones).every(Boolean) ? bones : null)
+        cache.set(root, Object.values(bones).every(Boolean) ? { ...bones, occlude: occlusion?.bind(root) } : null)
       }
       return cache.get(root)
     }
@@ -103,8 +106,9 @@ export function createContacts(T, scene, key, low) {
       length + 0.72, 0.54 + 0.2 * lift, strength / (1 + lift))
   }
 
-  function body({ hips, chest, left, right, leftToe, rightToe }) {
+  function body({ hips, chest, left, right, leftToe, rightToe, occlude }) {
     hips.updateWorldMatrix(true, true)
+    occlude?.()
     foot(left, leftToe)
     foot(right, rightToe)
     a.setFromMatrixPosition(hips.matrixWorld)
@@ -162,6 +166,7 @@ export function createContacts(T, scene, key, low) {
   }
 
   function dispose() {
+    occlusion?.dispose()
     players.dispose()
     geometry.dispose()
     material.dispose()

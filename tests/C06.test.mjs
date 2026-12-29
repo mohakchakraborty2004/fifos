@@ -1058,3 +1058,58 @@ test('cutback run meets all accepted dribble and reverse kick surfaces on the nu
     t.diagnostic(`seed ${seed}, worst sphere gap ${gap.toFixed(2)} mm, surface point ${point.toFixed(2)} mm, linear estimate ${estimate.toFixed(2)} mm`)
   }
 })
+
+test('running touches alternate fixed supports in live play and Pitchside replay', async t => {
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {playOpening} = await import('../sim-qa/opening.mjs')
+  const game = createPractice({seed:20260054})
+  const actor = s => s.players.find(q => q.id === 'CBA-orl')
+  const initial = game.getState()
+  const tracks = [60,120,30].map(hz => {
+    const model = modelFor(actor(initial))
+    t.after(() => model.dispose())
+    return {hz,model,prev:0,levels:surfaces(model.root).map(mesh =>
+      ({mesh,air:0,max:0,plants:[0,0],old:[]}))}
+  })
+  const v = vector()
+  function draw(_,s) {
+    const p = actor(s), tick = s.tick
+    for (const track of tracks) {
+      const {hz,model,levels} = track
+      const pitch = hz === 30
+      if (tick > (pitch ? 265 : 308)) continue
+      if (pitch && (tick <= 88 ? tick%11 : tick < 92 || tick%2 !== +(tick >= 109))) continue
+      const hips = model.joints.hips.getWorldPosition(vector())
+      model.draw(s,pitch ? 60/(tick-track.prev || 1) : hz,{replay:pitch && tick>91},p)
+      track.prev = tick
+      if (tick < (pitch ? 110 : 150)) continue
+      if (tick >= 304) assert.ok(hips.distanceTo(model.joints.hips.getWorldPosition(v)) < .14)
+      const feet = ['leftFoot','rightFoot'].map(j=>model.joints[j].getWorldPosition(vector()))
+      for (const level of levels) {
+        const {mesh,old,plants} = level
+        const {position} = mesh.geometry.attributes
+        const low = [Infinity,Infinity]
+        for (let i=0;i<position.count;i++) {
+          if (position.getY(i) > .11) continue
+          const k = Number(position.getX(i)<0)
+          mesh.getVertexPosition(i,v).applyMatrix4(mesh.matrixWorld)
+          low[k] = Math.min(low[k],v.y)
+        }
+        level.air = Math.min(...low) > .02 ? level.air+1 : 0
+        level.max = Math.max(level.air,level.max)
+        for (const k of [0,1]) {
+          if (low[k] > .001) { old[k] = null; continue }
+          if (old[k]) assert.ok(old[k].distanceTo(feet[k]) < 1e-6, 'stance drift at '+tick)
+          else plants[k]++
+          old[k] = feet[k]
+        }
+      }
+    }
+  }
+  draw(null,initial)
+  await playOpening(game,'cutback',draw)
+  for (const {hz,levels} of tracks) for (const {max,plants} of levels) {
+    assert.ok(max <= (hz===30 ? 3 : 6), 'flight at '+hz+' Hz lasted '+max+' samples')
+    assert.ok(Math.min(...plants) >= 5, 'plant counts '+plants)
+  }
+})

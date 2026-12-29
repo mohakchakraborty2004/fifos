@@ -121,3 +121,154 @@ test('survivor reload keeps a sealed room out of the invite flow and can start f
   assert.equal(await code(guest),fresh)
   await button(home,'Ready').waitFor()
 })
+
+async function inheritedPracticeTab(t) {
+  const browser = await launch(t)
+  const context = await browser.newContext()
+  const original = await context.newPage()
+  await original.clock.install()
+  await original.goto(url)
+  const room = await create(original)
+  const [next] = await Promise.all([original.waitForEvent('popup'),original.evaluate(() => { window.open('/') })])
+  await next.getByRole('alert').waitFor({timeout:5000})
+  assert.ok((await saved(next))?.until)
+  await button(next,'Practice').click()
+  return {original,next,room}
+}
+
+for (const cause of ['old tab closes','grace expires']) {
+  test('inherited retry cannot reclaim or clear the drill when '+cause,options,async t => {
+    const {original,next,room} = await inheritedPracticeTab(t)
+    await button(next,'Start Practice').click()
+    await next.locator('#clock').waitFor()
+    await original.getByLabel('Your club').selectOption('OSC')
+    await original.locator('.team[style] b').filter({hasText:'OSC'}).waitFor()
+    assert.equal(await code(original),room)
+    await next.bringToFront()
+    await button(next,'Menu').click()
+    if (cause === 'old tab closes') {
+      await original.close()
+      await next.clock.fastForward(4000)
+    } else {
+      // Pause local simulation in the menu while the former deadline passes.
+      await next.clock.fastForward(46000)
+    }
+    await button(next.locator('#pause'),'Back').click()
+    assert.ok(await saved(next) === null)
+    assert.equal(await next.locator('#players > *').count(),22)
+    const time = await next.locator('#clock').innerText()
+    await next.waitForFunction(old=>document.querySelector('#hud > div').shadowRoot.querySelector('#clock').innerText!==old,time)
+    await button(next,'Menu').click()
+    await button(next,'Leave match').click()
+    await button(next,'Back').click()
+    assert.notEqual(await create(next),room)
+    if (!original.isClosed()) assert.equal(await code(original),room)
+  })
+}
+
+test('a late real resume reply cannot replace local play',options,async t => {
+  const {original,next} = await inheritedPracticeTab(t)
+  // Hold callbacks already received on the old socket until local play starts.
+  await next.evaluate(() => {
+    const deferred = []
+    // Capture the active socket without changing server messages.
+    const send = WebSocket.prototype.send
+    WebSocket.prototype.send = function(data) {
+      if (JSON.parse(data).type === 'resume') {
+        const receive = this.onmessage
+        this.onmessage = event => {
+          deferred.push(() => receive(event))
+          if (JSON.parse(event.data).type === 'welcome') window.flushWelcome = () => deferred.forEach(fn => fn())
+        }
+        WebSocket.prototype.send = send
+      }
+      return send.call(this,data)
+    }
+  })
+  await original.close()
+  await next.waitForFunction(() => !!window.flushWelcome)
+  await button(next,'Start Practice').click()
+  await next.locator('#clock').waitFor()
+  await next.evaluate(() => window.flushWelcome())
+  assert.ok(await saved(next) === null)
+  assert.ok(await button(next,'Reset').isVisible())
+  assert.equal(await next.locator('#players > *').count(),22)
+})
+
+test('offline switches survive substitutions, Menu and Lineup and reset with the match',options,async t => {
+  const browser = await launch(t)
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5000)
+  // Drive the real A02 loop by exact ticks. Observe commands at the local
+  // match boundary, with short halves to reach a legal substitution window.
+  await page.route('**/runtime/index.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
+    import {createLoop as clock} from './index.mjs?real'
+    export function createLoop(options) {
+      const loop=clock(options)
+      window.advance=ticks=>loop.advance(ticks/60)
+      return {...loop,start(){}}
+    }`}))
+  await page.route('**/integration/practice.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
+    import {createPractice as practice} from './practice.mjs?real'
+    export function createPractice(options) {
+      const game = practice({...options,settings:{...options.settings,halfSeconds:2}})
+      const {step,reset} = game
+      return {...game,reset() {
+        window.commands=[]
+        window.state=reset()
+        return window.state
+      },step(c) {
+        const before=window.state.selected[0]
+        const s=step(c)
+        window.commands.push({tick:s.tick,seq:c.seq,action:c.action,edge:c.edge,before,after:s.selected[0]})
+        return s
+      }}
+    }`}))
+  await page.goto(url)
+  const advance = ticks => page.evaluate(n=>window.advance(n),ticks)
+  const start = async () => {
+    await button(page,'Practice').click()
+    await page.getByLabel('Practice mode').selectOption('offline')
+    await button(page,'Start Practice').click()
+    await page.locator('#field:focus').waitFor()
+  }
+  await start()
+  await advance(190)
+  await page.keyboard.press('KeyJ')
+  await advance(135)
+  assert.equal(await page.evaluate(()=>window.state.phase),'halftime')
+  await button(page,'Lineup').click()
+  await page.locator('[data-id="CBA-dem"]').click()
+  await page.locator('[data-id="CBA-fel"]').click()
+  await button(page,'Substitute').click()
+  await page.keyboard.press('Escape')
+  await page.locator('#field:focus').waitFor()
+  assert.equal(await page.evaluate(()=>window.state.personnel[0].used),1)
+  await advance(320)
+  assert.equal(await page.evaluate(()=>window.state.phase),'live')
+  for (const panel of [null,'Menu','Lineup','Menu','Lineup']) {
+    if (panel) {
+      await button(page,panel).click()
+      await page.keyboard.press('Escape')
+      await page.locator('#field:focus').waitFor()
+    }
+    await page.keyboard.press('KeyQ')
+    await advance(1)
+    const c = await page.evaluate(()=>window.commands.at(-1))
+    t.diagnostic(JSON.stringify(c))
+    assert.equal(c.action,'switch')
+    assert.equal(c.edge,'press')
+    assert.notEqual(c.before,c.after)
+    await advance(3)
+  }
+  assert.ok(await page.evaluate(()=>window.commands.every((c,i)=>c.seq===i+1)))
+  await button(page,'Reset').click()
+  await advance(1)
+  assert.equal(await page.evaluate(()=>window.commands[0].seq),1)
+  await button(page,'Menu').click()
+  await button(page,'Leave match').click()
+  await button(page,'Back').click()
+  await start()
+  await advance(1)
+  assert.equal(await page.evaluate(()=>window.commands[0].seq),1)
+})

@@ -47,13 +47,18 @@ function setup(t, options = {}, wss = new EventEmitter()) {
     const received = []
     socket.readyState = 1
     socket.send = frame => received.push(JSON.parse(frame))
+    socket.ping = (data, done) => {
+      done()
+      socket.emit('pong', data)
+    }
     socket.close = () => {
       socket.readyState = 3
       socket.emit('close')
     }
+    socket.terminate = socket.close
     wss.emit('connection', socket, { socket: { remoteAddress: address } })
     return {
-      received, close: socket.close,
+      socket, received, close: socket.close,
       last: type => received.findLast(m => m.type === type),
       post(type, data) {
         socket.emit('message', Buffer.from(JSON.stringify({ v: 1, type, ...data })), false)
@@ -632,15 +637,15 @@ function controls(matchId) {
 
 // Use a pong as a barrier so every frame in the burst reaches B05 before
 // advancing the clock, independent of how TCP splits the writes.
-async function wirePeer(t, port) {
-  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`)
+async function wirePeer(t, port, options = {}) {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`, options)
   t.after(() => socket.terminate())
   await once(socket, 'open')
   const frames = []
   let time = 0
   socket.on('message', data => frames.push(JSON.parse(data)))
   return {
-    frames,
+    socket, frames,
     last: type => frames.findLast(m => m.type === type),
     async send(...messages) {
       for (const msg of messages) socket.send(JSON.stringify({ v: 1, ...msg }))
@@ -649,6 +654,143 @@ async function wirePeer(t, port) {
     }
   }
 }
+
+for (const paused of [false, true]) {
+  test(`WS heartbeat recovers a silent seat in a ${paused ? 'paused match' : 'paired lobby'}`, { timeout: 5000 }, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/ws' })
+    t.after(() => { wss.close() })
+    const { host, loops, steps } = setup(t, {}, wss)
+    await once(wss, 'listening')
+    const port = wss.address().port
+    const a = await wirePeer(t, port)
+    const b = await wirePeer(t, port, { autoPong: false })
+    const [idle, silent] = wss.clients
+    await a.send({ type: 'create', nickname: 'Ada' })
+    await b.send({ type: 'join', nickname: 'Bea', code: a.last('welcome').room.code })
+    const { token } = b.last('welcome')
+    if (paused) {
+      for (const p of [a, b]) await p.send({ type: 'ready', ready: true })
+      const { matchId } = b.last('load')
+      for (const p of [a, b]) await p.send({ type: 'loaded', matchId })
+      for (const p of [a, b]) await p.send({ type: 'pause' })
+      assert.equal(b.last('lobby').room.phase, 'paused')
+    }
+    const idlePong = once(idle, 'pong')
+    const missing = once(b.socket, 'ping')
+    t.mock.timers.tick(10_000)
+    await idlePong
+    const [challenge] = await missing
+    t.mock.timers.tick(9_999)
+    const retry = await wirePeer(t, port)
+    await retry.send({ type: 'resume', token })
+    assert.equal(retry.last('error').code, 'ALREADY_CONNECTED')
+    const closed = once(silent, 'close')
+    const nextPong = once(idle, 'pong')
+    t.mock.timers.tick(1)
+    await Promise.all([closed, nextPong])
+    await a.send()
+    assert.equal(a.last('disconnect').seat, 1)
+    assert.equal(a.last('disconnect').until, Date.now() + 45_000)
+    assert.equal(a.last('lobby').room.phase, paused ? 'live' : 'lobby')
+    if (paused) {
+      loops[0].advance(1 / 60)
+      assert.deepEqual(steps.at(-1).connected, [true, false])
+    }
+    await retry.send({ type: 'resume', token })
+    const restored = retry.last('welcome')
+    assert.equal(restored.seat, 1)
+    assert.notEqual(restored.token, token)
+    assert.ok(restored.room.seats.every(p => p.connected))
+    if (paused) assert.equal(retry.last('snapshot').state.tick, 1)
+    silent.emit('pong', challenge)
+    silent.emit('close')
+    const stale = await wirePeer(t, port)
+    await stale.send({ type: 'resume', token })
+    assert.equal(stale.last('error').code, 'INVALID_TOKEN')
+    await a.send()
+    assert.equal(a.frames.filter(m => m.type === 'disconnect').length, 1)
+    assert.ok(a.last('lobby').room.seats.every(p => p.connected))
+    if (paused) {
+      loops[0].advance(1 / 60)
+      assert.deepEqual(steps.at(-1).connected, [true, true])
+    }
+    // Finish both sides of the close handshake before restoring real timers.
+    const done = [...wss.clients, a.socket, retry.socket, stale.socket].map(s => once(s, 'close'))
+    host.close()
+    await Promise.all(done)
+    assert.equal(a.last('closed').reason, 'shutdown')
+    assert.equal(idle.listenerCount('pong'), 0)
+  })
+}
+
+test('heartbeat allows a delayed write and queued pong but ignores stale replies', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
+  const { pair, host } = setup(t)
+  const { a, b } = pair()
+  const probes = []
+  b.socket.ping = (data, done) => probes.push({ data, done })
+  t.mock.timers.tick(10_000)
+  t.mock.timers.tick(8_000)
+  probes[0].done()
+  t.mock.timers.tick(9_999)
+  assert.equal(a.last('disconnect'), undefined)
+  // Both the deadline and a matching pong are ready after a server stall.
+  t.mock.timers.tick(2_000)
+  b.socket.emit('pong', probes[0].data)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(probes.length, 2)
+  probes[1].done()
+  b.socket.emit('pong', probes[0].data)
+  assert.equal(b.post('ping', { time: 7 }).type, 'pong')
+  t.mock.timers.tick(10_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(a.last('disconnect').seat, 1)
+  assert.equal(a.last('disconnect').until, Date.now() + 45_000)
+  assert.equal(b.socket.listenerCount('pong'), 0)
+  host.close()
+})
+
+test('a blocked ping write is bounded and its late completion cannot evict a resumed seat', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
+  const { pair, connect, host } = setup(t)
+  const { a, b } = pair()
+  let written
+  b.socket.ping = (_, done) => { written = done }
+  t.mock.timers.tick(10_000)
+  t.mock.timers.tick(10_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(a.last('disconnect').seat, 1)
+  const fresh = connect()
+  fresh.post('resume', { token: b.last('welcome').token })
+  assert.equal(fresh.last('welcome').seat, 1)
+  written(new Error('old socket closed'))
+  t.mock.timers.tick(10_000)
+  assert.equal(a.received.filter(m => m.type === 'disconnect').length, 1)
+  assert.equal(a.last('lobby').room.seats[1].connected, true)
+  host.close()
+})
+
+test('leave and shutdown disarm a pending heartbeat without manufacturing a disconnect', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 })
+  const { pair, host } = setup(t)
+  const { a, b, load } = pair()
+  load()
+  let written
+  b.socket.ping = (_, done) => { written = done }
+  t.mock.timers.tick(10_000)
+  b.post('leave')
+  assert.equal(a.last('snapshot').state.endReason, 'forfeit')
+  t.mock.timers.tick(10_000)
+  host.close()
+  written()
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(30_000)
+  assert.equal(a.last('disconnect'), undefined)
+  assert.equal(b.socket.listenerCount('pong'), 0)
+  assert.equal(a.received.filter(m => m.event?.reason === 'forfeit').length, 1)
+  assert.equal(host.rooms.size, 0)
+})
 
 for (const size of [21, 26]) {
   test(`WS: through release and tackle press survive ${size}-frame bursts once per seat`, { timeout: 5000 }, async t => {

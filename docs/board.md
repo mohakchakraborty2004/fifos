@@ -1,6 +1,6 @@
 # FIFOS 1.0 integration board
 
-**Release held for review.** The [room recovery update](#room-recovery-update) follows the [visual candidate](#release-verification) at `41b4a8a`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
+**Release held for review.** The [heartbeat and local play corrections](#heartbeat-and-local-play) follow the [room recovery update](#room-recovery-update) at `d6816a5`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
 
 The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix below. Each owner supplies the listed directory and `tests/ID.test.mjs`. Ready for integration means an owner revision is available for integrated checks, including those already in the tree. Verified applies only to the acceptance evidence listed. A module smoke alone does not qualify.
 
@@ -14,7 +14,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B02 | ball | 38c04db9 | B01 | verified | 743dcf7 panel rotation and 08249af shared flight, D02 strict and seek checks |
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
 | B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 1cf9f44 overlapping resume, token rotation, paired history, real 21 and 26 frame bursts |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 030c00b heartbeat, paused clock and real silent loss, 1cf9f44 overlapping resume and paired history |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
 | B07 | lighting | 53fb93e0 | B01 | verified | 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
 | B08 | stadium | c860cc09 | B01–02 | verified | 6aa1582 supporter groups and reactions, connected nets, real goal tail seeks and kickoff reset |
@@ -23,7 +23,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B11 | camera | 09dac2c5 | A01 B01 B07 B08 | verified | ef1a13b live framing with c3559a2 Pitchside, control and strict tests |
 | B12 | match | b8591aa0 | A03 C11 | verified | d528248 D02, official passes, fresh rematch stats and control-share audit |
 | C01 | sync | a148b098 | B03 B05 | verified | 38ee6a4 predicted impacts and both seats confirmed |
-| C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e 45 s timeout on 4fb2fa4, reload sequence floor and stale tick checks passed |
+| C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e real retries through heartbeat detection, old tab and expiry isolated from local play |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | e4f0ae8 shared charge transfer and linear chip, both seats checked |
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
@@ -286,3 +286,22 @@ All three browser regressions failed on the original PR head `e04d743`. After th
 A further two-context WebGL run continued through both kickoffs after that departure, reload, rejected old invite and fresh pairing. Both seats reached full time at tick 1636, submitted compact rematch votes within 2,125 ms and loaded the same new match with fresh statistics. This correction changes room recovery, lobby presentation and the public room projection. The earlier D01 network profiles and D05 production unpack remain attributed to their original builds.
 
 The review rerun under Node 22 used `D02_STRICT=1 C05_STRICT=1 C02_REALTIME=1 CHROMIUM_PATH=$(command -v chromium) node --test --test-concurrency=2` with DISPLAY unset. It passed 782 checks with zero failures and 33 opt-ins skipped, including all 30 B05 and 10 B06 checks among the passes. A separate browser run passed all three new recovery checks and the existing live reload and input recovery check, 4/4. The earlier full visual and network profiles were not repeated.
+
+## Heartbeat and local play
+
+On `d6816a5`, an unresponsive lobby socket stayed reserved past the diagnostic's 24-second bound. Chromium also reproduced a copied session displacing a running drill, the expired retry clearing its players, a delayed welcome replacing local play, and a missed player switch after a dialog.
+
+**Silent loss.** B05 030c00b uses WebSocket control frames without changing the JSON protocol. A ping is due after 10 seconds. A missing matching pong for another 10 seconds closes the dead socket and starts the server's 45-second grace period. A late write or delayed event loop can add time. The client separately retries for 45 seconds from its own detection of the interruption.
+
+Run `C02_REALTIME=1 node --test tests/integration-heartbeat.test.mjs` for two real loopback pairs. Each has a responsive idle peer and a socket that neither replies to pings nor sends a close frame. Both clients recovered the same seat with a rotated credential before their own deadline. The paused match stayed at tick 181 on the last replicated frame, resumed at 182 on disconnect and restored the seat at 342.
+
+| Case | Disconnect observed | Seat restored | Server grace remaining on receipt |
+|---|---:|---:|---:|
+| Paired lobby | 20.003 s | 23.568 s | 44.999 s |
+| Paused match | 20.012 s | 22.658 s | 44.989 s |
+
+**Local isolation.** Starting Practice or Offline cancels recovery in that tab and closes its socket. Leave match opens a fresh lobby connection. Chromium verified that the original tab could still change clubs. Closing it during practice, advancing beyond the inherited deadline and delivering an already received welcome late all left the local drill intact.
+
+**Offline switching.** The seed-42 offline browser check advances the real loop with two-second test halves. At halftime it replaces CBA-dem with CBA-fel. On the old build a Q press at tick 646 carried sequence 321, then the Menu reset it to 1 at 650 and CBA-ban stayed selected. Local commands now use the next simulation tick. Q switched between CBA-yul and CBA-ban at 646, 650, 654, 658 and 662 across repeated Menu and Lineup exits. Reset and a new match each started at 1. Online sequence and ACK handling are unchanged.
+
+**Joint verification.** The [strict command](#runtime-acceptance) passed 795 checks with zero failures and 33 opt-ins. The added coverage since the matched 789/29 run consists of five B05 passes, one real heartbeat pass and four browser opt-ins. With the loopback QA URL and Chromium configured, `node --test --test-concurrency=1 tests/integration-{recovery,reload,render,seek}.test.mjs` passed 15/15, including all 14 integration opt-ins. Compact rematch votes took 1,138 ms. Live reload restored with consumed ACK 12 and validated input sequence 16, followed by sequence 17. The five D01 room, loading, same-tick quit, reload and real grace checks passed separately. The D01 reload accepted sequence 9 after ACK 5 and validated sequence 8. Prior production and long network measurements remain scoped to their earlier revisions.

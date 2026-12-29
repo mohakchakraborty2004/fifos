@@ -83,12 +83,21 @@ function send(msg) {
     unlockSound()
   }
   if (msg.type === 'leave') {
-    recovery.leave()
-    socket.close()
+    leaveRoom()
     connect()
     return true
   }
   return transmit(msg)
+}
+
+function leaveRoom() {
+  // Cancel pending resume timers and forget this tab's credential. Retire
+  // the socket before any queued welcome, close or reconnect callback runs.
+  recovery.leave()
+  const previous = socket
+  socket = null
+  previous.close()
+  recovery.onClose()
 }
 
 function connect() {
@@ -304,6 +313,7 @@ function receive(msg) {
 
 function onPractice(options) {
   if (options.clubs[0] === options.clubs[1]) return notice('Choose two different clubs.')
+  leaveRoom()
   local = createPractice(options)
   resetLocal()
 }
@@ -330,7 +340,11 @@ function step() {
   if (!local || latest.phase === 'fulltime' || panelOpen()) return
   enableInput()
   if (!input) return
-  const next = local.step(sample(DT))
+  const command = sample(DT)
+  // A new keyboard handler starts at 1 after every dialog. Local play
+  // consumes one command per simulation tick for the entire match.
+  command.seq = command.tick
+  const next = local.step(command)
   if (next.tick % 3 === 0 || next.phase === 'fulltime') confirm(next)
 }
 
@@ -441,7 +455,11 @@ element('skip').onclick = () => {
 }
 element('reset').onclick = resetLocal
 element('vote').onclick = () => send({v:1,type:'pause'})
-element('exit').onclick = () => local ? clearMatch() : send({v:1,type:'leave'})
+element('exit').onclick = () => {
+  if (!local) return send({v:1,type:'leave'})
+  clearMatch()
+  connect()
+}
 
 // A canvas cannot switch between GL and 2D contexts. Replace only the
 // drawing surface, keeping the match, keyboard, replay and socket intact.

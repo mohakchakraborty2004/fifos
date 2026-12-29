@@ -413,6 +413,72 @@ test('lineups use the seat roster, clear ready and club preferences, and stay di
   assert.deepEqual(messages.map(m => [m.seat, m.msg.type]), [[0, 'tactics'], [1, 'skip']])
 })
 
+test('only accepted match tactics advance the sequence across retries, reloads and rematches', t => {
+  const { pair, connect, loops, simulation } = setup(t, { testMode: true })
+  Object.assign(simulation, integrated)
+  const { a, b, load } = pair()
+  const peers = [a, b]
+  a.post('settings', { settings: { halfSeconds: 1 } })
+  const matchId = load()
+  const edits = ['narrow', 'wide'].map(width => ({ matchId, seq: 1, formation: '4-4-2', width }))
+  const loop = loops[0]
+  function kick(seat) {
+    const { tick } = peers[seat].last('snapshot').state
+    peers[seat].post('input', input(matchId, { tick, action: 'pass', edge: 'release', held: 0.1 }))
+    loop.advance(1 / 60)
+    assert.equal(peers[seat].last('snapshot').state.phase, 'live')
+  }
+  function reload(seat, expected) {
+    const { token } = peers[seat].last('welcome')
+    peers[seat].close()
+    const fresh = peers[seat] = connect()
+    fresh.post('resume', { token })
+    const welcome = fresh.last('welcome')
+    assert.equal(welcome.seat, seat)
+    assert.notEqual(welcome.token, token)
+    assert.deepEqual(welcome.room.seats.map(p => p.tacticsSeq), expected)
+    assert.deepEqual(fresh.last('snapshot').state.lineup.map(plan => plan.seq), expected)
+  }
+  loop.advance(3)
+  kick(0)
+  for (const seat of [0, 1]) {
+    const error = peers[seat].post('tactics', edits[seat])
+    assert.equal(error.code, 'INVALID_TACTICS')
+    assert.equal(error.message, 'play-in-progress')
+  }
+  // Home retries in place. Away starts a fresh editor from the restore snapshot.
+  reload(1, [-1, -1])
+  loop.advance(1)
+  assert.equal(a.last('snapshot').state.phase, 'halftime')
+  for (const seat of [0, 1]) {
+    const peer = peers[seat]
+    const before = peer.received.length
+    peer.post('tactics', edits[seat])
+    assert.equal(peer.received.slice(before).find(m => m.type === 'error'), undefined)
+    assert.equal(peer.post('tactics', edits[seat]).code, 'STALE_SEQ')
+    // Transport-valid but unsupported by C17. Keep the last accepted value.
+    const invalid = { ...edits[seat], seq: 2, formation: '9-1' }
+    assert.equal(peer.post('tactics', invalid).code, 'INVALID_TACTICS')
+  }
+  for (const seat of [0, 1]) {
+    reload(seat, [1, 1])
+    assert.equal(peers[seat].last('snapshot').state.lineup[seat].width, edits[seat].width)
+    assert.equal(peers[seat].post('tactics', edits[seat]).code, 'STALE_SEQ')
+  }
+  loop.advance(5)
+  kick(1)
+  loop.advance(1)
+  assert.equal(peers[0].last('snapshot').state.phase, 'fulltime')
+  for (const peer of peers) peer.post('rematch')
+  const next = peers[0].last('load').matchId
+  assert.notEqual(next, matchId)
+  for (const peer of peers) peer.post('loaded', { matchId: next })
+  for (const peer of peers) {
+    assert.deepEqual(peer.last('welcome').room.seats.map(p => p.tacticsSeq), [-1, -1])
+    assert.deepEqual(peer.last('snapshot').state.lineup.map(plan => plan.seq), [-1, -1])
+  }
+})
+
 test('reliable events, major snapshots, two votes, fresh rematch tokens and stale match rejection', t => {
   const { pair, loops, simulation, connect } = setup(t)
   const { a, b, load } = pair()

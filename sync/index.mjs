@@ -36,6 +36,20 @@ function continuous(a, b) {
     a.restart?.kind === b.restart?.kind && a.restart?.team === b.restart?.team
 }
 
+// Both teams can move a stand-in when a reserve enters before kickoff.
+/** @param {State} previous @param {State} next */
+function kickoffChanges(previous, next) {
+  const moved = []
+  for (const team of /** @type {const} */ ([0, 1])) {
+    const before = effectiveKeeper(previous, team)?.id
+    const after = effectiveKeeper(next, team)?.id
+    if (before === after) continue
+    if (before) moved.push(before)
+    if (after) moved.push(after)
+  }
+  return moved
+}
+
 // C12 places the ball, taker and wall after the award. The first frame
 // carrying that placement may be several ticks later, including on resync.
 /** @param {State} previous @param {State} next */
@@ -54,6 +68,7 @@ function newlyPlaced(previous, next) {
 
   // A reserve can displace the stand-in either at the whistle or after
   // preparation, without a new restart or a change to the taker's charge.
+  if (after.kind === 'kickoff') return kickoffChanges(previous, next).length > 0
   const defending = after.team === 0 ? 1 : 0
   return effectiveKeeper(previous, defending)?.id !== effectiveKeeper(next, defending)?.id
 }
@@ -228,9 +243,14 @@ export function createSync({
     const time = now()
     const samePlay = continuous(latest, state)
     if (!samePlay) clearPrediction()
+    let placements
     // Equal timestamps cannot form an interpolation interval.
     if (!latest || !samePlay || sameTick || tick - latest.tick > 15 ||
         newlyPlaced(latest, state)) buffer = createBuffer()
+    else if (state.phase === 'goal' && state.restart?.kind === 'kickoff') {
+      // The scoring ball is still moving. Cut only the reassigned players.
+      placements = kickoffChanges(latest, state)
+    }
     matchId = id
     missingBase = false
     tickFloor = tick
@@ -239,7 +259,7 @@ export function createSync({
     lastSeq = Math.max(lastSeq, ack)
     events.confirm(tick, state.events !== latest?.events ? state.events : undefined)
     latest = state
-    buffer.push(state, msg.serverTime, time, seat)
+    buffer.push(state, msg.serverTime, time, seat, placements)
     reconcile(state, time)
     return true
   }

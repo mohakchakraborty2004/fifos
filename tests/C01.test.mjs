@@ -722,6 +722,73 @@ for (const kind of ['corner', 'throw', 'goalKick', 'kickoff', 'drop', 'direct', 
   })
 }
 
+for (const phase of ['goal', 'kickoff']) {
+  test(`${phase} presents either or both short keeper swaps before kickoff on both seats`, () => {
+    for (const team of [0, 1]) for (const sides of [[], [0], [1], [0, 1]]) {
+      const { live } = samples()
+      const before = { ...live, tick: 6, phase, restart: { kind: 'kickoff', team, pos: { x: 0, z: 0 } } }
+      before.score[1 - team]++
+      before.events = [{ id: before.matchId + ':goal', type: 'goal', tick: 1, team: 1 - team }]
+      if (phase === 'kickoff') {
+        Object.assign(before.restart, { preparedTick: 1, charge: { action: 'pass', held: 0.25 } })
+      } else before.ball.pos = { x: -54 * before.attack[team], y: 1, z: 2 }
+      const find = (s, id) => s.players.find(p => p.id === id)
+      const swaps = sides.map(side => {
+        const [keeper, standIn, pick, preview] = before.players.filter(p => p.team === side)
+        const outgoing = side ? 'VGR-ves' : 'CBA-orl'
+        const sign = -before.attack[side]
+        keeper.red = true
+        standIn.pos = { x: 51 * sign, z: 3 * sign }
+        find(before, outgoing).pos = { x: 51 * sign, z: 4.5 * sign }
+        before.selected[side] = pick.id
+        before.nextSelected[side] = preview.id
+        return { old: standIn.id, outgoing, reserve: side ? 'VGR-cor' : 'CBA-nor' }
+      })
+      const after = advance(before)
+      for (const { old, outgoing, reserve } of swaps) {
+        find(after, old).pos = { ...find(before, outgoing).pos }
+        Object.assign(find(after, outgoing), { id: reserve, position: 'GK', pos: { ...find(before, old).pos } })
+      }
+      if (phase === 'goal') after.ball.pos.y = 0.8
+      find(after, 'CBA-rim').pos.x += 0.3
+      for (const seat of [0, 1]) {
+        let now = 100
+        const client = createSync({ seat, send: assert.fail, now: () => now })
+        assert.ok(client.receive(encodeSnapshot(before, null, 3, epoch + now)))
+        now = 150
+        const packet = encodeSnapshot(after, before, 4, epoch + now)
+        assert.ok(client.receive(packet))
+        assert.equal(client.receive(packet), false)
+        for (const ms of [150, 175, 199]) {
+          const timing = {}
+          const shown = client.sample(ms, timing)
+          for (const { old, reserve } of swaps) {
+            assert.deepEqual(find(shown, old).pos, find(after, old).pos)
+            assert.deepEqual(find(shown, reserve).pos, find(before, old).pos)
+            assert.equal(timing.playerTicks[old], 9)
+            assert.equal(timing.playerTicks[reserve], 9)
+          }
+          assert.deepEqual(shown.restart, before.restart)
+          assert.deepEqual(shown.events, before.events)
+          if (ms === 175 && (phase === 'goal' || !sides.length)) {
+            assert.equal(timing.ballTick, 7.5)
+            assert.equal(timing.playerTicks['CBA-rim'], 7.5)
+            if (phase === 'goal') assert.equal(shown.ball.pos.y, 0.9)
+          }
+        }
+        const release = advance(after)
+        release.phase = 'live'
+        release.restart = null
+        release.ball.pos = { x: 0.2, y: 0.11, z: 0 }
+        now = 200
+        assert.ok(client.receive(encodeSnapshot(release, after, 5, epoch + now)))
+        assert.deepEqual(client.sample().ball, release.ball)
+        client.dispose()
+      }
+    }
+  })
+}
+
 test('a released throw, drop or live ball stays in flight through a keeper change', () => {
   for (const kind of ['throw', 'drop', 'live']) {
     const { before, after } = restartSwap(kind === 'live' ? 'throw' : kind, 0)

@@ -1,3 +1,4 @@
+import { kitMotion } from './cloth.mjs'
 import { athleteGeometry } from './body.mjs'
 import { acquireSurface } from './surface.mjs'
 import { fallbackShirt } from './shirt.mjs'
@@ -22,7 +23,15 @@ import { fallbackShirt } from './shirt.mjs'
  * @param {{normalMap:import('three').Texture, roughnessMap:import('three').Texture}} [options.surface] Shared, caller-owned B09 kitSurface.
  */
 export function createAthlete(THREE, { player, club, kit, texture, surface }) {
-  const root = new THREE.LOD()
+  // Refresh only the visible kit. A camera switch selects the same
+  // spring state on the other topology before Three submits any draws.
+  class AthleteLOD extends THREE.LOD {
+    update(camera) {
+      super.update(camera)
+      refresh()
+    }
+  }
+  const root = new AthleteLOD()
   const { id, number, shirtName, height } = player
   root.name = id
   root.userData = { playerId: id, clubId: club.id, number, shirtName, height }
@@ -89,10 +98,41 @@ export function createAthlete(THREE, { player, club, kit, texture, surface }) {
     root.addLevel(mesh, far ? 32 : 0, .12)
   }
 
-  let disposed = false
+  const kitState = kitMotion(root, joints)
+  let disposed = false, revision = 0
+  const applied = [0, 0]
+  function refresh() {
+    const level = root.getCurrentLevel()
+    if (disposed || applied[level] === revision) return
+    root.levels[level].object.geometry.applyKit(kitState.load)
+    applied[level] = revision
+  }
+
+  /** After motion.update, including confirmed hidden advances. The
+   * snapshot tick drives cloth, independent of display dt and ball time.
+   * @param {import('../contracts/index.mjs').Player} p
+   * @param {import('../contracts/index.mjs').State} s
+   * @param {number} dt
+   * @param {{replay?:boolean,tickFraction?:number}} [options]
+   */
+  function updateKit(p, s, dt, options) {
+    if (disposed || !kitState.sample(p, s, options)) return
+    revision++
+    refresh()
+  }
+
+  /** Clear inertia before a seek that reuses the same scene and tick. */
+  function resetKit() {
+    if (disposed) return
+    kitState.reset()
+    revision++
+    refresh()
+  }
+
   function dispose() {
     if (disposed) return
     disposed = true
+    kitState.reset()
     root.removeFromParent()
     skeleton.dispose()
     geometry.dispose()
@@ -101,5 +141,5 @@ export function createAthlete(THREE, { player, club, kit, texture, surface }) {
     detail.release()
     if (!texture) map.dispose()
   }
-  return { root, joints, dispose }
+  return { root, joints, updateKit, resetKit, dispose }
 }

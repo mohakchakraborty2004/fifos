@@ -1,6 +1,6 @@
 # FIFOS 1.0 integration board
 
-**Release held for review.** See [penalties and restarts](#penalty-choices-throw-entry-and-late-goal-kicks) and [duel and contact timing](#duel-and-contact-timing) for the corrections after `eb5ccfb`. Earlier evidence includes the [clock and restart corrections](#clock-and-restart-corrections) following `c6e3fd9`. The [heartbeat and local play corrections](#heartbeat-and-local-play) follow the [room recovery update](#room-recovery-update) at `d6816a5`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
+**Release held for review.** See the [current gameplay and rendering checks](#live-motion-and-rendering) and [seat rotation](#seat-rotation-and-penalty-controls). See [penalties and restarts](#penalty-choices-throw-entry-and-late-goal-kicks) and [duel and contact timing](#duel-and-contact-timing) for the corrections after `eb5ccfb`. Earlier evidence includes the [clock and restart corrections](#clock-and-restart-corrections) following `c6e3fd9`. The [heartbeat and local play corrections](#heartbeat-and-local-play) follow the [room recovery update](#room-recovery-update) at `d6816a5`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
 
 The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix below. Each owner supplies the listed directory and `tests/ID.test.mjs`. Ready for integration means an owner revision is available for integrated checks, including those already in the tree. Verified applies only to the acceptance evidence listed. A module smoke alone does not qualify.
 
@@ -10,36 +10,36 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | A02 | runtime | 0966062b | — | verified | a12d486 real 60 Hz host and browser D01 |
 | A03 | roster | 8c789e4e | — | verified | a6d9126 184 players, both opening XIs on D01 |
 | A04 | rooms | d825f04e | — | verified | 4da2112 D01 invalid and simultaneous join, resume |
-| B01 | pitch | 3834652f | — | verified | aee4e96 ball and referee geometry D02 |
+| B01 | pitch | 3834652f | — | verified | d8f681a grouped Low stems, aee4e96 ball and referee geometry D02 |
 | B02 | ball | 38c04db9 | B01 | verified | 743dcf7 panel rotation and 08249af shared flight, D02 strict and seek checks |
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
-| B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 5fffc81 monotonic budgets, 395d011 Harbour, 0e31428 bounded movement, f9d4187 accepted tactics only, 030c00b heartbeat, 1cf9f44 overlapping resume and paired history |
-| B06 | lobby | 10b11376 | A03 B05 | verified | 257f754 compact recovery, d0ef9b6 reconnect labels, 703db3e Harbour, 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
-| B07 | lighting | 53fb93e0 | B01 | verified | 9179db7 High athlete occlusion, 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
-| B08 | stadium | c860cc09 | B01–02 | verified | 6aa1582 supporter groups and reactions, connected nets, real goal tail seeks and kickoff reset |
+| B04 | input | d08ff89b | A02 | verified | 92ee43f keyboard penalty diagonals, bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 484d01a provisional resume rotation, 5fffc81 monotonic budgets, 395d011 Harbour, 0e31428 bounded movement, f9d4187 accepted tactics only, 030c00b heartbeat, 1cf9f44 overlapping resume and paired history |
+| B06 | lobby | 10b11376 | A03 B05 | verified | 833caa0 partial settings, 35bcc3a test receipt, 257f754 compact recovery, d0ef9b6 reconnect labels, 703db3e Harbour, 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
+| B07 | lighting | 53fb93e0 | B01 | verified | 86b908c grouped turf and 2bf1abb contacts, 9179db7 High athlete occlusion, 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
+| B08 | stadium | c860cc09 | B01–02 | verified | dfb229b goal mesh, 6aa1582 supporter groups and reactions, connected nets, real goal tail seeks and kickoff reset |
 | B09 | identity | 93180a53 | A03 | verified | 42865dd bindings and seams, 22 players shared fabric maps, one disposal per map |
-| B10 | athlete | f0f526a5 | A03 B09 | verified | d6984ae faces, sleeves and boots after 1509ffc, cc9bac9 close hair over 46f4e9d, 184 roster entries and near/far transitions checked |
-| B11 | camera | 09dac2c5 | A01 B01 B07 B08 | verified | ef1a13b live framing with c3559a2 Pitchside, control and strict tests |
+| B10 | athlete | f0f526a5 | A03 B09 | verified | 29ccdda jersey and shorts motion, d6984ae faces, sleeves and boots after 1509ffc, cc9bac9 close hair over 46f4e9d, 184 roster entries and near/far transitions checked |
+| B11 | camera | cc1f5feb | A01 B01 B07 B08 | verified | 2c3ed9e volume on both tiers and becd5f5 documentation. Prior 09dac2c5 framing and Pitchside verified at 3654c3d |
 | B12 | match | b8591aa0 | A03 C10 C11 | verified | 6940bca period-end cards, eligibility and stats, d528248 control-share audit |
 | C01 | sync | a148b098 | B03 B05 | verified | d6c56b8 displayed ball timing, a520e92 restart placement, fd5072e bounded presentation, delayed replay and predicted impacts |
-| C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e real retries through heartbeat detection, old tab and expiry isolated from local play |
+| C02 | recovery | 95f049b6 | A04 B05 | verified | 656bdbc save then confirm resume, c98685e real retries through heartbeat detection, old tab and expiry isolated from local play |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | e4f0ae8 shared charge transfer and linear chip, both seats checked |
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
-| C06 | motion | 1057dae0 | B03 B10 | verified | ae4e477 over 1efa546. Confirmed contact timing, dual-level slide, stance and replay checks. Manual penalty glove gaps remain |
-| C07 | tactics | 9fc7342a | C13 B03 C12 | verified | 7ca6749 live Q runs, nominated keeper included, AI shootout complete |
-| C08 | keeper | 5089bfa9 | B02–03 | verified | 643bcd8 penalty direction through contact, 0285072 tests on 2ca5090 receding rebound and real penalty checks |
+| C06 | motion | 1057dae0 | B03 B10 | verified | d7be274 stride, transfers and keeper landings, ae4e477 over 1efa546. Confirmed contact timing, dual-level slide, stance and replay checks. Manual penalty glove gaps remain |
+| C07 | tactics | 9fc7342a | C13 B03 C12 | verified | ab9b255 AI penalty preparation, 7ca6749 live Q runs, nominated keeper included, AI shootout complete |
+| C08 | keeper | 5089bfa9 | B02–03 | verified | 5a889d6 shootout order, 643bcd8 penalty direction through contact, 0285072 tests on 2ca5090 receding rebound and real penalty checks |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
 | C10 | discipline | 8ec83ee6 | C05 B02 | verified | 7519fb0 header advantage, 81588cb outstanding sanctions at period end, 82ba626 D02 retake and delay |
 | C11 | referee | 06f101cc | B01–02 C09–10 | verified | 3e526a7 touch at first crossing, 3e2d8f2 slide and shot tests across period boundaries |
-| C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | 1684fad swept throw entry, 87e8898 delayed goal kick and d6b1b0f docs, b7908b0 shorter charge on both seats, consumed-command cases pass alongside 9e313a9 |
+| C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | e666672 latched dive, 1684fad swept throw entry, 87e8898 delayed goal kick and d6b1b0f docs, b7908b0 shorter charge on both seats, consumed-command cases pass alongside 9e313a9 |
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
 | C14 | hud | f63ae291 | A03 B11 | verified | cdcc15d live and final penalties on both seats, f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
 | C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
 | C16 | replay | e6a84264 | B12 C01 | verified | 44571e5 confirmed poses through missed frames, 22 rigs and ball matched |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | verified | 639d1ae live substitution and reload at 0a6d17f, HT Escape and kickoff checked at 628540b |
-| D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 93114b9 evidence, all five open-play profiles passed at 4cb5116 |
+| D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 8f47d4a resumed QA socket, 93114b9 evidence, all five open-play profiles passed at 4cb5116 |
 | D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 5432974 adds live duels, delayed inputs and Pitchside support diagnostics, verified on both seeds and detail levels |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | verified | 0d44373 matched capture driver, support comparison delivered at 1ed76f1 |
 | D04 | perf | cbdc3a77 | A02 B05 D01 | verified | 3cf6c51 profiling harness, paired High and Auto on software, hardware unverified |
@@ -198,13 +198,13 @@ Both seeds 42 and 20260054 had 13 confirmed dribble or cutback contacts and a go
 
 The checks below use the 3D client and shared simulation. Overhead draws a separate 2D view. The camera, lighting, animation and cloth leave the official result unchanged.
 
-| Area | Implementation and limits | Evidence from f2af6d0 through 41b4a8a |
+| Area | Implementation and limits | Evidence and scope |
 |---|---|---|
 | PBR, normals and anatomy | [Body and kit materials](../athlete/index.mjs) share normal and roughness maps. [MakeHuman 1.3](../athlete/MAKEHUMAN.md) supplies adult head, arm and knee regions at two detail levels. Hair, clothing and kit markings are generated locally. | B09 and B10 checked 22 torsos, two levels and texture contrast. Close hair results follow under release verification. |
 | Turf and anisotropy | [Seeded value noise](../lighting/noise.mjs) drives wear. [Blades](../lighting/blades.mjs) are instanced near the camera and focus area. [Turf](../lighting/turf.mjs) approximates directional sheen with a view-dependent tint. High adds up to 8× texture filtering, normals and 7 mm displacement. Low uses flat mapped turf. | B07 checked relief below field markings and stable patches. A Pitchside replay showed 15,631 blades. |
 | HDR, indirect light and shadows | High uses a generated [HDR environment](../lighting/environment.mjs), Three prefiltering, [static one-bounce estimate](../lighting/bounce.mjs), turf lightmap and directional shadow map. Both tiers project [contact masks](../lighting/contacts.mjs) for boots, legs, torso and ball. | B07 checked terrace colour transfer, light removal, rain, falls and ball contrast. Close lighting results follow under release verification. |
 | Stands and glass | [Crowd](../stadium/crowd.mjs), roof trusses and lamps use instances. Low culls more detail. High renders one clipped [planar reflection](../stadium/glass.mjs) for visible dugout glazing only. | B08 verified both tiers, the reflection pass and state restoration. The 6aa1582 supporter rig adds distinct silhouettes and replayable reactions within the draw budget. |
-| Light shafts, bloom and grade | [High film](../camera/film.md) samples bank cones with depth, filters bright pixels and applies a single graded display transform. Occlusion has screen-space limits. Low or unavailable float targets bypass film. | B11 Chromium checked shader output, occlusion, paint and fallback. |
+| Light shafts, bloom and grade | [High film](../camera/film.md) samples bank cones with depth, filters bright pixels and applies a single graded display transform. Occlusion has screen-space limits. Low uses reduced-resolution scattering. Unsupported targets use direct rendering. | B11 Chromium checked shader output, occlusion, paint and fallback. |
 | Off-ball boids | [Tactics](../tactics/index.mjs) biases AI commands with bounded separation, line alignment and cohesion while respecting tactical roles. | C07 checked closing speed, cover, offside limits and roster order. |
 | Motion matching and IK | [Generated movement profiles](../motion/matching.mjs), [stance locks and two-bone IK](../motion/legs.mjs), glove and [carrier warping](../motion/carry.mjs) guide the shared skeleton. | C06 and D02 checked support plants, mirrored strikes and parries. Carrier support improved on both playback paths. |
 | Pendulum, impacts and falls | [Damped trunk and arm pendulums](../motion/dynamics.mjs) respond to velocity changes. [Contact](../duels/impact.mjs) applies onset once. Movement controls recovery and [grounding](../motion/ground.mjs) reads both skinned levels. | B03 and C05 checked pressure through falls, C06 and D02 checked the slide and recovery. |
@@ -386,3 +386,22 @@ The presentation comparison keeps B03 movement, C05 impacts, B02 flight and the 
 - B06 `833caa0` sends only the changed field. Two Chromium seats retained 180-second halves and rain in either edit order with both host replies delayed. The previous full-settings messages restored 360-second halves when rain was chosen second.
 
 The Node 22 strict run with two workers, real C02 timing and Chromium for the lobby passed 908 checks with 46 opt-ins skipped and zero failures. A separate loopback run passed four targeted checks including the real offline keyboard path, panel switching and both shootout orders. The browser test advances the fixed clock manually and uses one-second test halves. The visual experiments remain separate.
+
+## Seat rotation and penalty controls
+
+At `6ed7af0`, two lost resume welcomes and a failed receipt send retained one deadline. The next socket recovered control, a late packet from a retired socket had no effect and stale credentials failed. The real-time browser suite passed 16/16. One D01 test dropped a receipt *after* a successful local send. The local timer moved by 1.836 seconds, while the host enforced the original 45 seconds. Lost swap or rematch welcomes and a reply arriving after local expiry still need review.
+
+Both the rush press and its release reached the keeper on adjacent ticks. Releasing both keys formerly reset the choice to zero. The first nonzero choice now persists through the kick unless explicitly cancelled. Both ends and shootout orders passed, including a clean retake.
+
+At `9865439`, only the selected human penalty taker gets equal-width keyboard diagonals in the chosen quadrant. Chromium used the real broadcast camera transform with a lightweight pitch, two loopback seats and up to 160 ms of added inbound delay. The aim returned to ordinary camera-relative values on leaving the penalty. Digital placement changes shot outcomes. It does not force a goal or save.
+
+## Live motion and rendering
+
+The comparison uses identical gameplay on both sides at `9865439`. The presentation changes use C06 `d7be274`, B10 `29ccdda`, B01 `d8f681a`, the B07 blades and contacts through `86b908c`, B08 `dfb229b` and B11 `2c3ed9e`. No alternative movement, collision, turf or lens changes are included.
+
+- Seed 42 commands, complete match states and camera tracks matched across 1,987 simulation ticks of idle, pass, jockey, stride, near and far cuts, cutback and outside. Camera checks used both 30 Hz phases, 60 and 120 Hz. Both seats retained confirmed net contacts after goals at ticks 237 and 415, including backward and repeated replay seeks.
+- Pose, animated kit and ball advance once per sample. Hidden replay steps do not draw. A chip goal at 487 now allows the diving keeper to land during the hold and return through kickoff at 668. The landing test checks both field directions, corrected history and repeated seeks.
+- The separate D02 `6899679` diagnostic overlay with kit and transfer checks passed 223/223 across B04, B10, C06 and D02. Right-foot impacts at releases 40–42 and the left-foot impact at 43 measured within 0.01 mm at 60 Hz. An extreme cross-body L43 case still has sub-tick overlap. Independent inspection found no clipping in sampled 30/60/120 Hz frames. A glove aligned with the impact can differ from a displayed rebound. The nearest sampled glove vertex on the two-seat penalty sweep was within 4.52 mm of the contact surface, while a later displayed ball could be 165 mm away.
+- B01/B07 draw one instanced grass mesh on either tier. Low groups eight stems per instance. Shadow masks follow the presented ball and posed limbs. A goal-line stress shot at either end displaced the net by 0.477 m at peak with fixed edges. Net deformation uses confirmed events and does not change ball physics.
+- Chromium on SwiftShader passed 53/53 pitch, lighting, stadium and film checks plus 8/8 volume and integration checks. Rain, resizing, fallback, disposal, one scene draw and replay restoration passed. Persistent slow online software Low rendering can switch off haze for the room. Frame timing on a physical GPU remains unverified.
+- The shipping tree passed 944 strict checks with 53 optional checks skipped. Browser runs and diagnostic overlays above are separate. New D02 diagnostics are excluded from the shipping tree.

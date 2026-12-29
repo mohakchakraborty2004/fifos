@@ -25,6 +25,7 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
   const software = debug && /swiftshader|llvmpipe/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
   const quality = requested === 'auto' ? (software || innerWidth < 800 ? 'low' : 'high') : requested
   const capped = software && requested !== 'high'
+  const softwareLow = Boolean(software && quality === 'low')
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(0x27405a)
   // The replay lens never changes the coordinate system for live controls.
@@ -78,6 +79,11 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     submitted = 0
     return now >= nextFrame
   }
+  // Ordinary C16 seeks restore cached samples. Only discard cloth inertia
+  // when the game explicitly replaces its entire presentation history.
+  function resetHistory() {
+    for (const {athlete} of models.values()) athlete.resetKit?.()
+  }
   function updateModels(s,dt,options,ballTick) {
     const touch = s.lastTouch
     const fraction = ballTick - (s.tick - 1)
@@ -91,7 +97,10 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     for (const p of s.players) {
       if (p.red) continue
       if (!models.has(p.id)) add(p)
-      models.get(p.id).motion.update(p,s,dt,p.id===touch?.playerId ? contactOptions : options)
+      const {motion,athlete} = models.get(p.id)
+      const sampleOptions = p.id===touch?.playerId ? contactOptions : options
+      motion.update(p,s,dt,sampleOptions)
+      athlete.updateKit?.(p,s,dt,sampleOptions)
     }
     ball.update(s,dt,options)
   }
@@ -102,7 +111,7 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     if (!disposed) updateModels(s,dt,replayOptions,s.tick)
   }
 
-  function draw(s,dt,seat,replayActive = false,ballTick = replayActive ? s.tick : undefined) {
+  function draw(s,dt,seat,replayActive = false,ballTick = replayActive ? s.tick : undefined,directLow = false) {
     updateModels(s,dt,replayActive ? replayOptions : undefined,ballTick)
     broadcast.update(s,dt,seat)
     const close = replayActive && replayAngle === 'pitchside' && !reducedMotion
@@ -114,9 +123,11 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     } else {
       camera = liveCamera
     }
+    scene.userData.weather = s.settings?.weather === 'rain' ? 'rain' : 'dry'
     lights.update(s,dt,camera)
     stadium.update(s,dt,camera)
-    film.render(scene,camera,dt)
+    if (softwareLow && directLow && !replayActive) renderer.render(scene,camera)
+    else film.render(scene,camera,dt)
     onFrame?.({renderer,scene,camera,models,ball:ball.root})
     if (pace) submitted = performance.now()
   }
@@ -156,5 +167,5 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     renderer.forceContextLoss()
   }
   resize()
-  return {quality,ready,draw,advanceReplay,forward,project,resize,configure,dispose}
+  return {quality,softwareLow,ready,draw,advanceReplay,resetHistory,forward,project,resize,configure,dispose}
 }

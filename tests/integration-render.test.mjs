@@ -61,14 +61,33 @@ test('explicit 3D quality observes both seats and replay seeks without changing 
     for (const quality of ['high','low']) {
       const canvas = document.createElement('canvas')
       document.body.append(canvas)
-      let models, released = 0
+      let models, released = 0, draws = null
       const maps = new Set()
       const view = createScene(canvas,{quality,onFrame(frame) {
         models = frame.models
         const stamps = frame.scene.getObjectByName('Ground shadows')
         const blades = frame.scene.getObjectByName('Turf blades')
         const shadow = frame.scene.getObjectByName('Ball contact shadow')
-        if (!blades.isInstancedMesh || blades.visible) throw new Error('Distant grass geometry active')
+        const patches = []
+        frame.scene.traverse(m=>{if (m.name==='Turf blades') patches.push(m)})
+        if (patches.length!==1 || !blades?.isInstancedMesh || !blades.visible ||
+            !blades.material.visible || blades.material.opacity<=0) throw new Error('Missing or duplicated turf')
+        const fade = blades.geometry.getAttribute('bladeFade')
+        const low = quality==='low'
+        const budget = low ? 7140 : 21420
+        if (draws!==null && draws!==1) throw new Error('Expected one main-camera blade pass, got '+draws)
+        draws = 0
+        blades.onBeforeRender = (renderer,scene,camera) => { if (camera===frame.camera) draws++ }
+        const offset = blades.geometry.getAttribute('bladeOffset')
+        if (low && (offset?.itemSize!==2 || offset.count!==24 || !blades.material.defines.GROUPED_BLADES))
+          throw new Error('Low requires eight world-space stems per clump')
+        if (!(blades.count>150 && blades.count<=budget && blades.count<=blades.instanceMatrix.count &&
+            blades.count<=blades.instanceColor.count && blades.count<=fade.count &&
+            blades.geometry.index.count===(low ? 24 : 9))) throw new Error('Invalid broadcast blade budget')
+        for (let i=0;i<blades.count;i++) {
+          const opacity = fade.getX(i)
+          if (!(opacity>0 && opacity<=1)) throw new Error('Invalid grass fade')
+        }
         // The broadcast rig projects both lower legs as well as boots and torso.
         // Airborne feet and a grounded torso can suppress individual projections.
         const alpha = stamps.geometry.getAttribute('contactOpacity')
@@ -241,7 +260,7 @@ test('Pitchside follows an actual replay, preserves control direction and restor
   for (const view of [standard,live,reduced,exit]) {
     assert.equal(view.eye[2],92)
     assert.equal(view.near,0)
-    assert.equal(view.blades,0)
+    assert.ok(view.blades>0 && view.blades<=21420)
   }
   for (const view of [close,moved,rewound,resumed]) {
     assert.ok(view.eye[1]<2 && view.near>0 && view.blades>0)
@@ -253,4 +272,114 @@ test('Pitchside follows an actual replay, preserves control direction and restor
   assert.deepEqual(close.eye,resumed.eye)
   assert.deepEqual(standard.eye,exit.eye)
   t.diagnostic(JSON.stringify(close))
+})
+
+test('kit updates follow each pose and weather follows only drawn frames',options,async t=>{
+  const page = await scenePage(t)
+  const result = await page.evaluate(async ()=>{
+    const {createScene} = await import('/integration/scene.mjs')
+    const {createPractice} = await import('/integration/practice.mjs')
+    const game = createPractice({seed:42})
+    const first = structuredClone(game.step(null))
+    const next = structuredClone(game.step(null))
+    next.settings.weather = 'rain'
+    const original = JSON.stringify([first,next])
+    let models, weather = []
+    const view = createScene(document.querySelector('canvas'),{quality:'auto',onFrame(frame){
+      models = frame.models
+      weather.push(frame.scene.userData.weather)
+    }})
+    view.draw(first,1/60,0,false,first.tick)
+    let pending, kits=0, resets=0
+    for (const {motion,athlete} of models.values()) {
+      const pose = motion.update.bind(motion)
+      const update = athlete.updateKit.bind(athlete)
+      const reset = athlete.resetKit.bind(athlete)
+      motion.update = (...args)=>{
+        if (pending) throw new Error('Second pose before cloth')
+        pose(...args)
+        pending = args
+      }
+      athlete.updateKit = (...args)=>{
+        if (!pending || args.length!==4 || args.some((v,i)=>v!==pending[i])) throw new Error('Out of order kit')
+        update(...args)
+        pending = undefined
+        kits++
+      }
+      athlete.resetKit = ()=>{
+        reset()
+        resets++
+      }
+    }
+    const counters = []
+    function check() { counters.push([kits,resets,weather.length]) }
+    view.draw(next,1/60,0,false,next.tick)
+    check()
+    view.advanceReplay(first,1/60)
+    check()
+    view.draw(next,1/60,0,true)
+    check()
+    view.draw(next,1/60,0,true)
+    check()
+    view.draw(first,1/60,0,true)
+    check()
+    view.draw(next,1/60,0,true)
+    check()
+    view.draw(first,1/60,0,false,first.tick)
+    check()
+    view.resetHistory()
+    check()
+    view.dispose()
+    return {counters,weather,unchanged:JSON.stringify([first,next])===original}
+  })
+  assert.equal(result.unchanged,true)
+  assert.deepEqual(result.weather,['dry','rain','rain','rain','dry','rain','dry'])
+  assert.deepEqual(result.counters,[[22,0,2],[44,0,2],[66,0,3],[88,0,4],[110,0,5],[132,0,6],[154,0,7],[154,22,7]])
+})
+
+test('software Low can bypass only the volume pass without leaking the render target',options,async t=>{
+  const page = await scenePage(t)
+  const result = await page.evaluate(async () => {
+    const {createScene} = await import('/integration/scene.mjs')
+    const {createPractice} = await import('/integration/practice.mjs')
+    const state = createPractice().getState()
+    const canvas = document.querySelector('canvas')
+    const frames = []
+    let rendered = 0, direct = false, stable
+    const view = createScene(canvas,{onFrame({renderer,scene,camera,models}){
+      if (renderer.getRenderTarget()) throw new Error('Pending render target')
+      if (!frames.length) {
+        const render = renderer.render.bind(renderer)
+        renderer.render = (s,c) => {
+          if (s===scene) {
+            rendered++
+            direct = renderer.getRenderTarget()===null
+          }
+          return render(s,c)
+        }
+      }
+      frames.push({rendered,direct,players:models.size,grass:scene.getObjectByName('Turf blades').count,
+        contacts:scene.getObjectByName('Ground shadows').visible,ball:scene.getObjectByName('Ball contact shadow').visible})
+      rendered = 0
+      if (frames.length===2) {
+        // Compare the delivered color to an independent direct draw of the
+        // same posed objects, with no simulation or animation advance.
+        const checksum = ()=>canvas.toDataURL()
+        const actual = checksum()
+        renderer.render(scene,camera)
+        stable = actual===checksum()
+        rendered = 0
+      }
+    }})
+    view.draw(state,1/60,0)
+    view.draw(state,1/60,0,false,state.tick,true)
+    view.draw(state,1/60,0,false,state.tick,true)
+    view.draw(state,1/60,0,true,state.tick,true)
+    view.draw(state,1/60,0)
+    view.dispose()
+    return {softwareLow:view.softwareLow,frames:frames.slice(1),stable}
+  })
+  assert.ok(result.softwareLow && result.stable)
+  assert.deepEqual(result.frames.map(f=>f.direct),[true,true,false,false])
+  assert.ok(result.frames.every(f=>f.rendered===1 && f.players===22 && f.contacts && f.ball && f.grass>0))
 })

@@ -42,6 +42,9 @@ function sleeve(mesh, kit, side, sign, span, captain, steps) {
     const gather = clamp(.5 - dx * .5)
     const clavicle = cap ? .78 : j === last - 1 ? .51 : j === last - 2 ? .23 : 0
     return {
+      // Move the turned cuff as one piece. The closely spaced armband
+      // and the folds at the armpit stay on their original pose weights.
+      cloth: j <= 3 && [1, sign, j, sign * dx, dz, (band ? .42 : 1) * clamp(1 + dx)],
       x: sign * x * (1 - blend) + seam.x * blend,
       y: y * (1 - blend) + seam.y * blend + .002 * dx * slope ** 2,
       z: z * (1 - blend) + seam.z * blend,
@@ -83,7 +86,10 @@ export function addJersey(mesh, kit, body, captain) {
         const [h, width, depth] = lower[j]
         const crease = Math.sin(8 * dx + j * 1.8) * (j < 5 ? .0018 : .0006)
         const y = h + crease + (.005 * dx ** 2 + .004 * front * dz) * clamp(1 - j / 3)
-        return { ...point, x: (width + crease) * dx, y,
+        const free = [1, 1, .85, .79, .64, .48, .15][j]
+        // Keep the print area stable while the side panels gather.
+        const area = j < 3 ? 1 : clamp((Math.abs(dx) - .48) / .4)
+        return { ...point, cloth: area && [0, 0, j, dx, front * dz, free * area], x: (width + crease) * dx, y,
           z: front * dz * (depth + crease - .006 * front * clamp(1 - j / 4)),
           bind: torso(y), v: clamp((h - .534) / .302) }
       }

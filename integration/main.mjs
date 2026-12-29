@@ -1,4 +1,4 @@
-import { createRenderBudget } from './render-budget.mjs'
+import { createRenderBudget, createLowBudget } from './render-budget.mjs'
 import { chargePower, sameControl } from './controls.mjs'
 import { receiveEvent } from './events.mjs'
 import { DT, RECONNECT_MS, WS_PATH } from '../contracts/index.mjs'
@@ -61,6 +61,7 @@ const recovery = createRecovery({send:transmit,connect,storage,onStatus(status) 
   // seat retry, so restart the ordinary lobby connection in that gap.
   if (status.type === 'expired' && !socket) connect()
   if (status.type === 'reconnecting') {
+    lowBudget.interrupt()
     // The lobby owns focus until a resumed match is actually confirmed.
     element('tools').hidden = true
     editor?.close()
@@ -167,6 +168,7 @@ function releaseInput() {
 const maxFrameGap = 1300
 let frameAt, probe, probeDeadline, suspended, sequenceMatch, serverOffset = Infinity
 function waitForFrame() {
+  lowBudget.interrupt()
   if (probe != null) return
   power = 0
   if (input && !suspended) {
@@ -178,6 +180,9 @@ function waitForFrame() {
   challenge(probe)
 }
 function resetViews() {
+  if (local || !room || room.phase === 'lobby') lowBudget = createLowBudget()
+  else lowBudget.interrupt()
+  scene?.resetHistory?.()
   frameAt = probe = probeDeadline = opponentGrace = null
   serverOffset = Infinity
   releaseInput()
@@ -422,6 +427,8 @@ function networkInput() {
 
 // Resolution and temporary tier changes never write the user's selection.
 let temporaryLow = false, onlineWidth = Infinity, yieldUntil = 0, budget
+let lowBudget = createLowBudget()
+document.addEventListener('visibilitychange',()=>lowBudget.interrupt())
 function resetRenderBudget() {
   const previous = onlineWidth
   onlineWidth = temporaryLow ? 960 : Infinity
@@ -440,8 +447,15 @@ function opponentWarning(now) {
 }
 
 function render(force = false) {
-  if (!latest || (!force && scene.ready?.() === false)) return
+  if (!latest) return
   const now = performance.now()
+  const liveLow = scene.softwareLow && !local && !force && !document.hidden &&
+    room?.phase === 'live' && latest.phase === 'live' && input && !suspended &&
+    probe == null && frameAt != null && now-frameAt <= maxFrameGap
+  if (liveLow) {
+    if (lowBudget.sample(now)) notice('Slow frames detected. Stadium haze reduced for this room.')
+  } else lowBudget.interrupt()
+  if (!force && scene.ready?.() === false) return
   if (!local && latest.phase !== 'fulltime' && room?.phase !== 'paused' &&
       (probe != null || frameAt == null || now-frameAt > maxFrameGap)) return
   if (!local && !force && scene.quality === 'high' && latest.phase !== 'fulltime') {
@@ -472,7 +486,9 @@ function render(force = false) {
   const ballTick = sampled ? timing.ballTick : frame.tick
   if (!replayFrame && document.activeElement === element('skip')) focusField()
   element('skip').hidden = !replayFrame
-  scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat,replayFrame !== null,ballTick)
+  if (liveLow && !replayFrame) lowBudget.submitted(performance.now())
+  const direct = !local && !replayFrame && latest.phase !== 'fulltime' && lowBudget.direct
+  scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat,replayFrame !== null,ballTick,direct)
   lastFrame = now
   const summaryRoot = !local && latest.phase === 'fulltime'
     ? element('lobby').querySelector('[data-match-summary]') : undefined
@@ -543,6 +559,7 @@ function replaceCanvas() {
 function changeView(quality,automatic = false) {
   const refocus = document.activeElement === element('field')
   const canvas = scene ? replaceCanvas() : element('field')
+  lowBudget = createLowBudget()
   temporaryLow = automatic
   resetRenderBudget()
   try {

@@ -1518,3 +1518,347 @@ test('slide starts from the loaded sole, rolls off and folds behind the leading 
     m.dispose()
   }
 })
+
+test('committed penalties launch from turf and reach the swept inner or outer glove', async t => {
+  const {create,step} = await import('../integration/simulation.mjs')
+  const {createSync,encodeSnapshot} = await import('../sync/index.mjs')
+  const {command,xy} = await import('../sim-qa/support.mjs')
+  let impact = 0, surface = 0, peak = 0, streamed = 0
+  for (const team of [0,1]) for (const sign of [-1,1]) for (const width of [.45,.60,.68,.8]) {
+    for (const wrong of [false,true]) {
+      const s = create({clubs:['CBA','VGR'],matchId:'test',seed:42})
+      const dir = s.attack[team]
+      s.phase = 'restart'
+      s.restart = {kind:'penalty',team,pos:xy(41.5*dir,0)}
+      const p = s.players.find(q=>q.team!==team && q.position==='GK')
+      const m = modelFor(p)
+      const meshes = surfaces(m.root)
+      const probes = meshes.map(gloveProbe)
+      const at = name => m.joints[name].getWorldPosition(vector())
+      const leading = sign===dir ? 'left' : 'right'
+      const side = width>.45 ? leading : leading==='left' ? 'right' : 'left'
+      let time, base, prior, parry, dive
+      const clients = wrong ? [] : [0,1].map(seat=>({
+        sync:createSync({send(){},seat,now:()=>time}), view:modelFor(p), seen:false
+      }))
+      for (let tick=1;tick<=76;tick++) {
+        const input = [0,1].map(i=>command(s,i,
+          tick===11 && i!==team ? {action:'rush',edge:'press',aim:xy(0,sign)} :
+          tick===16 && i===team ? {action:'shot',edge:'release',held:.5,
+            aim:xy(.6*dir,sign*width*(wrong ? -1 : 1))} : {}))
+        step(s,input,[true,true])
+        time = tick*1000/60
+        const packet = tick%3 ? null : encodeSnapshot(s,base,0,time)
+        if (packet) base = structuredClone(s)
+        for (const client of clients) {
+          const {sync,view} = client
+          if (packet) assert.ok(sync.receive(packet))
+          const out = sync.sample(time)
+          if (!out) continue
+          view.draw(out,60,{tickFraction:1},out.players.find(q=>q.id===p.id))
+          if (!client.seen && out.lastTouch?.save) {
+            client.seen = true
+            for (const mesh of surfaces(view.root)) {
+              streamed = Math.max(streamed,Math.abs(skinGap(mesh,[side+'Hand'],out.lastTouch.pos)-.11))
+            }
+          }
+        }
+        m.draw(s,120,{replay:true,tickFraction:1})
+        const steps = probes.map(probe=>probe(tick))
+        if (p.keeper?.mode==='dive' && !dive) {
+          dive = tick
+          close(at(leading+'Foot').y,m.root.userData.height*.045,.002)
+        }
+        if (dive) peak = Math.max(peak,...steps)
+        close(m.root.position.distanceTo({...p.pos,y:0}),0)
+        const pair = p.keeper && vector().copy(p.keeper.hand).add(m.root.position)
+        if (s.lastTouch?.tick===tick && s.lastTouch.save) {
+          assert.ok(!wrong && dive)
+          parry = s.lastTouch
+          const centre = prior.clone().lerp(pair,parry.t)
+          centre.z += sign*(width>.45 ? .11 : -.11)
+          close(centre.distanceTo(parry.pos),.235,.0001)
+          const target = vector().copy(parry.pos).lerp(centre,.11/.235)
+          assert.ok(at(side+'Arm').distanceTo(target)<m.root.userData.height*.409)
+          for (const mesh of meshes) {
+            const gap = skinGap(mesh,[side+'Hand'],parry.pos)-.11
+            impact = Math.max(impact,Math.abs(gap))
+            surface = Math.max(surface,skinGap(mesh,[side+'Hand'],target))
+            // The outgoing rebound is already separated at the integer tick.
+            assert.ok(skinGap(mesh,[side+'Hand'],s.ball.pos)>.105)
+          }
+        }
+        prior = pair
+      }
+      assert.ok(dive)
+      if (wrong) {
+        assert.equal(parry,undefined)
+        assert.equal(s.score[team],1)
+      } else assert.equal(parry?.kind,'parry')
+      for (const {view,sync,seen} of clients) {
+        assert.ok(seen)
+        view.dispose()
+        sync.dispose()
+      }
+      m.dispose()
+    }
+  }
+  t.diagnostic(JSON.stringify({impact,surface,streamed,peak}))
+  assert.ok(impact<.01 && surface<.02 && streamed<.025 && peak<.26)
+})
+
+test('distance-driven jockey, sprint arm opposition and staggered braking in practice', {
+  skip:!existsSync(new URL('../sim-qa/locomotion-inputs.mjs',import.meta.url))
+}, async t => {
+  const {playLocomotion} = await import('../sim-qa/locomotion-inputs.mjs')
+  for (const route of ['jockey','stride']) {
+    const jockey = route==='jockey'
+    const id = jockey ? 'CBA-sar' : 'CBA-orl'
+    const frames = []
+    await playLocomotion(42,route,(_,s)=>frames.push(structuredClone(s)))
+    for (const [hz,phase] of [[30,0],[30,1],[60,0],[120,0]]) {
+      const player = s=>s.players.find(q=>q.id===id)
+      const m = modelFor(player(frames[0]))
+      const at = name=>m.joints[name].getWorldPosition(vector())
+      const arms = [], sprint=[]
+      let grounded=0, air=0, peak=0, compressed=0, spread=0
+      for (const s of frames) {
+        if (hz===30 && s.tick%2!==phase) continue
+        const p = player(s)
+        m.draw(s,hz,{tickFraction:1},p)
+        close(m.root.position.distanceTo({...p.pos,y:0}),0)
+        const left=at('leftFoot'), right=at('rightFoot')
+        if (jockey && s.tick>=78 && s.tick<=112) {
+          const loaded = Math.min(left.y,right.y)-.045*m.root.userData.height < .02
+          if (loaded) grounded++
+          air = loaded ? 0 : air+1
+          peak=Math.max(peak,air)
+        }
+        if (jockey && s.tick>=134 && s.tick<=175) {
+          if (m.joints.hips.position.y<.85 && m.joints.leftForeArm.rotation.x<-.8) compressed++
+        }
+        if (!jockey && s.tick>=174 && s.tick<=205) {
+          arms.push(m.joints.leftArm.rotation.x-m.joints.rightArm.rotation.x)
+        }
+        if (!jockey && s.tick>=199 && s.tick<=214) {
+          const reach=left.clone().sub(right).dot(m.root.getWorldDirection(vector()))
+          assert.ok(Math.abs(reach)<.87,'late sprint leg split at '+s.tick)
+          for (const [tick,h] of sprint) {
+            if (s.tick-tick<=4) assert.ok(h-at('hips').y<.085,'late sprint dip at '+s.tick)
+          }
+          sprint.push([s.tick,at('hips').y])
+        }
+        if (!jockey && s.tick>=260) spread=Math.max(spread,left.distanceTo(right))
+      }
+      if (jockey) {
+        assert.ok(peak*60/hz<=5 && grounded>=10)
+        assert.ok(compressed>=10)
+      } else {
+        assert.ok(Math.max(...arms)>.6 && Math.min(...arms)<-.6)
+        assert.ok(spread<.45)
+      }
+      m.dispose()
+    }
+  }
+})
+
+test('a speed-limited landing bears weight at the ankle actually reached', async t => {
+  const {createLeg} = await import('../motion/legs.mjs')
+  const {joints,root} = scene(t)
+  for (const sign of [-1,1]) {
+    const leg = createLeg(THREE,joints,sign===1?'left':'right',sign)
+    const step = (x,h,reset=false)=>{
+      leg.target.set(sign*x,leg.sole+h,0)
+      leg.constrain(DT,5.7,reset,root,false)
+    }
+    step(.09,.013,true)
+    step(.23,0)
+    const first = leg.target.clone()
+    assert.ok(first.y-leg.sole<.005 && first.x*sign<.20)
+    step(.23,0)
+    close(leg.target.x,first.x)
+    close(leg.target.y,leg.sole)
+  }
+})
+
+test('heel transfer follows observed travel before release, including a no-pass continuation', {
+  skip:!existsSync(new URL('../sim-qa/locomotion-inputs.mjs',import.meta.url))
+}, async t => {
+  const {playLocomotion} = await import('../sim-qa/locomotion-inputs.mjs')
+  const history = new Map()
+  const observed = new Set()
+  let gap = 0, point = 0
+  for (const [route,id,contacts] of [
+    ['stride','CBA-sar',{33:'right',44:'right',45:'left'}],
+    ['pass','CBA-sar',{33:'right',38:'right'}],
+    ['stride','CBA-orl',{127:'left'}],
+    ['jockey','CBA-sar',{74:'right',94:'left'}],
+    ['cutback','CBA-sar',{376:'right',379:'right'}]
+  ]) {
+    const end = Math.max(...Object.keys(contacts).map(Number))
+    const tracks = [[30,0],[30,1],[60,0],[120,0]].map(([hz,phase])=>({hz,phase}))
+    await playLocomotion(42,route,(_,s)=>{
+      if (s.tick>end) return
+      const p = s.players.find(q=>q.id===id)
+      for (const track of tracks) {
+        const {hz,phase} = track
+        if (hz===30 && s.tick%2!==phase) continue
+        const m = track.model ??= modelFor(p)
+        const side = contacts[s.tick]
+        const touch = side && s.lastTouch
+        const options = {replay:hz===120,tickFraction:touch ? touch.t : 1}
+        m.draw(s,hz,options,p)
+        if (id==='CBA-sar' && s.tick>=33 && s.tick<=37 && ['stride','pass'].includes(route)) {
+          const key = [hz,phase,s.tick].join('/')
+          const pose = JOINTS.map(name=>m.joints[name].matrixWorld.toArray())
+          if (route==='stride') history.set(key,pose)
+          else assert.deepEqual(pose,history.get(key))
+        }
+        if (!touch) continue
+        assert.equal(touch.tick,s.tick)
+        assert.equal(touch.playerId,id)
+        observed.add(s.tick)
+        for (const mesh of surfaces(m.root)) {
+          gap = Math.max(gap,Math.abs(bootDistance(mesh,side,touch.pos)-.11))
+          point = Math.max(point,bootDistance(mesh,side,touch.contactPoint))
+        }
+        m.draw(s,hz,{...options,tickFraction:1},p)
+      }
+    })
+    for (const track of tracks) track.model.dispose()
+  }
+  t.diagnostic(JSON.stringify({gap,point}))
+  assert.equal(observed.size,9)
+  assert.ok(gap<.01 && point<.01)
+})
+
+test('diagonal receipt keeps a reachable support through delayed release and a change of foot', {
+  skip:!existsSync(new URL('../sim-qa/locomotion-inputs.mjs',import.meta.url))
+}, async t=>{
+  const {playPassTransfer} = await import('../sim-qa/locomotion-inputs.mjs')
+  if (!playPassTransfer) return t.skip('requires D02 pass transfer input fixture')
+  const history = []
+  let angle=0, step=0, impact=0
+  for (const [release,x,z] of [
+    ...Array.from({length:10},(_,i)=>[45-i,.8,.6]),[38,.6,-.8],[38,1,0],[40,.6,.8]
+  ]) {
+    let model, prior, angles
+    await playPassTransfer(42,release,(_,s)=>{
+      const p = s.players.find(q=>q.id==='CBA-sar')
+      model ??= modelFor(p)
+      const m = model
+      const hit = s.lastTouch?.tick===s.tick && s.lastTouch.playerId===p.id ? s.lastTouch : null
+      m.draw(s,60,{tickFraction:hit?.t??1},p)
+      const pose = JOINTS.map(name=>m.joints[name].matrixWorld.toArray())
+      if (s.tick<release) {
+        history[s.tick] ??= pose
+        assert.deepEqual(pose,history[s.tick])
+      }
+      const ankles = ['left','right'].map(k=>m.joints[k+'Foot'].getWorldPosition(vector()))
+      const current = anglesOf(m.joints)
+      if (s.tick>=34 && s.tick<=release+4) {
+        angle = Math.max(angle,angularStep(current,angles))
+        for (const [i,a] of ankles.entries()) step = Math.max(step,prior[i].distanceTo(a))
+      }
+      if (s.tick===release) {
+        assert.equal(hit?.kind,'pass')
+        const side = hit.foot==='L'?'left':'right'
+        if (side==='right') close(ankles[0].distanceTo(prior[0]),0)
+        for (const mesh of surfaces(m.root)) {
+          impact = Math.max(impact,bootDistance(mesh,side,hit.contactPoint),
+            Math.abs(bootDistance(mesh,side,hit.pos)-.11))
+        }
+      }
+      if (hit) m.draw(s,60,{tickFraction:1},p)
+      if (s.tick>=release) for (const mesh of surfaces(m.root)) {
+        for (const side of ['left','right']) assert.ok(bootDistance(mesh,side,s.ball.pos)>=.11-1e-6)
+      }
+      prior = ankles
+      angles = current
+    },{x,z})
+    model.dispose()
+  }
+  t.diagnostic(JSON.stringify({step,angle,impact}))
+  assert.ok(impact<.01 && step<=.250001 && angle<.72)
+})
+
+test('a confirmed goal finishes a frozen dive in live play, C16 and corrected seeks', async t=>{
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {playOpening} = await import('../sim-qa/opening.mjs')
+  const {createReplay} = await import('../replay/index.mjs')
+  const {command} = await import('../sim-qa/support.mjs')
+  const game = createPractice({seed:42}), s = game.getState()
+  const replay = createReplay({send(){},seat:0})
+  t.after(()=>replay.dispose())
+  await playOpening(createPractice({seed:42}),'cutback',c=>{
+    if (c.tick<337) game.step(c)
+  })
+  const frames=[]
+  const keeper = s=>s.players.find(q=>q.id==='VGR-ave')
+  for (let tick=337;tick<=669;tick++) {
+    const chip = tick>=341 && tick<=379
+    const a = -39*Math.PI/180
+    game.step(command(s,0,chip ? {assist:.5,action:'chip',aim:{x:Math.cos(a),z:Math.sin(a)},
+      edge:tick===341?'press':tick===379?'release':'hold',held:Math.min(tick-340,38)/60} :
+      {assist:.5,aim:{x:0,z:0}}))
+    if (tick%3===0 && tick<=573) replay.record(s)
+    if (tick>=450) frames.push(structuredClone(s))
+  }
+  const score = frames.find(s=>s.phase==='goal')
+  assert.equal(score.tick,487)
+  assert.equal(keeper(score).keeper.mode,'dive')
+  const before = structuredClone(score)
+  for (const dir of [1,-1]) {
+    const actor = modelFor(keeper(score))
+    const y = name=>actor.joints[name].getWorldPosition(vector()).y
+    let old
+    for (const state of frames) {
+      const row = dir===1 ? state : structuredClone(state)
+      const p = keeper(row)
+      if (dir<0) {
+        for (const q of row.players) for (const v of [q.pos,q.vel,q.facing]) {
+          v.x*=-1
+          v.z*=-1
+        }
+        if (p.keeper) p.keeper.sign *= -1
+        for (const v of [p.keeper?.hand,p.keeper?.target,row.ball.pos,row.ball.vel]) if (v) {
+          v.x*=-1
+          v.z*=-1
+        }
+      }
+      actor.draw(row,60,{tickFraction:1},p)
+      const current = anglesOf(actor.joints)
+      if (row.tick===487) assert.ok(Math.max(y('leftHand'),y('rightHand'))>y('head'))
+      if (row.tick>=488) assert.ok(angularStep(old,current)<.46,'landing at '+row.tick)
+      if (row.tick>=512 && row.tick<=667) for (const side of ['left','right']) {
+        assert.ok(y(side+'Hand')<y('chest'))
+        close(y(side+'Foot'),.045*actor.root.userData.height,.002)
+      }
+      old=current
+    }
+    actor.dispose()
+  }
+  assert.deepEqual(score,before)
+  const m = modelFor(keeper(score))
+  const draw = frame=>m.draw(frame,60,{replay:true,tickFraction:1},keeper(frame))
+  const pose = ()=>JOINTS.map(name=>m.joints[name].matrixWorld.toArray())
+  const sample = ms=>{
+    const f = replay.sample(ms,draw)
+    draw(f)
+    return f
+  }
+  sample(0)
+  const f = sample(2350)
+  assert.ok(f.tick>512)
+  const late = pose()
+  sample(1700)
+  sample(2350)
+  assert.deepEqual(pose(),late)
+  const corrected = structuredClone(f)
+  corrected.events.find(e=>e.type==='goal').tick=f.tick-2
+  draw(corrected)
+  assert.notDeepEqual(pose(),late)
+  draw(f)
+  assert.deepEqual(pose(),late)
+  m.dispose()
+})

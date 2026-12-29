@@ -13,14 +13,19 @@ function input(p, s, fraction) {
     // Shield and landing checks have a further reach of less than 1.7 m.
     if (!q.red && q.id !== id && Math.hypot(q.pos.x-pos.x,q.pos.z-pos.z) < 3.6) {
       players.push({team:q.team,pos:q.pos,vel:q.vel})
+    } else if (q.team===team && !q.red && q.id!==id && Math.hypot(q.pos.x-pos.x,q.pos.z-pos.z)<=21) {
+      // Teammate position is sufficient for an off-ball glance.
+      players.push({team:q.team,pos:q.pos})
     }
   }
   return JSON.stringify([
     {id, team, number, position, pos, vel, facing, stride, balance, recovery, impact,
-      keeper:keeper && {mode:keeper.mode,sign:keeper.sign,hand:keeper.hand,target:keeper.target}},
+      keeper:keeper && {mode:keeper.mode,sign:keeper.sign,hand:keeper.hand,target:keeper.target,
+        dive:keeper.dive,penaltySide:keeper.penaltySide,committed:keeper.committed}},
     {matchId, tick, phase, possession, lastTouch, players,
+      restart:s.restart?.keeperId===id ? {keeperId:id,dive:s.restart.dive} : undefined,
       ball:{pos:ball.pos,vel:ball.vel,heldBy:ball.heldBy},
-      events:s.events.filter(e => e.playerId === id)},fraction
+      events:s.events.filter(e => e.playerId === id || (position==='GK' && e.type==='goal'))},fraction
   ])
 }
 

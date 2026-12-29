@@ -188,6 +188,10 @@ export function createLeg(THREE, joints, side, sign) {
     }
     // Finish the horizontal transfer before bearing weight. On descent,
     // take up the last bit of boot clearance as the ankle flattens.
+    if (limit && !reset && !contact && !locked) {
+      // Finish the free ankle turn before recording the heel-strike yaw.
+      heading = priorYaw+clamp(wrap(heading-priorYaw),-18*dt,18*dt)
+    }
     const landing = !reset && prior.y>target.y && target.y-sole < .010*reach
     if (!locked && !contact && (landing || target.y<=sole+.005) && Math.abs(pitch)<.055) {
       if (landing && target.y>sole+.005) {
@@ -204,9 +208,22 @@ export function createLeg(THREE, joints, side, sign) {
       pitch = 0
     }
     if (limit && !reset) {
-      if (!contact && !locked) heading = priorYaw+clamp(wrap(heading-priorYaw),-18*dt,18*dt)
       target.y = clamp(target.y, prior.y - 9*dt, prior.y + 9*dt)
-      target.sub(prior).clampLength(0, limit*dt).add(prior)
+      if (supporting && !locked && !contact && limit<10 && target.distanceTo(prior)>limit*dt) {
+        // Lift before driving off a loaded ankle. Limiting the diagonal
+        // vector alone flattens the release when the intended step is long.
+        const lift = clamp(target.y-prior.y,0,limit*dt*.4)
+        const y = prior.y+lift
+        target.y = prior.y
+        target.sub(prior).clampLength(0,Math.sqrt((limit*dt)**2-lift*lift)).add(prior)
+        target.y = y
+      } else target.sub(prior).clampLength(0, limit*dt).add(prior)
+    }
+    // A catch step may run out of horizontal travel before reaching
+    // the proposed landing. Accept the actual first flat position as
+    // support, instead of sliding through it to a speculative plant.
+    if (locked && limit && limit<10 && target.y-sole < .010*reach) {
+      lockedAt.set(target.x,sole,target.z)
     }
     priorYaw = heading
     prior.copy(target)
@@ -249,6 +266,13 @@ export function createLeg(THREE, joints, side, sign) {
     brace: new THREE.Vector3(), braceYaw:0,
     sign, side, target, sole, reach, toeLength: toe.position.z, toeHeight: toe.position.y,
     get yaw() { return heading },
+    land(out,distance) {
+      // A late change of kicking foot can arrive as support is lifting.
+      // Settle within one step of the actual ankle, including on a replay.
+      const y = out.y
+      out.sub(prior).setY(0).clampLength(0,distance).add(prior)
+      out.y = y
+    },
     anchor(out) {
       if (!locked) return
       out.copy(lockedAt)

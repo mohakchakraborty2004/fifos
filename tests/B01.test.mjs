@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { pitch, restartPosition } from '../pitch/index.mjs'
 import { markingVertices } from '../pitch/markings.mjs'
+import { createGrassInstances } from '../pitch/grass.mjs'
+import * as T from 'three'
 
 const signs = [-1, 1]
 const vertices = new Float32Array(markingVertices(pitch))
@@ -219,4 +221,167 @@ test('WebGL paint remains continuous at 540p and sharp at 1080p without MSAA', {
   assert.equal(result.calls, 1)
   assert.ok(result.partial <= 2)
   assert.ok(Math.abs(result.width - result.expected) < 0.05)
+})
+
+function grassFixture(t, low) {
+  const turf = new T.MeshBasicMaterial({ map: new T.Texture() })
+  const grass = createGrassInstances(T, turf, low)
+  const camera = new T.PerspectiveCamera(42, 16 / 9, 0.2, 300)
+  t.after(() => {
+    grass.dispose()
+    turf.dispose()
+    turf.map.dispose()
+  })
+  function look(x, height, z, fov = 42) {
+    camera.fov = fov
+    camera.updateProjectionMatrix()
+    camera.position.set(x, height, z)
+    camera.lookAt(x, 0.67, 0)
+    grass.update(camera)
+  }
+  return { ...grass, turf, camera, look }
+}
+
+for (const low of [true, false]) {
+  const tier = low ? 'Low' : 'High'
+  test(tier + ' uses one tapered instanced mesh, sparse broadcast and dense pitchside', t => {
+    const { mesh, look } = grassFixture(t, low)
+    const { position, bladeOffset, bladeFade, farStem } = mesh.geometry.attributes
+    assert.ok(mesh.isInstancedMesh)
+    assert.equal(mesh.geometry.index.count, low ? 24 : 9)
+    assert.equal(position.getY(0), 0)
+    const tip = low ? 2 : position.count - 1
+    assert.equal(position.getY(tip), 1)
+    assert.equal(position.getX(tip), 0)
+    if (low) {
+      // Each triangle has one constant root offset across its three vertices.
+      const offsets = new Set()
+      assert.equal(bladeOffset.count, position.count)
+      for (let i = 0; i < position.count; i += 3) {
+        const x = bladeOffset.getX(i), z = bladeOffset.getY(i)
+        offsets.add(x + '/' + z)
+        assert.ok(Math.hypot(x, z) <= 0.13)
+        for (const j of [i + 1, i + 2]) {
+          assert.equal(bladeOffset.getX(j), x)
+          assert.equal(bladeOffset.getY(j), z)
+        }
+        assert.equal(position.getX(i) + position.getX(i + 1), 0)
+      }
+      assert.equal(offsets.size, 8)
+    }
+    const roots = new Set()
+    function inspect() {
+      roots.clear()
+      let near = 0
+      const a = mesh.instanceMatrix.array
+      for (let i = 0; i < mesh.count; i++) {
+        const x = a[16 * i + 12], z = a[16 * i + 14]
+        const radius = low ? 0.13 : 0
+        assert.ok(Math.abs(x) + radius <= pitch.halfLength && Math.abs(z) + radius <= pitch.halfWidth)
+        assert.ok(a[16 * i + 5] > 0.025 && a[16 * i + 5] < 0.05)
+        assert.ok(bladeFade.getX(i) > 0 && bladeFade.getX(i) <= 1)
+        assert.ok(farStem.getX(i) >= 0 && farStem.getX(i) <= 1)
+        roots.add(x + '/' + z)
+        if (x * x + z * z <= 1) near++
+      }
+      assert.equal(roots.size, mesh.count)
+      return near
+    }
+    look(0, 25, 92, 13.6)
+    assert.ok(mesh.visible && mesh.count > (low ? 250 : 4000) && mesh.count < (low ? 800 : 15000))
+    const broadcast = inspect()
+    assert.ok(farStem.array.subarray(0, mesh.count).every(v => v > 0.8))
+    look(0, 1.44, 5.5)
+    assert.ok(inspect() > (low ? 10 : 350) && broadcast < 15)
+    assert.ok(mesh.count < (low ? 1000 : 17000))
+    assert.ok(bladeFade.array.subarray(0, mesh.count).some(v => v > 0.1 && v < 0.9))
+    assert.ok(farStem.array.subarray(0, mesh.count).some(v => v === 0))
+    look(52.4, 1.44, 5.5)
+    inspect()
+  })
+
+  test(tier + ' keeps roots fixed and fades in new visible detail during a pan and zoom', t => {
+    const { mesh, look, camera } = grassFixture(t, low)
+    const { bladeFade } = mesh.geometry.attributes
+    let previous = new Map(), common = 0
+    const point = new T.Vector3()
+    for (let frame = 0; frame < 5; frame++) {
+      look(1 + frame * 0.02, 1.44, 6, 40 + frame * 0.3)
+      const current = new Map()
+      for (let i = 0; i < mesh.count; i++) {
+        const matrix = mesh.instanceMatrix.array.subarray(i * 16, i * 16 + 16)
+        const key = matrix[12] + '/' + matrix[14]
+        const alpha = bladeFade.getX(i)
+        const old = previous.get(key)
+        if (old) {
+          common++
+          assert.ok(Math.abs(old.alpha - alpha) < 0.1)
+          assert.deepEqual(matrix, old.matrix)
+        } else if (frame) {
+          point.set(matrix[12], 0, matrix[14]).project(camera)
+          if (Math.max(Math.abs(point.x), Math.abs(point.y)) < 0.99) assert.ok(alpha < 0.01)
+        }
+        current.set(key, { alpha, matrix: matrix.slice() })
+      }
+      previous = current
+    }
+    assert.ok(common > 3 * mesh.count)
+  })
+
+  test(tier + ' culls off-pitch patches and restores exact attributes on replay seek', t => {
+    const { mesh, camera, turf, update, look } = grassFixture(t, low)
+    const { bladeFade, farStem } = mesh.geometry.attributes
+    const attributes = [mesh.instanceMatrix, mesh.instanceColor, bladeFade, farStem]
+    const snapshot = () => attributes.map(a => a.array.slice(0, mesh.count * a.itemSize))
+    look(4.5, 1.44, 5.5)
+    const initial = snapshot(), versions = attributes.map(a => a.version)
+    turf.color.multiplyScalar(0.86)
+    update(camera)
+    assert.deepEqual(attributes.map(a => a.version), versions)
+    assert.ok(mesh.material.color.equals(turf.color))
+    look(-33, 25, 92, 16)
+    camera.lookAt(-33, 25, 100)
+    update(camera)
+    assert.ok(!mesh.visible && mesh.count === 0)
+    update(null)
+    look(4.5, 1.44, 5.5)
+    assert.deepEqual(snapshot(), initial)
+  })
+}
+
+test('Low keeps overlapping detail at boot distance across the pitch', t => {
+  const { mesh, look } = grassFixture(t, true)
+  const { bladeFade } = mesh.geometry.attributes
+  const matrices = mesh.instanceMatrix.array
+  for (const distance of [4, 5, 5.5, 6, 6.5, 7, 7.5, 8]) {
+    for (const x of [-36, -20, 0, 20, 36]) {
+      look(x, 1.44, distance)
+      // Count fully faded clumps as zero even if they are still submitted.
+      let coverage = 0
+      for (let i = 0; i < mesh.count; i++) {
+        const dx = matrices[i * 16 + 12] - x
+        const z = matrices[i * 16 + 14]
+        if (dx * dx + z * z < 1) coverage += bladeFade.getX(i)
+      }
+      assert.ok(coverage >= 3, `Thin patch at x=${x}, distance=${distance}`)
+    }
+  }
+})
+
+test('grass disposal releases instance buffers, geometry and material once, leaving turf intact', () => {
+  const turf = new T.MeshBasicMaterial({ map: new T.Texture() })
+  const { mesh, dispose } = createGrassInstances(T, turf, true)
+  new T.Scene().add(mesh)
+  assert.equal(mesh.material.map, turf.map)
+  const releases = [mesh, mesh.material, mesh.geometry, turf, turf.map].map(item => {
+    const counter = { n: 0 }
+    item.addEventListener('dispose', () => counter.n++)
+    return counter
+  })
+  dispose()
+  dispose()
+  assert.equal(mesh.parent, null)
+  assert.deepEqual(releases.map(item => item.n), [1, 1, 1, 0, 0])
+  turf.dispose()
+  turf.map.dispose()
 })

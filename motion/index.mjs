@@ -7,6 +7,7 @@ import { createReach } from './reach.mjs'
 import { createDuel, createRelease } from './duel.mjs'
 import { createDynamics } from './dynamics.mjs'
 import { createGround } from './ground.mjs'
+import { createStride } from './stride.mjs'
 import { createGloves } from './gloves.mjs'
 import { clamp, createLeg, smooth, wrap } from './legs.mjs'
 
@@ -44,6 +45,7 @@ function createSolver(THREE, { root, joints }) {
   const { hips, spine, chest, neck, head } = joints
   const rest = hips.position.clone()
   const legs = [createLeg(THREE, joints, 'left', 1), createLeg(THREE, joints, 'right', -1)]
+  const gait = createStride(THREE,joints,legs)
   const dynamics = createDynamics()
   const reach = createReach(THREE,legs)
   const duel = createDuel(joints,legs)
@@ -51,7 +53,7 @@ function createSolver(THREE, { root, joints }) {
   let duelActive = false
   const boot = createStrike(THREE,root)
   const matchPose = createMatcher()
-  const ground = createGround(THREE, root, joints)
+  const {ground,land} = createGround(THREE, root, joints)
   const previousArm = new THREE.Quaternion()
   const previousElbow = new THREE.Quaternion()
   const gloves = createGloves(THREE, root, joints)
@@ -68,7 +70,7 @@ function createSolver(THREE, { root, joints }) {
   const initialRotation = root.quaternion.clone()
   let match, player, tick, contact, supportYaw, kickYaw, kicking, facing
   let height = 0, stride = 0, phase = 0, speed = 0, turn = 0, load = 0, brake = 0
-  let contactFloor = -Infinity
+  let contactFloor = -Infinity, goalTick
   let leanIn = 0, guard = 0, anticipate = 0, activity = 0, gaze = 0, disposed = false
 
   function startContact(event, s, lateral, yaw, reset) {
@@ -109,14 +111,36 @@ function createSolver(THREE, { root, joints }) {
         origin.z - sin(yaw)*side - cos(yaw)*.145)
       supportYaw = yaw + standing.sign*.10
     }
+    const exchange = !reset && carry.crossing
+    if (exchange && planted===undefined) standing.land(support,.094)
+    // Keep an open instep after the trap. A side release rolls the
+    // boot inward, a forward release can use the outside of the toe.
+    let skip = 0
     kickYaw = yaw + clamp(atan2(side - kicking.sign * .095, Math.max(.22, fore)), -.94, .94)
+    if (exchange && passes.has(kind) && event.contactPoint && !transfer) {
+      const dir = atan2(point.x-event.contactPoint.x,point.z-event.contactPoint.z)
+      const along = cos(dir-yaw)
+      const open = smooth((along-.66)/.30)
+      kickYaw = yaw+clamp(wrap(dir-yaw)*.42+kicking.sign*.20,-.16,.16)*(1-open)+
+        open*clamp(wrap(kickYaw-yaw),-.43,.43)
+      // A hard cross-body ball can leave directly through the support
+      // lane. Step over the outgoing path after the accepted touch.
+      const vx = s.ball.vel.x, vz = s.ball.vel.z
+      const speed = hypot(vx,vz)
+      const cross = (vx*cos(yaw)-vz*sin(yaw))*standing.sign
+      if (speed>5 && cross>speed*.55 && planted!==undefined) {
+        const d = ((support.x-point.x)*vz-(support.z-point.z)*vx)*standing.sign/speed
+        skip = clamp((.24+d)*speed/cross,0,.32)
+      }
+    }
     boot.place(kicking,point,event.contactPoint,kickYaw)
     const power = shots.has(kind) ? 1 : passes.has(kind) || kind === 'kick' ? .74 :
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     contact = {
-      tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
+      exchange, skip, tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
       extended:named===kicking && Math.abs(side)>.71 && fore<0, missed:event.outcome === 'miss', rear:fore < -.4 && Math.abs(side)<.26,
       slidePlant:kind==='slide' && planted!==undefined,
+      cycle:clamp(.51*speed-1.24,1.8,3.8), previousCycle:contact?.cycle,
       landingYaw:yaw, oldYaw, transfer, running:kind === 'dribble' && speed > 3,
       // A passive deflection is a recoil, not a second kick.
       foot: !upperBody.has(kind) && kind !== 'block' && !event.outcome,
@@ -130,7 +154,7 @@ function createSolver(THREE, { root, joints }) {
   const between = {pos:{}, vel:{}, facing:{}}
   const frame = {}
   const incoming = { pos:{}, vel:{} }
-  /** @param {import('../contracts/index.mjs').Player & {impact?:import('./dynamics.mjs').Impact,keeper?:{mode:string,hand:import('../contracts/index.mjs').V3,sign?:number,target?:{x:number,y:number,z:number,t:number}}}} p
+  /** @param {import('../contracts/index.mjs').Player & {impact?:import('./dynamics.mjs').Impact,keeper?:{mode:string,dive?:number,penaltySide?:number,committed?:{z:number},hand:import('../contracts/index.mjs').V3,sign?:number,target?:{x:number,y:number,z:number,t:number}}}} p
    * @param {import('../contracts/index.mjs').State} s
    * @param {number} dt Rendered seconds since last update.
    * @param {number} [tickFraction] Ball time within this tick, 1 for the endpoint.
@@ -140,7 +164,8 @@ function createSolver(THREE, { root, joints }) {
     const distance = hypot(p.pos.x - root.position.x, p.pos.z - root.position.z)
     // A restart is awarded before C12 places its taker. Discard old
     // anchors on the explicit placement, even within the same phase.
-    const placed = (previous.phase !== s.phase &&
+    const waiting = p.position==='GK' && previous.phase==='goal' && s.phase==='kickoff' && distance<.001
+    const placed = (!waiting && previous.phase !== s.phase &&
       ['restart', 'kickoff', 'setup', 'countdown', 'halftime'].includes(s.phase)) ||
       (s.phase==='restart' && distance>.2 && s.events.some(e=>e.type==='restart' &&
         e.playerId===p.id && e.reason==='ready' && e.tick>tick && e.tick<=s.tick))
@@ -157,6 +182,8 @@ function createSolver(THREE, { root, joints }) {
       const startStride = stride
       const travel = (p.stride - stride + 1) % 1
       frame.matchId = s.matchId
+      frame.phase = s.phase
+      frame.restart = s.restart
       frame.end = s.tick
       frame.players = s.players
       frame.ball = s.ball
@@ -238,7 +265,18 @@ function createSolver(THREE, { root, joints }) {
     const yaw = reset ? yawGoal : root.rotation.y + delta
     root.rotation.set(0, yaw, 0)
     root.position.set(p.pos.x, 0, p.pos.z)
-    const vx = p.vel.x, vz = p.vel.z
+    // During a goal hold the player record still describes the launch,
+    // including the last nonzero velocity. Use the confirmed crossing
+    // to finish that motion, even on a seek into the middle of the hold.
+    const holding = p.position==='GK' && (s.phase==='goal' || s.phase==='kickoff')
+    if (reset || !holding) goalTick = undefined
+    if (holding) {
+      const event = s.events.findLast(e=>e.type==='goal' && e.tick<=s.tick)
+      if (event) goalTick = event.tick
+    }
+    const landing = goalTick===undefined ? 0 : (s.tick-goalTick)/HZ
+    const momentum = 1-smooth(landing/.22)
+    const vx = p.vel.x*momentum, vz = p.vel.z*momentum
     const response = dynamics(p, s.tick, yaw, dt, reset)
     const lateral = vx * cos(yaw) - vz * sin(yaw)
     const forward = vx * sin(yaw) + vz * cos(yaw)
@@ -278,12 +316,14 @@ function createSolver(THREE, { root, joints }) {
     // can lift before it crosses the leading leg.
     const shuffle = smooth(Math.abs(lateral) / Math.max(1, speed))
     const duty = clamp((.665 - .355 * shuffle) * hz / Math.max(.1, speed), .1, .55)
-    const matched = matchPose(root, legs, phase, duty, lateral, forward, brake * 10, turn, dt, reset)
-    const wave = cos(2 * PI * (phase - duty * .5)) * activity
-    const weight = sin(2 * PI * phase) * activity
+    const range = hypot(dx,dz)
+    const cadence = p.position==='GK' ? phase : gait.cadence(p,phase,step,dt,reset,range)
+    const matched = matchPose(root, legs, cadence, duty, lateral, forward, brake * 10, turn, dt, reset)
+    const wave = cos(2 * PI * (cadence - duty * .5)) * activity
+    const weight = sin(2 * PI * cadence) * activity
     const width = .023 + (.041 * guard + .025 * load) * activity + .093 * shuffle
     for (const leg of legs) {
-      leg.gait(root, (phase + (leg.sign < 0 ? .5 : 0)) % 1, duty, 1 / hz, vx, vz, run, turn, width, reset || response.down > .12, matched[leg.side])
+      leg.gait(root, (cadence + (leg.sign < 0 ? .5 : 0)) % 1, duty, 1 / hz, vx, vz, run, turn, width, reset || response.down > .12, matched[leg.side])
       const x = leg.sign * (leg.reach * .116 + width)
       target.set(p.pos.x + cos(yaw) * x, leg.sole, p.pos.z - sin(yaw) * x)
       leg.settle(target, yaw + leg.sign * .085, activity)
@@ -311,7 +351,9 @@ function createSolver(THREE, { root, joints }) {
     const throwing = contact?.kind === 'throw' ? envelope : 0
     const bump = contact && !contact.foot && !header && !save && !throwing ? envelope * contact.side : 0
     const held = s.ball.heldBy === p.id
-    const hands = gloves.track(p, point, yaw, held, save, throwing, age, blend(24), ball, contact?.tick)
+    const hands = gloves.track(p, point, yaw, held, save, throwing, age, blend(24), ball, contact?.tick, contact?.fraction, dt,
+      s.phase === 'goal' || s.phase === 'stoppage' || s.phase === 'fulltime',
+      s.restart?.keeperId === p.id && s.restart.dive, landing)
     const follow = smooth((age - 1 / HZ) / .12)
     const kickSide = kicking?.sign ?? 1
     let wind = 0
@@ -329,6 +371,13 @@ function createSolver(THREE, { root, joints }) {
         // the hips. The ground solve blends the rest of the slide.
         const push = response.slide && contact.slidePlant && contact.tick===p.impact?.tick ? smooth(response.progress/.061) : 0
         standing.pose(support, supportYaw, .44*push, 1 - release)
+        if (contact.skip) {
+          const u = clamp((s.tick-contact.tick)/3,0,1)
+          const lead = contact.skip*(1-(1-u)**2)*(1-release)
+          standing.target.x += sin(contact.landingYaw)*lead
+          standing.target.z += cos(contact.landingYaw)*lead
+          standing.target.y += .129*sin(PI*u)
+        }
         standing.target.y += push*.171
         standing.target.y += .038 * sin(PI*release) * reposition
       }
@@ -370,9 +419,9 @@ function createSolver(THREE, { root, joints }) {
         const first = leg === kicking
         const blend = smooth(elapsed/(first ? .021 : .15))
         if (!first && contact.oldYaw !== undefined && blend < 1) {
-          runningStep(leg,previousStep,contact.oldYaw,previousStep.distanceTo(root.position),false,drive)
+          runningStep(leg,previousStep,contact.oldYaw,previousStep.distanceTo(root.position),false,drive,contact.previousCycle)
         }
-        runningStep(leg,origin,contact.landingYaw,travel,first,drive*blend)
+        runningStep(leg,origin,contact.landingYaw,travel,first,drive*blend,contact.cycle)
       }
     }
     const stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
@@ -384,14 +433,24 @@ function createSolver(THREE, { root, joints }) {
       impact ? (point.x-p.pos.x)*cos(yaw)-(point.z-p.pos.z)*sin(yaw) : across,
       s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
       age,reset,dribble,kicking)
+    carry.circle(p,s.ball,yaw,front,across,s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
+      s.ball.vel.x*sin(yaw)+s.ball.vel.z*cos(yaw)-forward,age,reset,dribble,kicking)
     reach.approach(p,s,yaw,front,across,spin,speed,contact,age,reset)
+    const moving = p.position!=='GK' && !hands && !header && !throwing && !p.impact
+    if (moving) gait.sample(p,s,yaw,cadence,dt,reset,activity,forward,lateral,turn,brake,range,age,contact)
+    carry.backstep(p,s.ball,yaw,forward,lateral,front,across,age,reset || !moving,contact)
+    const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
     for (const leg of legs) {
       if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball)
       const recoverMiss = contact?.missed && age<.1
-      const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble)) ||
+      const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||
         (contact?.running && age<.57) ? 15 : 0
-      const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29)
-      leg.constrain(dt,limit,reset,root,swing || response.down || response.slide || held)
+      const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) &&
+        !(moving && dribble && gait.marking>.85 && age>.065)
+      if (p.position === 'GK') gloves.brace(leg)
+      const recoveryStep = gloves.recovering || landing ? 6.4 : 0
+      leg.constrain(dt,limit || (shortStep ? 5.7 : recoveryStep),reset,root,
+        swing || response.down || response.slide || held)
     }
 
     const time = s.tick / HZ
@@ -425,7 +484,11 @@ function createSolver(THREE, { root, joints }) {
     if (strike && !contact.braced) {
       // A small weight shift extends reachable passes without moving the root.
       const reach = target.distanceTo(root.position)
-      const shift = clamp(reach - .46 - leanIn, 0, .125 - leanIn) * envelope * attack
+      // Once a running player has travelled beyond the bracing step,
+      // the old impact point is behind the hips. Release that weight
+      // before loading the next stride.
+      const retained = contact.running ? 1-smooth(origin.distanceTo(root.position)/.53) : 1
+      const shift = clamp(reach - .46 - leanIn, 0, .125 - leanIn) * envelope * attack * retained
       const towards = atan2(target.x-root.position.x,target.z-root.position.z) - yaw
       hips.position.z += shift * cos(towards)
       hips.position.x += shift * sin(towards)
@@ -433,6 +496,10 @@ function createSolver(THREE, { root, joints }) {
     if (carry.loading) {
       hips.position.z += (-.128-hips.position.z)*carry.loading
       hips.position.y -= .09*carry.loading
+    }
+    if (carry.crouch) {
+      hips.position.z += (-.151-hips.position.z)*carry.crouch
+      hips.position.y += (rest.y*.836-hips.position.y)*carry.crouch
     }
     hips.rotation.set(.035 * run, -.1 * weight - twist * .48, .055 * wave, 'XYZ')
     if (dive) {
@@ -458,6 +525,7 @@ function createSolver(THREE, { root, joints }) {
     if (upright) {
       duel.sample(p,s,yaw,dt,reset || !duelActive,forward,lateral,spin,phase,front,across,contact,age,kickSide)
       duel.body()
+      if (moving) gait.body()
       reach.load(hips)
     }
     const compression = response.slide ? duel.transfer(response.progress,reset) : 0
@@ -479,9 +547,16 @@ function createSolver(THREE, { root, joints }) {
       offset.copy(sampled)
       displayedDrop = drop
     }
+    gloves.launch(yaw)
     for (const leg of legs) {
       leg.solve(root, hips, drop, timedStrike && leg===kicking ? offset : undefined)
       const { side, sign } = leg
+      gloves.fold(side,sign)
+    }
+    // A landing can raise the whole body. Solve the arms only after the
+    // folded legs have cleared both boot meshes.
+    if (gloves.flight && !response.down) land()
+    for (const {side,sign} of legs) {
       const arm = joints[side + 'Arm']
       const elbow = joints[side + 'ForeArm']
       previousArm.copy(arm.quaternion)
@@ -498,6 +573,7 @@ function createSolver(THREE, { root, joints }) {
       joints[side + 'Hand'].rotation.set(.08*pump + relaxed*(.23 - .13*pump),
         sign*(.1 + .26*relaxed),sign*(.06*load - .18*relaxed))
       if (upright) duel.arm(side,sign)
+      if (moving) gait.arm(side,sign)
       if (hands > .001) gloves.aim(side, sign, yaw, hands)
       if (!reset && hands > .001) {
         arm.quaternion.copy(previousArm.rotateTowards(arm.quaternion, 27 * dt))
@@ -507,26 +583,31 @@ function createSolver(THREE, { root, joints }) {
     releaseUpper(p.impact,s.tick,reset)
     const onset = contact?.tick===p.impact?.tick
     ground(response, speed, p, s.players, yaw, onset ? kicking?.sign : 0, reset, compression,
-      onset && contact?.slidePlant)
+      onset && contact?.slidePlant,gloves.flight)
     tick = s.tick
     match = s.matchId
     player = p.id
   }
 
-  function runningStep(leg, start, yaw, travel, first, strength) {
+  function runningStep(leg, start, yaw, travel, first, strength, length) {
     // Distances in metres along the heading at contact. Each foot stays
     // fixed in world space over .56 m of travel, then swings to its next mark.
-    const shift = first ? 0 : .9
-    const cycle = Math.floor((travel-shift)/1.8)
-    const phase = travel-shift-1.8*cycle
-    const swing = smooth((phase-.56)/1.24)
-    const forwardStep = shift + .285 + 1.8*(cycle+swing)
+    const shift = first ? 0 : length*.5
+    const cycle = Math.floor((travel-shift)/length)
+    const phase = travel-shift-length*cycle
+    const swing = smooth((phase-.56)/(length-.56))
+    const mark = shift + .285 + length*(cycle+swing)
+    // Keep the planted interval exact. During flight let the recovering
+    // shin fold before the opposite heel comes forward under the pelvis.
+    const delta = mark-travel
+    const excess = Math.max(0, Math.abs(delta)-.32)
+    const forwardStep = mark - Math.sign(delta)*excess*excess/(excess+.19)
     const lift = sin(PI*swing)**.69
     const width = leg.sign*(.136+.035*lift)
     nextStep.set(start.x + width*cos(yaw)+forwardStep*sin(yaw),
-      leg.sole+.162*lift,
+      leg.sole+(.162+.085*(length-1.8))*lift,
       start.z - width*sin(yaw)+forwardStep*cos(yaw))
-    leg.pose(nextStep,yaw+leg.sign*.11,.48*lift*(1-swing),strength)
+    leg.pose(nextStep,yaw+leg.sign*.11,(.48+.42*(length-1.8))*lift*(1-swing),strength)
   }
 
   function dispose() {

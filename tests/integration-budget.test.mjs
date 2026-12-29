@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {createRenderBudget} from '../integration/render-budget.mjs'
+import {createRenderBudget,createLowBudget} from '../integration/render-budget.mjs'
 
 test('sustained 300–433 ms online High adapts even after resolution reduction',()=>{
   const observe = createRenderBudget()
@@ -19,4 +19,37 @@ test('interleaved fast callbacks cannot hide long frames, a single stall does no
   assert.equal(newRoom(5200),undefined)
   assert.equal(newRoom(17),undefined)
   assert.equal(newRoom(1200),'reduce')
+})
+
+test('software Low requires two slow windows and excludes unsampled pacing time',()=>{
+  let t = 0
+  const b = createLowBudget()
+  function frame(ms) {
+    b.submitted(t)
+    const switched = b.sample(t+=ms)
+    assert.equal(b.sample(t+=700),false)
+    return switched
+  }
+  for (const ms of [301,235,397,210,251,300,305]) assert.equal(frame(ms),false)
+  assert.equal(b.direct,false)
+  assert.equal(frame(310),true)
+  b.interrupt()
+  for (const ms of [15,14,16,910,721,802,900]) assert.equal(frame(ms),false)
+  assert.equal(b.direct,true)
+  assert.equal(createLowBudget().direct,false)
+})
+
+test('interrupted live samples discard the gap and partial software windows',()=>{
+  const b = createLowBudget()
+  function slow() {
+    b.submitted(5000)
+    return b.sample(5900)
+  }
+  for (let i=0;i<5;i++) {
+    assert.deepEqual([slow(),slow(),slow()],[false,false,false])
+    b.submitted(6000)
+    b.interrupt()
+    assert.equal(b.sample(10000),false)
+  }
+  assert.deepEqual([slow(),slow(),slow(),slow()],[false,false,false,true])
 })

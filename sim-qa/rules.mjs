@@ -107,6 +107,38 @@ function advantage(make) {
   return result
 }
 
+/** A slide from behind as the shot leaves creates a real pending caution. */
+export function advantageGoal(make) {
+  const m = make()
+  const {s,runner,marker} = m
+  place(runner,34,0)
+  place(marker,33,0).facing = xy(1)
+  launch(s,xyz(34.6,radius))
+  m.tick({action:'power',held:0.7,edge:'release'}, {action:'slide',edge:'press',aim:xy(1)})
+  const delayed = s.advantage?.delayed
+  same({team:0,offender:marker.id,color:'yellow',reason:'reckless challenge',yellow:0},
+    {team:s.advantage?.team,offender:delayed?.playerId,color:delayed?.color,
+      reason:delayed?.reason,yellow:marker.yellow})
+  same(live,outcome(s))
+  for (let i = 0; i < 90 && s.phase === 'live'; ++i) m.tick()
+  const scored = s.events.find(e => e.type === 'goal')
+  same('goal',s.phase)
+  same(goal,outcome(s,scored))
+  same(null,s.advantage)
+
+  // Include the goal hold to catch a sanction applied twice at the restart.
+  for (let i = 0; i < 200 && s.phase === 'goal'; ++i) m.tick()
+  same('kickoff',s.phase)
+  same(goal.score,s.score)
+  same(goal.restart,outcome(s).restart)
+  same(1,s.events.filter(e => e.type === 'goal').length)
+  const cards = s.events.filter(e => e.type === 'card')
+    .map(({playerId,color,tick}) => ({playerId,color,tick}))
+  same({cards:[{playerId:marker.id,color:'yellow',tick:scored.tick}],yellow:1,red:false},
+    {cards,yellow:marker.yellow,red:marker.red})
+  return {goalTick:scored.tick,cards,score:s.score,kickoffTick:s.tick}
+}
+
 function boundary(make) {
   const m = make()
   const spot = xy(m.pitch.penaltyArea.frontX,6)

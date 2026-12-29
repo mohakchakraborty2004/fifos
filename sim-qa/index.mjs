@@ -1,14 +1,16 @@
 import {matchFactory} from './match.mjs'
 import {physics} from './physics.mjs'
 import {lines} from './lines.mjs'
-import {rules,duels,priorOffence,delays,otherCorners,lineSaves} from './rules.mjs'
+import {rules,duels,priorOffence,delays,otherCorners,lineSaves,advantageGoal} from './rules.mjs'
 import {drills,additionalDrills,pressure,practice,groundPass} from './drills.mjs'
 import {knockout,shootoutSaves,retake} from './knockout.mjs'
 
 const probes = {...physics,...lines,...rules,knockout,...duels,...drills,'prior-offence':priorOffence,
-  ...additionalDrills,...delays,'shootout-saves':shootoutSaves,retake,pressure,...otherCorners,practice,...lineSaves,'ground-pass':groundPass}
+  ...additionalDrills,...delays,'shootout-saves':shootoutSaves,retake,pressure,...otherCorners,practice,...lineSaves,
+  'ground-pass':groundPass,'advantage-goal':advantageGoal}
 const integrated = new Set([...Object.keys(physics),'goal-line','touch-line','fast-goal',...Object.keys(drills),
-  ...Object.keys(additionalDrills),'throw-delay','goal-kick-delay','shootout-saves','pressure','practice','ground-pass'])
+  ...Object.keys(additionalDrills),'throw-delay','goal-kick-delay','shootout-saves','pressure','practice',
+  'ground-pass','advantage-goal'])
 
 /** Stable case identifiers and default seeds for node:test and browser callers. */
 export function listCases() {

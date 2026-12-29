@@ -368,7 +368,7 @@ test('one clipped HDR pass for visible windscreens restores renderer and scene, 
 
 // Run on the integration overlay with B08_CHROMIUM pointing to Chromium.
 // All imports are served from disk. No game server or network is required.
-test('WebGL shows HDR lamps and the reflected scene on the dugout glass', {
+test('WebGL shows HDR lamps, dugout reflections and cloth motion at both ends', {
   skip: !process.env.B08_CHROMIUM
 }, async t => {
   const {chromium} = await import('playwright')
@@ -440,16 +440,193 @@ test('WebGL shows HDR lamps and the reflected scene on the dugout glass', {
     for (let i = 1; i < reflected.length; i += 4) {
       if (T.DataUtils.fromHalfFloat(reflected[i]) - T.DataUtils.fromHalfFloat(plain[i]) > .01) changed++
     }
+    const netPixels = []
+    for (const sign of [-1,1]) {
+      camera.position.set(49*sign,2,8)
+      camera.lookAt(53.8*sign,1.24,0)
+      camera.fov = 22
+      camera.updateProjectionMatrix()
+      state.matchId = 'shot'+sign
+      state.events = []
+      const still = sample()
+      const {calls,triangles} = renderer.info.render
+      state.tick = 9
+      state.events = [{type:'net',id:'strike',tick:5,t:.5,part:'back',speed:43,
+        pos:{x:sign*54.44,y:1.28,z:0},normal:{x:-sign,y:0,z:0}}]
+      const moving = sample()
+      if (calls !== renderer.info.render.calls || triangles !== renderer.info.render.triangles) {
+        throw new Error('Net motion increased the render budget')
+      }
+      let pixels = 0
+      for (let i=0;i<still.length;i+=4) {
+        if (Math.abs(T.DataUtils.fromHalfFloat(still[i])-T.DataUtils.fromHalfFloat(moving[i])) > .05) pixels++
+      }
+      netPixels.push(pixels)
+    }
     renderer.setRenderTarget(null)
     target.dispose()
     stadium.dispose()
     lights.dispose()
     field.dispose()
     renderer.dispose()
-    return {bright, changed}
+    return {bright, changed, netPixels}
   })
   assert.deepEqual(errors, [])
   t.diagnostic(JSON.stringify(result))
   assert.ok(result.bright > 100)
   assert.ok(result.changed > 5000)
+  assert.ok(result.netPixels.every(n => n > 1000))
+})
+
+test('B02 fast shots, glances and outside contacts push both nets away from the incident ball', t => {
+  const {draw, net, root} = fixture(t)
+  const peaks = []
+  for (const sign of [-1,1]) {
+    const end = sign < 0 ? 'West' : 'East'
+    const xyz = net(end), rest = xyz.slice()
+    for (const [part, x,y,z, vx,vy,vz, min] of [
+      ['back', 51,1.3,0, 45,0,0, .45],
+      ['side', 53.1,1.12,3.54, 16,0,5, .08],
+      ['side', 53.1,1.12,4.1, 4,0,-18, .2],
+      ['roof', 53.14,2.85,0, 2,-14,0, .15]
+    ]) {
+      const s = state(0)
+      s.score = [0,0]
+      s.ball = {pos:{x:sign*x,y,z}, vel:{x:sign*vx,y:vy,z:vz}, spin:{x:0,y:0,z:0}}
+      draw(s)
+      assert.deepEqual(xyz, rest)
+      let peak = 0, nearest = Infinity
+      for (s.tick = 1; s.tick <= 40; s.tick++) {
+        stepBall(s, {dt, contacts:[], emit(type,data) {
+          const e = {id:String(s.events.length),tick:s.tick,type,...data}
+          s.events.push(e)
+          return e
+        }})
+        const original = structuredClone(s)
+        draw(s)
+        assert.deepEqual(s, original)
+        if (!s.events.length) {
+          assert.deepEqual(xyz, rest)
+          continue
+        }
+        const {normal:n} = s.events[0], b = s.ball.pos
+        for (let i = 0; i < xyz.length; i += 3) {
+          const x = xyz[i], y = xyz[i+1], z = xyz[i+2]
+          const d = n.x*(rest[i]-x) + n.y*(rest[i+1]-y) + n.z*(rest[i+2]-z)
+          peak = Math.max(peak, d)
+          nearest = Math.min(nearest, (x-b.x)**2 + (y-b.y)**2 + (z-b.z)**2)
+        }
+      }
+      assert.equal(s.events[0].part, part)
+      assert.ok(s.events.every(e => e.type === 'net'))
+      assert.ok(peak > min && peak < .65)
+      assert.ok(Math.sqrt(nearest) >= pitch.ballRadius)
+      assert.deepEqual(s.score, [0,0])
+      assert.ok(root.getObjectByName('Supporters').material.uniforms.goalAge.value > 5)
+      peaks.push(peak.toFixed(3))
+    }
+    draw(state(0))
+  }
+  assert.deepEqual(peaks.slice(0,4), peaks.slice(4))
+  t.diagnostic('Back, glancing side, outside side, outside roof (m) ' + peaks.slice(0,4).join(', '))
+})
+
+test('cord constraints keep seams joined and attachments still while a wave spreads and relaxes', t => {
+  const {draw, net} = fixture(t, 'low')
+  const xyz = net('East'), rest = xyz.slice()
+  const back = (i,j) => 3*(61*j+i)
+  const top = (i,j) => back(i,j+21)
+  const side = (i,j,k) => top(0,17) + 3*(k*17*21 + 17*j + i)
+  const hit = {type:'net', tick:1, id:'wave', part:'back', speed:36, t:.2,
+    pos:{x:54.44, y:1.25, z:-.992}, normal:{x:-1,y:0,z:0}}
+  const same = (i,j) => {
+    for (let k=0;k<3;k++) assert.equal(xyz[i+k],xyz[j+k])
+  }
+  const pinned = i => {
+    for (let k=0;k<3;k++) assert.equal(xyz[i+k],rest[i+k])
+  }
+  // The roof hangs under gravity between the crossbar and the two rear ties.
+  assert.ok(rest[top(30,8)+1] < pitch.net.height - .02)
+  let first, late, rebound, residual = 0, maxStretch = 0
+  for (let tick=1;tick<=90;tick++) {
+    draw(state(tick,[hit]))
+    for (let i=0;i<=60;i++) {
+      same(back(i,20),top(i,16))
+      pinned(back(i,0))
+      pinned(top(i,0))
+    }
+    for (const k of [0,1]) {
+      pinned(back(60*k,20))
+      for (let j=0;j<=20;j++) {
+        same(side(16,j,k),back(k*60,j))
+        pinned(side(0,j,k))
+      }
+      for (let i=0;i<=16;i++) {
+        same(side(i,20,k),top(k*60,i))
+        pinned(side(i,0,k))
+      }
+    }
+    for (let j=0;j<20;j++) for (let i=0;i<60;i++) {
+      const a = back(i,j)
+      for (const b of [back(i+1,j), back(i,j+1), back(i+1,j+1)]) {
+        const length = Math.hypot(xyz[a]-xyz[b],xyz[a+1]-xyz[b+1],xyz[a+2]-xyz[b+2])
+        const goal = b===back(i+1,j+1) ? Math.hypot(.124,.125) : .125
+        maxStretch = Math.max(maxStretch,length/goal)
+      }
+    }
+    const shift = i => xyz[back(i,10)] - rest[back(i,10)]
+    if (tick===1) first = shift(30)
+    if (tick===9) late = shift(30)
+    if (tick===20) rebound = shift(22)
+    if (tick===90) for (let i=0;i<xyz.length;i++) residual = Math.max(residual,Math.abs(xyz[i]-rest[i]))
+  }
+  assert.ok(first < .02 && late > .05 && rebound < -.06)
+  assert.ok(maxStretch < 1.25 && residual < .004)
+  draw(state(91,[hit]))
+  assert.deepEqual(xyz,rest)
+  t.diagnostic(JSON.stringify({first,late,rebound,maxStretch,residual}))
+})
+
+test('goal tail rebuilds by exact ID at 30/60/120 Hz, on late delivery, rewind and exit to live', t => {
+  const {stadium, camera, net, root} = fixture(t)
+  const east = net('East'), rest = east.slice()
+  const attribute = root.getObjectByName('East net').geometry.attributes.position
+  // Detached samples model the five confirmed contacts in the goal tail,
+  // including three different event IDs at the same tick.
+  const goal = {type:'goal', id:'goal', tick:389, team:0}
+  const hits = [415,423,424,424,424].map((tick,i) => ({
+    type:'net', id:'m:'+i, tick, part:'back', speed:12-i, t:.14*i,
+    normal:{x:-1,y:0,z:0}, pos:{x:54.44,y:1,z:i*.36-1}
+  }))
+  function frame(tick, hz=60, events=hits) {
+    const s = state(tick, structuredClone([goal,...events]))
+    s.phase = tick < 389 || tick >= 569 ? 'live' : 'goal'
+    stadium.update(s,1/hz,camera)
+    return east.slice()
+  }
+  const reference = new Map()
+  for (let tick=388;tick<=516;tick++) reference.set(tick,frame(tick))
+  assert.deepEqual(reference.get(414),rest)
+  assert.notDeepEqual(reference.get(415),rest)
+  assert.deepEqual(reference.get(514),rest)
+  for (const hz of [30,60,120]) {
+    for (let n=0;n<=128*hz/60;n++) {
+      const tick = 388 + Math.floor(n*60/hz)
+      const version = attribute.version
+      assert.deepEqual(frame(tick,hz,[...hits,...hits].reverse()),reference.get(tick))
+      if (hz===120 && n%2) assert.equal(attribute.version,version)
+    }
+  }
+  frame(388)
+  const partial = frame(427,60,hits.slice(0,3))
+  assert.notDeepEqual(partial,reference.get(427))
+  assert.deepEqual(frame(427),reference.get(427))
+  assert.deepEqual(frame(400),rest)
+  assert.deepEqual(frame(433),reference.get(433))
+  assert.deepEqual(frame(424),reference.get(424))
+  assert.deepEqual(frame(473),reference.get(473))
+  assert.deepEqual(frame(569,60,[]),rest)
+  const version = attribute.version
+  frame(570)
+  assert.equal(attribute.version,version)
 })

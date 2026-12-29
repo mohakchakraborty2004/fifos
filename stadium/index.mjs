@@ -61,8 +61,8 @@ export function createStadium(THREE, scene, {quality, renderer} = {}) {
         if (!goal || e.tick > goal.tick) goal = e
       } else if (!gasp || e.tick > gasp.tick) gasp = e
     }
-    west(left, s.tick)
-    east(right, s.tick)
+    west(left, s.tick, s.ball.pos)
+    east(right, s.tick, s.ball.pos)
     crowd.react(s, goal, gasp)
     reflect?.(camera)
   }

@@ -399,7 +399,7 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
     player.castShadow = true
     scene.add(ball, player)
     // Exercise the contact term independently of the directional map.
-    const frames = [], close = [], sheen = []
+    const frames = [], close = [], sheen = [], replay = []
     let peakHDR
     // B08 light bank layout. Use plain vectors as supplied by integration.
     const floodlights = []
@@ -488,6 +488,37 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
           close.push({ end, weather, line: line.mean - turf.mean, ball: lit.max - turf.mean })
         }
       }
+      // Compare just the turf at boot height to an identical render
+      // without blades. A nonzero instance count alone missed fully faded
+      // geometry on the far edge of the original near-camera patch.
+      const blades = scene.getObjectByName('Turf blades')
+      camera.fov = 36
+      camera.updateProjectionMatrix()
+      for (const [height, distance, end] of [[1.4, 4, -1], [1.8, 6, 1], [2.2, 8, -1]]) {
+        const x = end * 35.6
+        camera.position.set(x, height, distance)
+        camera.lookAt(x, 0.65, 0)
+        ball.position.set(x, pitch.ballRadius, 0)
+        rig.update({ ball: { pos: ball.position } }, 0, camera)
+        renderer.render(scene, camera)
+        const calls = renderer.info.render.calls
+        const base = new T.Vector3(x, 0, 0).project(camera)
+        const row = Math.round((1 + base.y) * h / 2)
+        function band() {
+          const pixels = new Uint8Array(320 * 40 * 4)
+          gl.readPixels(w / 2 - 160, row - 20, 320, 40, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+          return pixels
+        }
+        const withBlades = band()
+        blades.visible = false
+        renderer.render(scene, camera)
+        const bare = band()
+        let changed = 0
+        for (let k = 0; k < bare.length; k += 4) {
+          if (Math.abs(bare[k + 1] - withBlades[k + 1]) >= 3) changed++
+        }
+        replay.push({ quality, distance, changed, draws: calls - renderer.info.render.calls })
+      }
       if (renderer.info.memory.textures !== warm.textures || renderer.info.memory.geometries !== warm.geometries) {
         throw new Error('New GPU resources during pan or weather change')
       }
@@ -509,11 +540,16 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
       }
       rig.dispose()
     }
-    return { frames, close, peakHDR, sheen }
+    return { frames, close, peakHDR, sheen, replay }
   })
   assert.deepEqual(errors, [])
   assert.ok(Number.isFinite(samples.peakHDR) && samples.peakHDR > 4)
   assert.equal(samples.close.length, 16)
+  t.diagnostic(JSON.stringify(samples.replay))
+  for (const row of samples.replay) {
+    assert.equal(row.draws, 1)
+    assert.ok(row.changed >= 8, JSON.stringify(row))
+  }
   t.diagnostic(JSON.stringify(samples.sheen))
   for (const row of samples.sheen) assert.ok(row.change > 4, JSON.stringify(row))
   t.diagnostic(JSON.stringify({ peakHDR: samples.peakHDR,

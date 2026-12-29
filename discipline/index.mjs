@@ -73,16 +73,19 @@ function recall(s, m, pending, t, simultaneous) {
 }
 
 /**
- * C11 calls only after a goal wins its timing checks. A shot after the
+ * C11 calls only after a boundary wins its timing checks. A shot after the
  * crossing cannot realize advantage, nor can a later foul replace it.
- * @param {State} state @param {Decision} goal @param {FoulContext} ctx
+ * @param {State} state @param {Decision} ruling @param {FoulContext} ctx
  * @returns {Decision|null}
  */
-export function recallForGoal(state, goal, ctx) {
+export function recallForBoundary(state, ruling, ctx) {
   const s = /** @type {Match} */ (state)
   const m = s.discipline
-  if (!m || s.phase !== 'live' || goal.type !== 'goal' || goal.shootout) return null
-  const t = goal.t ?? 1
+  if (!m || s.phase !== 'live' || ruling.shootout) return null
+  const kind = ruling.restart?.kind
+  const lineRestart = ruling.type === 'restart' && (kind === 'throw' || kind === 'corner' || kind === 'goalKick')
+  if (ruling.type !== 'goal' && !lineRestart) return null
+  const t = ruling.t ?? 1
   const current = s.advantage
   const prior = ctx.advantageAtStart
   const sameTick = current?.tick === s.tick && current.t <= t + 1e-12
@@ -90,7 +93,7 @@ export function recallForGoal(state, goal, ctx) {
   if (!pending) return null
   const elapsed = s.tick - pending.tick + t - pending.t
   if (elapsed < -1e-12 || elapsed * ctx.dt >= WINDOW_SECONDS) return null
-  // Restore sanctions even when the goal stands. A later foul may already
+  // Restore sanctions even when the ruling stands. A later foul may already
   // have queued a DOGSO caution that the beneficiary's goal cancels.
   if (!sameTick && prior) {
     s.advantage = pending
@@ -98,10 +101,16 @@ export function recallForGoal(state, goal, ctx) {
     delete m.submitted
   }
   delete ctx.advantageAtStart
-  if (pending.team === goal.team || (!sameTick && pending.shot)) return null
+  if (pending.team === ruling.team || (!sameTick && pending.shot)) return null
   if (ctx.touches.some(hit => hit.team === pending.team && SHOTS.has(hit.kind) &&
       (!sameTick || hit.t >= pending.t) && hit.t <= t + 1e-12)) return null
   return recall(s, m, pending, t)
+}
+
+/** Compatibility for callers that resolve goals only.
+ * @param {State} state @param {Decision} goal @param {FoulContext} ctx */
+export function recallForGoal(state, goal, ctx) {
+  return goal.type === 'goal' ? recallForBoundary(state, goal, ctx) : null
 }
 
 /** @param {Match} s @param {Context} ctx @param {Memory} m */

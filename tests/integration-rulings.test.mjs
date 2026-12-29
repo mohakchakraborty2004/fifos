@@ -57,19 +57,23 @@ function paired(t,s) {
   return {host,views,advance}
 }
 
-test('an untouched own goal during failed advantage recalls the original free kick for both seats',async t=>{
+for (const [boundary,x,z,dx,dz] of [
+  ['own goal',-52.08,0,-1,0],
+  ['corner',-52.08,6,-1,0],
+  ['throw-in',0,33.58,0,1]
+]) test('failed advantage before an untouched '+boundary+' restores the original kick for both seats',async t=>{
   const {s,runner,marker} = (await matchFactory(42))()
-  place(runner,-52.08,0).facing = xy(-1)
-  place(marker,-51.43,0).facing = xy(-1)
-  launch(s,xyz(-52.48,.11,0),xyz(-3))
+  place(runner,x,z).facing = xy(dx,dz)
+  place(marker,x-.65*dx,z-.65*dz).facing = xy(dx,dz)
+  launch(s,xyz(x+.4*dx,.11,z+.4*dz),xyz(3*dx,0,3*dz))
   s.possession = 0
   s.lastTouch = {kind:'dribble',playerId:runner.id,tick:0,t:.5,team:0,pos:{...s.ball.pos},deliberate:true}
   const {host,views,advance} = paired(t,s)
-  host.input(1,command(s,1,{action:'slide',edge:'press',aim:xy(-1)}))
+  host.input(1,command(s,1,{action:'slide',edge:'press',aim:xy(dx,dz)}))
   advance(1)
   assert.equal(s.advantage.team,0)
   const original = structuredClone(s.advantage.decision.restart)
-  assert.deepEqual(original,{kind:'direct',team:0,pos:xy(-52.08)})
+  assert.deepEqual(original,{kind:'direct',team:0,pos:xy(x,z)})
   advance(3)
   assert.equal(s.lastTouch.tick,0)
   assert.equal(s.phase,'stoppage')

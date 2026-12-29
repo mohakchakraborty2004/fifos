@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import * as THREE from 'three'
+import {createStadium} from '../stadium/index.mjs'
 import {matchFactory} from '../sim-qa/match.mjs'
 import {place,launch,xy,xyz,radius} from '../sim-qa/support.mjs'
 import {createSync,encodeSnapshot} from '../sync/index.mjs'
@@ -208,7 +210,17 @@ test('Sarlo uses his left foot on a central pass with a distinct ball surface po
   compareSeats(before,s)
 })
 
-test('confirmed goal tail can seek back across net impact without leaking or replaying it',async()=>{
+test('confirmed goal tail can seek back across net impact without leaking or duplicating it',async t=>{
+  const scene = new THREE.Scene()
+  const camera = new THREE.PerspectiveCamera(20,16/9,.2,300)
+  const stadium = createStadium(THREE,scene,{quality:'low'})
+  t.after(stadium.dispose)
+  const positions = scene.getObjectByName('East net').geometry.attributes.position
+  const rest = positions.array.slice()
+  function cloth(frame) {
+    stadium.update(frame,1/60,camera)
+    return positions.array.slice()
+  }
   const {s,runner,tick} = (await matchFactory(42))()
   place(runner,35,0)
   launch(s,xyz(35.62,radius,0))
@@ -249,6 +261,10 @@ test('confirmed goal tail can seek back across net impact without leaking or rep
       after.events.length=0
       assert.ok(replay.sample(at(goal)).events.every(e=>e.type!=='net'))
       assert.deepEqual(replay.sample(at(frame.tick)),frame)
+      const reaction = cloth(replay.sample(at(hit.tick+10)))
+      assert.notDeepEqual(reaction,rest)
+      assert.deepEqual(cloth(replay.sample(at(goal))),rest)
+      assert.deepEqual(cloth(replay.sample(at(hit.tick+10))),reaction)
       assert.ok(replay.sample(at(goal+84)).tick>goal)
       assert.equal(replay.sample(3000),null)
     }
@@ -256,6 +272,7 @@ test('confirmed goal tail can seek back across net impact without leaking or rep
   assert.ok(goal && hit)
   assert.equal(s.phase,'kickoff')
   assert.equal(s.tick-goal,180)
+  assert.deepEqual(cloth(s),rest)
   assert.equal(replay.sample(0),null)
   assert.deepEqual(s.score,[1,0])
   replay.dispose()

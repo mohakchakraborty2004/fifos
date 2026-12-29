@@ -14,8 +14,8 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B04 | input | d08ff89b | A02 | verified | 3b41230 11 rapid trials on 4b56b25, both J and K held times matched DOM timestamps |
 | B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 899d3be capped forfeit history, full snapshot floor and queue tests |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
-| B07 | lighting | 53fb93e0 | B01 | ready for integration | 999b97f scene bounce, high HDR and low views tested in browser |
-| B08 | stadium | c860cc09 | B01–02 | ready for integration | a51469d planar reflections and stadium integrated, comparison pending |
+| B07 | lighting | 53fb93e0 | B01 | ready for integration | 22eebea high and low pose shadows, ball and blades tested |
+| B08 | stadium | c860cc09 | B01–02 | ready for integration | 1ec1694 connected net, real goal tail seeks and kickoff reset |
 | B09 | identity | 93180a53 | A03 | ready for integration | a6213a6 22 players shared fabric maps, one disposal per map |
 | B10 | athlete | f0f526a5 | A03 B09 | ready for integration | aff9041 broadcast LOD and MakeHuman provenance included |
 | B11 | camera | 09dac2c5 | A01 B01 | ready for integration | 3501949 high film and low bypass integrated |
@@ -60,8 +60,8 @@ Use the same loopback environment with `node --test tests/integration-reload.tes
 | B01 pitch | B07 B11 | ready for integration | aee4e96 paint and lighting 14/14, film paint contrast passed |
 | B02 ball | B01 | ready for integration | 413a7ab world centre, spin and replay passed with HDR and tests/B02-visual.test.mjs |
 | B03 movement | C05 | verified | e980410 recovery through tick 67, no early kick |
-| B07 lighting | B01 B08 B11 | ready for integration | 999b97f one-bounce indirect lighting, high and low rendered |
-| B08 stadium | B07 B11 | ready for integration | a51469d camera and LOD intact after reflections |
+| B07 lighting | B01 B08 B11 | ready for integration | 22eebea indirect lighting, blade culling and animated shadow checks passed |
+| B08 stadium | B07 B11 | ready for integration | 1ec1694 net reaction and seeks, camera and LOD intact after reflections |
 | B09 identity | B10 | verified | a6213a6 shared with both B10 levels and retired exactly once |
 | B10 athlete | B09 C06 | ready for integration | aff9041 22 models, two levels and athlete/MAKEHUMAN.md |
 | B11 camera | B07 B08 | ready for integration | 3501949 tests/B11-film.test.mjs passed including shader and paint checks |
@@ -90,8 +90,8 @@ The integration contact checks use live simulation to measure a confirmed power 
 | Owner / path | Dependencies | State | Required combined check |
 |---|---|---|---|
 | B02 ball | C04 | verified | 08249af exports predictFlight. Confirmed centre and boot surface survive C01 and C16 |
-| B07 lighting | B10 C06 | active | Instanced grass, directional response and moving contact shadows after the current pose |
-| B08 stadium | B02 C16 | active | Cloth response to confirmed net events across direct seek, replay and rematch |
+| B07 lighting | B10 C06 | verified | 22eebea blade culling, animated torso and ball shadow on both settings |
+| B08 stadium | B02 C16 | verified | 1ec1694 real cloth response matches after seeking backward then forward, clears on kickoff |
 | C04 strike | B02 C06 | verified | c9636d5 weighted strike, restored chip, Sarlo central pass and both mirrored approaches |
 | C06 motion | B10 C04 C08 | active | Motion matching, stance lock, boot warping and visible keeper contact on both meshes |
 | C08 keeper | B02 | active | Integrate after predictFlight, preserve the world target and replay fields |
@@ -108,3 +108,12 @@ The integrated run of B02 08249af, C04 c9636d5, C06 83c9778 and D02 d09f450 pass
 A real dangerous slide in the area produced one penalty kick at tick 32 and one goal at 60. With seed 42, both manual shootout takers used the common +X goal and finished 3–0 on tick 2293. Regulation remained 0–0. The AI-only regression is open. It reached the test guard at tick 18000 with 52 attempts and no winner. Four C08 cases still call the live-only C04 planner directly during shootouts. The production route uses C12. Run `node --test tests/integration-penalties.test.mjs tests/C08.test.mjs` to reproduce.
 
 C08 3f13c36 and D02 d5f39ec remain isolated overlays. Seven of nine glove, dive-range and boot tests passed in the joint overlay. Both 1.5 m shots reached the current glove collider but missed the visible mesh by about 0.36 m. Both 3.25 m controls and all four mirrored boot cases passed. No final recording, release or public deployment.
+
+
+## Turf and cloth checkpoint
+
+The comparison run on 893a348 passed all six D05 production checks. D01 confirmed a legal 1–0 match, 806 state comparisons, goal at tick 387, restart at 567, reconnect at 615, same room code and reset stats on rematch. The package check included all 17 laws, reference notes and MakeHuman geometry with provenance.
+
+B07 22eebea and B08 1ec1694 were then integrated with their owner tests. The browser check traversed 22 athletes from both seats, replacement, a slide, backward seek and quality changes. It found instanced ground shadows at the grounded torso and a ball shadow at ground level. Grass blade patches are culled beyond 4 m on high and 3 m on low. Broadcast eye height is 18–36 m, so broadcast uses the directional turf material. Close views use the stems. On a real B02 power shot, the connected east net moved after impact. C16 rewind restored the rest geometry, a repeated seek reconstructed identical positions and the kickoff cleared all deformation.
+
+Provisional overlays remain separate from this branch. C07 834f803 completed the AI shootout 3–4 at tick 2469 with the current keeper, then 5–4 at 1809 with C08 3f13c36. The respective manual checks finished 3–0 at tick 2293. With C06 7c38732, C07 834f803 and C08 3f13c36, D02 e2bf780 passed 98/101. All five glove cases, both moving central passes and the placed and broadcast shots passed. Both stationary central L directions measured 0.420 mm support-foot drift at 30 Hz. The prior straight shot on seed 20260056 was parried at tick 170. Recheck these before recording. The older glove discrepancies above describe the previous animation.

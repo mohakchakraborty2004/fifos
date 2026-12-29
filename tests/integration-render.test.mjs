@@ -45,6 +45,13 @@ test('explicit 3D quality observes both seats and replay seeks without changing 
     const lineup = {xi,formation:clubs[0].formation,width:'balanced'}
     const changed = create({clubs:first.clubs,matchId:'changed',seed:42,lineups:[lineup,null]})
     const last = game.getState()
+    const sliding = createPractice()
+    sliding.step({tick:1,seq:1,matchId:sliding.getState().matchId,move:{x:1,z:0},aim:{x:1,z:0},
+      action:'slide',edge:'press',held:0,sprint:true,shield:false,assist:.5})
+    for (let i=1;i<31;i++) sliding.step(null)
+    const fallen = sliding.getState()
+    const down = fallen.players.find(p=>p.impact?.kind==='slide')
+    if (!down) throw new Error('Missing slide')
     const frames = []
     for (const quality of ['high','low']) {
       const canvas = document.createElement('canvas')
@@ -53,6 +60,23 @@ test('explicit 3D quality observes both seats and replay seeks without changing 
       const maps = new Set()
       const view = createScene(canvas,{quality,onFrame(frame) {
         models = frame.models
+        const stamps = frame.scene.getObjectByName('Ground shadows')
+        const blades = frame.scene.getObjectByName('Turf blades')
+        const shadow = frame.scene.getObjectByName('Ball contact shadow')
+        if (!blades.isInstancedMesh || blades.visible) throw new Error('Distant grass geometry active')
+        if (stamps.count<=22 || stamps.count>66) throw new Error('Missing animated contact shadows')
+        if (frame.ball.position.y<=.11 && !shadow.visible) throw new Error('Missing ball shadow')
+        if (frame.ball.position.x===fallen.ball.pos.x && frame.ball.position.z===fallen.ball.pos.z) {
+          const {hips,chest} = models.get(down.id).athlete.joints
+          const a = hips.matrixWorld.elements, b = chest.matrixWorld.elements
+          const x = (a[12]+b[12])/2, z = (a[14]+b[14])/2
+          let gap = Infinity
+          for (let i=0;i<stamps.count;i++) {
+            const m = stamps.instanceMatrix.array
+            gap = Math.min(gap,Math.hypot(m[16*i+12]-x,m[16*i+14]-z))
+          }
+          if (gap>.15) throw new Error('Lost grounded torso shadow at '+gap+'m')
+        }
         if (quality==='high' && !frame.scene.environment) throw new Error('Missing HDR environment')
         if (frame.renderer.getRenderTarget()) throw new Error('Unexpected framebuffer at presentation')
         for (const [id,{athlete,texture}] of models) {
@@ -78,7 +102,7 @@ test('explicit 3D quality observes both seats and replay seeks without changing 
           pos:frame.ball.position.toArray(),mesh:frame.ball.isMesh,eye:frame.camera.position.z,
           inScene:frame.scene.getObjectById(frame.ball.id) === frame.ball})
       }})
-      for (const [state,seat] of [[first,0],[last,1],[first,1]]) {
+      for (const [state,seat] of [[first,0],[last,1],[first,1],[fallen,1]]) {
         const original = JSON.stringify(state)
         view.draw(state,1/60,seat)
         if (JSON.stringify(state) !== original) throw new Error('Renderer mutated state')
@@ -104,12 +128,12 @@ test('explicit 3D quality observes both seats and replay seeks without changing 
     }
     return frames
   })
-  assert.equal(frames.length,8)
+  assert.equal(frames.length,10)
   assert.ok(frames.every(f=>f.mesh && f.panels && f.inScene && f.players===22 && f.eye>0))
   assert.equal(frames[0].width,1024)
   assert.deepEqual(frames[0].pos,frames[2].pos)
   assert.notDeepEqual(frames[0].pos,frames[1].pos)
-  for (const i of [0,3]) {
+  for (const i of [0,4]) {
     assert.ok(frames[i+1].rotation[2]<0)
     assert.deepEqual(frames[i].rotation,frames[i+2].rotation)
   }

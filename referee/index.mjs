@@ -3,9 +3,10 @@ import { pitch, restartPosition } from '../pitch/index.mjs'
 /** @typedef {import('../contracts/index.mjs').Decision & {penaltyComplete?:boolean}} Decision */
 /** @typedef {import('../contracts/index.mjs').Restart & {tick:number,t:number,touchId?:string,otherTouched:boolean}} LastRestart */
 /** @typedef {{team:Team,takerId:string,attempt:number}} Shootout */
-/** @typedef {import('../contracts/index.mjs').State & {lastRestart?:LastRestart|null,shootout?:Shootout|null,penaltyExtended?:boolean}} State */
+/** @typedef {{pendingPenalty?:{tick:number}|null}} PenaltyTracking */
+/** @typedef {import('../contracts/index.mjs').State & {lastRestart?:LastRestart|null,shootout?:Shootout|null,penaltyExtended?:boolean,lifecycle?:PenaltyTracking}} State */
 /** @typedef {{type:'goal'|'miss',team:Team,shootout:true,attempt:number,reason:string,cards?:Decision['cards']}} KickResult */
-/** @typedef {import('../contracts/index.mjs').Context & {prevLastTouch?:State['lastTouch']}} Context */
+/** @typedef {import('../contracts/index.mjs').Context & PenaltyTracking & {prevLastTouch?:State['lastTouch'],penaltyExtended?:boolean}} Context */
 /** @typedef {import('../contracts/index.mjs').Team} Team */
 
 // Only compare event times with a tolerance. Line tangency remains strict.
@@ -116,13 +117,13 @@ function inOpening(pos) {
  * @param {State} s
  * @param {Context} ctx
  * @param {number} until
+ * @param {boolean} tracking
  * @returns {Decision|null}
  */
-function restartInterruption(s, ctx, until) {
+function restartInterruption(s, ctx, until, tracking) {
   const origin = s.lastRestart
   const shootout = s.phase === 'shootout'
-  const extended = isExtendedPenalty(s)
-  if (!origin || (origin.otherTouched && !shootout && !extended)) return null
+  if (!origin || (origin.otherTouched && !shootout && !tracking)) return null
 
   let skippedOrigin = false
   for (const touch of ctx.touches) {
@@ -137,9 +138,11 @@ function restartInterruption(s, ctx, until) {
         continue
       }
     }
-    if (touch.playerId !== origin.takerId) {
+    // A keeper touch lifts the ordinary second-touch restriction but the
+    // penalty can still score. Even the taker may legally play that rebound.
+    if (touch.playerId !== origin.takerId || (origin.otherTouched && !shootout)) {
       origin.otherTouched = true
-      if (extended) {
+      if (tracking) {
         const keeper = s.players.some(p => p.id === touch.playerId && p.team !== origin.team && p.position === 'GK')
         if (!keeper) return { type: 'play', team: origin.team, reason: 'penaltyPlayed', t: touch.t }
       } else if (!shootout) break
@@ -196,18 +199,35 @@ function stoppedReason(ball) {
     ? 'settled' : null
 }
 
-/** @param {State} s */
-function isExtendedPenalty(s) {
-  return s.phase !== 'shootout' && s.penaltyExtended === true && !s.restart && s.lastRestart?.kind === 'penalty'
+/** B12 projects the boundary before the clock advances, including this tick.
+ * @param {State} s @param {Context} ctx
+ * @returns {'extended'|'live'|null}
+ */
+function penaltyMode(s, ctx) {
+  if (s.phase !== 'live' || s.restart || s.lastRestart?.kind !== 'penalty') return null
+  if (s.penaltyExtended) return 'extended'
+  const pending = ctx.pendingPenalty === undefined ? s.lifecycle?.pendingPenalty : ctx.pendingPenalty
+  if (!pending || pending.tick !== s.lastRestart.tick) return null
+  return ctx.penaltyExtended ? 'extended' : 'live'
 }
 
-/** @param {State} s @param {Decision|null} decision @returns {Decision|null} */
-function finishPeriodPenalty(s, decision) {
-  if (!isExtendedPenalty(s) || !s.lastRestart) return decision
-  if (decision?.restart?.kind === 'penalty') return decision // retake
+/**
+ * Before expiry the kick can finish without interrupting play. A later
+ * crossing or offence in that tick still decides the match ruling.
+ * @param {State} s @param {Decision|null} ruling @param {Decision|null} played
+ * @param {Decision|null} continuing @returns {Decision|null}
+ */
+function finishPeriodPenalty(s, ruling, played, continuing) {
+  if (ruling?.restart?.kind === 'penalty') return ruling // retake
+  if (ruling) return { ...ruling, penaltyComplete: true }
+  const reason = played?.reason ?? stoppedReason(s.ball)
+  if (!reason || !s.lastRestart) return null
+  const decision = continuing ?? played
   if (decision) return { ...decision, penaltyComplete: true }
-  const reason = stoppedReason(s.ball)
-  return reason ? { type: 'play', team: s.lastRestart.team, reason, penaltyComplete: true } : null
+  const last = s.lastTouch
+  const caught = reason === 'caught' && last?.tick === s.tick && last.playerId === s.ball.heldBy
+  return { type: 'play', team: s.lastRestart.team, reason, penaltyComplete: true,
+    ...(caught ? { t: last.t } : {}) }
 }
 
 /**
@@ -232,12 +252,13 @@ export function decide(s, ctx, offsideDecision = null, foulDecision = null) {
   }
   if (s.phase !== 'live' && !kick) return null
 
+  const penalty = penaltyMode(s, ctx)
   let exit = firstExit(ctx.path)
   let until = exit?.t ?? 1
   // A secure catch can finish a penalty before the keeper carries it over
   // the line. In normal open play a held ball can still cross for a goal.
   const last = s.lastTouch
-  if ((kick || isExtendedPenalty(s)) && last && last.playerId === s.ball.heldBy &&
+  if ((kick || penalty === 'extended') && last && last.playerId === s.ball.heldBy &&
       last.tick === s.tick && last.t <= until + timeEpsilon) {
     until = last.t
     exit = null
@@ -252,14 +273,27 @@ export function decide(s, ctx, offsideDecision = null, foulDecision = null) {
     }
   }
 
-  const interruption = restartInterruption(s, ctx, until)
-  if (interruption && (!offence || (interruption.t ?? 0) < until - timeEpsilon)) {
+  const interruption = restartInterruption(s, ctx, until, !!penalty)
+  const played = interruption?.type === 'play' && penalty === 'live' ? interruption : null
+  if (interruption && !played && (!offence || (interruption.t ?? 0) < until - timeEpsilon)) {
     offence = interruption
     until = interruption.t ?? 0
   }
-  const ruling = kick
+  // Law 14.1: if a defending offence stops the extended kick without a
+  // goal, retake it. C10's explicit penalty retakes already have this form.
+  if (penalty === 'extended' && offence && offence === foulDecision &&
+      offence.team === s.lastRestart?.team &&
+      (offence.restart?.kind === 'direct' || offence.restart?.kind === 'indirect')) {
+    const { team, pos, takerId } = s.lastRestart
+    return { ...offence, restart: { kind: 'penalty', team, pos: { ...pos }, takerId } }
+  }
+  let ruling = kick
     ? finishKick(s, kick, exit, offence)
-    : finishPeriodPenalty(s, offence ?? (exit ? boundary(s, ctx, exit) : null))
+    : offence ?? (exit ? boundary(s, ctx, exit) : null)
+  if (penalty) {
+    const continuing = penalty === 'live' ? foulDecision ?? offsideDecision : null
+    ruling = finishPeriodPenalty(s, ruling, played, continuing)
+  }
   if (!ruling) return kick ? null : foulDecision ?? offsideDecision
   if (ruling !== foulDecision && foulDecision?.cards?.length && (foulDecision.t ?? 0) <= until + timeEpsilon) {
     return { ...ruling, cards: foulDecision.cards }

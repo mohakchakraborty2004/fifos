@@ -261,6 +261,39 @@ test('only an active keeper dive rules out an otherwise playable dribble',()=>{
   }
 })
 
+test('only the current stand-in loses a deliberate touch during a dive',()=>{
+  for (const team of [0,1]) {
+    const {p,s,ctx} = setup()
+    Object.assign(p,{team,position:'DF',keeper:{mode:'dive'}})
+    const starter = {...player('starter',team),position:'GK',pos:v(10)}
+    s.players = [starter,p]
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts.map(c=>c.playerId),[p.id])
+
+    starter.red = true
+    ctx.contacts = []
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts,[])
+
+    const block = {playerId:p.id,kind:'block'}
+    ctx.contacts = [block]
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts,[block])
+
+    ctx.contacts = []
+    p.keeper.mode = 'recover'
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts.map(c=>c.playerId),[p.id])
+
+    // A replacement keeper takes priority even if the DF retains stale dive data.
+    ctx.contacts = []
+    p.keeper.mode = 'dive'
+    s.players.push({...player('reserve',team),position:'GK',pos:v(10)})
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts.map(c=>c.playerId),[p.id])
+  }
+})
+
 test('rain dip leaves a diving keeper to collision and save planners',{
   skip:!existsSync(new URL('../sim-qa/match.mjs',import.meta.url)) && 'requires the integrated simulation'
 },async()=>{

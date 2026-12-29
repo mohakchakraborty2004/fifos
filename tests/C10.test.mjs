@@ -1,6 +1,8 @@
 import test from 'node:test'
+import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
-import { evaluateFouls } from '../discipline/index.mjs'
+import { restartPosition } from '../pitch/index.mjs'
+import { evaluateFouls, finalizeSanctions } from '../discipline/index.mjs'
 
 const point = (x, z = 0) => ({ x, z })
 const ball = (x, z = 0) => ({ x, y: 0.11, z })
@@ -29,7 +31,7 @@ function tick(s, evidence = [], touches = []) {
     s.ball.pos = t.pos
     s.ball.heldBy = t.kind === 'catch' ? t.playerId : null
   }
-  return evaluateFouls(s, { dt: 1 / 60, prevBall, evidence, touches, contacts: [],
+  return evaluateFouls(s, { dt: 1 / 60, disciplineEnabled: true, prevBall, evidence, touches, contacts: [],
     emit: () => assert.fail('referee emits events'), rng: () => assert.fail('unexpected RNG') })
 }
 
@@ -289,7 +291,7 @@ test('the final five seconds of keeper control count down, with no expiry at exa
       else assert.deepEqual(s.discipline.countdown, { kind: 'keeper', team: 1, seconds: Math.ceil((480 - i) / 60) })
     }
     const d = tick(s)
-    assert.deepEqual(d.restart, { team: 0, kind: 'corner', pos: point(52.5 * sign, -34) })
+    assert.deepEqual(d.restart, { team: 0, kind: 'corner', pos: point(52 * sign, -33.5) })
     assert.deepEqual(d.cards, [])
     assert.equal(s.ball.heldBy, 'K')
   }
@@ -322,7 +324,7 @@ test('only a signalled restart delay starts five seconds, yielding a throw or ne
     assert.equal(s.discipline.countdown.seconds, 1)
     const d = tick(s)
     const expected = kind === 'throw' ? { kind, team: 1, pos } :
-      { kind: 'corner', team: 1, pos: point(-52.5, -34) }
+      { kind: 'corner', team: 1, pos: point(-52, -33.5) }
     assert.deepEqual(d.restart, expected)
     assert.deepEqual(d.cards, [])
   }
@@ -418,3 +420,285 @@ test('a predicted ball-first contact needs a matching touch before the opponent 
   assert.equal(tick(s, [e], [touch('B', 'tackle', 0.6, ball(0))]).reason, 'careless challenge')
   assert.equal(e.ballFirst, true)
 })
+
+function penalty(phase = 'live') {
+  return match({ phase, attack: [1, -1],
+    lastRestart: { kind: 'penalty', team: 1, takerId: 'B', pos: point(-41.5),
+      otherTouched: false, tick: 1, t: 0.1 },
+    shootout: phase === 'shootout' ? { team: 1, takerId: 'B', attempt: 2 } : null })
+}
+
+test('retakes preserve the taker and direction, including extended penalties and shootouts', () => {
+  for (const phase of ['live', 'shootout']) {
+    const s = penalty(phase)
+    s.penaltyExtended = phase === 'live'
+    const before = structuredClone(s)
+    const d = tick(s, [{ type: 'penaltyRetake', reason: 'encroachment', playerId: 'H' }])
+    assert.deepEqual(d, { type: 'restart', team: 1, t: 0.1, playerId: 'H', reason: 'encroachment',
+      cards: [], restart: { kind: 'penalty', team: 1, takerId: 'B',
+        pos: point(phase === 'shootout' ? 41.5 : -41.5) } })
+    assert.deepEqual(s.lastRestart, before.lastRestart)
+    assert.deepEqual(s.shootout, before.shootout)
+    assert.equal(s.penaltyExtended, before.penaltyExtended)
+  }
+})
+
+test('retakes require a penalty, resolved evidence and the current attempt', () => {
+  const report = { type: 'penaltyRetake', reason: 'encroachment', t: 0.2 }
+  assert.equal(tick(match(), [report]), null)
+  assert.equal(tick(penalty(), [{ type: 'encroachment', t: 0.2 }]), null)
+  assert.equal(tick(penalty(), [{ ...report, t: -0.05 }]), null)
+  assert.equal(tick(penalty('shootout'), [{ ...report, attempt: 1 }]), null)
+  const preparing = penalty('shootout')
+  preparing.restart = preparing.lastRestart
+  assert.equal(tick(preparing, [report]).restart.takerId, 'B')
+  const d = tick(penalty('shootout'), [{ ...report, attempt: 2 }])
+  assert.equal(d.t, 0.2)
+  assert.equal(d.restart.kind, 'penalty')
+})
+
+test('extra time accepts fouls, shootouts only accept penalty rulings', () => {
+  const dangerous = challenge({ dangerous: true })
+  assert.equal(tick(match({ phase: 'extra' }), [dangerous]), null)
+  assert.deepEqual(colors(tick(match({ period: 3 }), [dangerous])), ['red'])
+  assert.equal(tick(penalty('shootout'), [dangerous]), null)
+})
+
+test('finalizeSanctions adds a delayed caution once to a goal, respecting the crossing time', () => {
+  const goal = { type: 'goal', team: 0, t: 0.5, reason: 'goal' }
+  for (const t of [0.2, 0.7]) {
+    const s = match({ possession: 0 })
+    const advantage = tick(s, [challenge({ reckless: true, t })])
+    assert.equal(finalizeSanctions(s, advantage, {}), advantage)
+    assert.equal(finalizeSanctions(s, null, {}), null)
+    assert.ok(s.advantage)
+    const ruling = finalizeSanctions(s, goal, {})
+    if (t < goal.t) assert.deepEqual(colors(ruling), ['yellow'])
+    else assert.equal(ruling, goal)
+    assert.equal(s.advantage, null)
+    assert.equal(finalizeSanctions(s, ruling, {}), ruling)
+    s.phase = 'goal'
+    assert.equal(tick(s), null)
+  }
+})
+
+test('settlement waives DOGSO for a resulting goal and flushes prior cautions on a line restart', () => {
+  const s = match({ possession: 0 })
+  tick(s, [challenge({ dogso: true, clearChance: true })])
+  const goal = { type: 'goal', team: 0, reason: 'goal', t: 0.8 }
+  assert.equal(finalizeSanctions(s, goal, {}), goal)
+  tick(s, [challenge({ reckless: true })])
+  s.tick += 120
+  assert.equal(tick(s), null)
+  const out = { type: 'restart', team: 1, reason: 'goalLine', t: 0.1,
+    restart: { kind: 'goalKick', team: 1, pos: point(47.06, 3.66) } }
+  assert.deepEqual(colors(finalizeSanctions(s, out, {})), ['yellow'])
+  assert.equal(finalizeSanctions(s, out, {}), out)
+})
+
+test('C12 end-of-tick signal expires once at +300 and a fresh award resets the timer', () => {
+  for (const kind of ['throw', 'goalKick']) {
+    const s = match({ phase: 'restart', restart: { kind, team: 0, pos: point(-49, -34), preparedTick: 1 } })
+    const signal = [{ type: 'delay', t: 1 }]
+    assert.equal(tick(s, signal), null)
+    for (let elapsed = 1; elapsed < 300; elapsed++) {
+      assert.equal(tick(s, elapsed === 100 ? signal : []), null)
+      assert.equal(s.discipline.countdown.seconds, 5 - Math.floor(elapsed / 60))
+    }
+    const d = tick(s)
+    assert.equal(d.t, 1)
+    assert.equal(d.restart.team, 1)
+    assert.equal(d.restart.kind, kind === 'throw' ? 'throw' : 'corner')
+    assert.equal(s.discipline.delay, null)
+    s.restart = { ...d.restart, preparedTick: s.tick + 1 }
+    assert.equal(tick(s), null)
+    assert.equal(s.discipline.countdown, null)
+  }
+  const s = match({ phase: 'restart', restart: { kind: 'throw', team: 0, pos: point(12, -34), preparedTick: 1 } })
+  tick(s, [{ type: 'delay', t: 1 }])
+  s.tick = 300
+  s.restart = { ...s.restart, preparedTick: 301 }
+  assert.equal(tick(s), null)
+  assert.equal(s.discipline.delay, null)
+})
+
+test('finalization preserves restart, score and existing cards, and ignores unresolved play', () => {
+  const s = match({ possession: 0 })
+  tick(s, [challenge({ reckless: true })])
+  const pending = structuredClone(s.advantage)
+  const play = { type: 'play', team: 0, reason: 'continue' }
+  assert.equal(finalizeSanctions(s, play, {}), play)
+  assert.deepEqual(s.advantage, pending)
+  const decision = { type: 'restart', team: 1, reason: 'touchline', t: 0.7,
+    restart: { kind: 'throw', team: 1, pos: point(9, 34) }, cards: [pending.delayed] }
+  const before = structuredClone(decision)
+  assert.deepEqual(finalizeSanctions(s, decision, {}), before)
+  assert.deepEqual(decision, before)
+  assert.deepEqual(s.score, [0, 0])
+  assert.equal(s.restart, null)
+})
+
+test('earlier offside retains a prior caution but excludes a later losing foul', () => {
+  const s = match({ possession: 0 })
+  tick(s, [challenge({ reckless: true })])
+  const later = tick(s, [challenge({ dangerous: true, t: 0.7 })])
+  assert.deepEqual(colors(later), ['yellow', 'red'])
+  const offside = { type: 'restart', team: 1, t: 0.2, reason: 'offside',
+    restart: { kind: 'indirect', team: 1, pos: point(30) } }
+  const d = finalizeSanctions(s, offside, {})
+  assert.deepEqual(colors(d), ['yellow'])
+  assert.deepEqual(d.restart, offside.restart)
+  assert.equal(finalizeSanctions(s, d, {}), d)
+})
+
+test('lastRestart identifies a throw-in on first live tick, ignoring stale metadata for distribution', () => {
+  const s = match({ lastRestart: { kind: 'throw', tick: 1, t: 0, team: 1, takerId: 'B' } })
+  tick(s, [], [touch('B', 'throw')])
+  assert.equal(tick(s, [], [touch('K', 'catch')]).reason, 'teammate throw-in')
+  const live = match({ lastRestart: s.lastRestart, tick: 10 })
+  tick(live, [], [touch('K', 'throw')])
+  assert.equal(live.discipline.delivery, null)
+})
+
+test('C12 throw-in travelling outside the field keeps its provenance until entry', () => {
+  const s = match({ phase: 'restart', restart: { kind: 'throw', team: 1, pos: point(43, 34),
+    takerId: 'B', released: true } })
+  tick(s, [], [touch('B', 'throw')])
+  tick(s)
+  s.lastRestart = { ...s.restart, tick: 1, t: 0 }
+  s.restart = null
+  s.phase = 'live'
+  assert.equal(tick(s, [], [touch('K', 'catch')]).reason, 'teammate throw-in')
+})
+
+test('the pending penalty takes precedence over a stale award to the opposite team', () => {
+  for (const phase of ['restart', 'shootout']) {
+    const s = penalty(phase)
+    s.restart = { kind: 'penalty', team: 0, pos: point(41.5), takerId: 'A', preparedTick: 1 }
+    if (s.shootout) Object.assign(s.shootout, { team: 0, takerId: 'A' })
+    const before = structuredClone(s)
+    const d = tick(s, [{ type: 'penaltyRetake', reason: 'encroachment', t: 0.3, playerId: 'B' }])
+    assert.deepEqual(d.restart, { kind: 'penalty', team: 0, pos: point(41.5), takerId: 'A' })
+    assert.equal(d.team, 0)
+    assert.equal(d.t, 0.3)
+    assert.deepEqual(s.shootout, before.shootout)
+    assert.deepEqual(s.restart, before.restart)
+    assert.deepEqual(s.lastRestart, before.lastRestart)
+    assert.deepEqual(s.score, [0, 0])
+  }
+})
+
+test('seed 20260025 and mirrored delays use the pitch anchor closest to the keeper or goal kick', () => {
+  for (const x of [48, -48]) for (const z of [6, -6]) {
+    const s = match({ seed: 20260025 })
+    const team = x > 0 ? 1 : 0
+    const keeper = s.players.find(p => p.team === team && p.position === 'GK')
+    keeper.pos = point(x, z)
+    s.ball.pos = ball(x, z)
+    s.ball.heldBy = keeper.id
+    for (let i = 0; i < 480; i++) assert.equal(tick(s), null)
+    const d = tick(s)
+    assert.equal(s.tick, 481)
+    const pos = restartPosition('corner', keeper.pos)
+    assert.deepEqual(pos, point(Math.sign(x) * 52, Math.sign(z) * 33.5))
+    assert.deepEqual(d.restart, { kind: 'corner', team: 1 - team, pos })
+    assert.deepEqual(s.score, [0, 0])
+
+    const restart = { kind: 'goalKick', team, pos: restartPosition('goalKick', keeper.pos) }
+    const waiting = match({ phase: 'restart', restart })
+    tick(waiting, [{ type: 'delay', t: 1 }])
+    waiting.tick = 300
+    assert.deepEqual(tick(waiting).restart, d.restart)
+  }
+})
+
+test('keeper handling uses ball overlap, player foul locations remain points', () => {
+  for (const sign of [-1, 1]) {
+    const s = match({ attack: [sign, -sign] })
+    for (const [x, z] of [[52.61, 0], [35.9, 0], [42, 20.26], [35.94, 20.22]]) {
+      assert.equal(tick(s, [], [touch('K', 'catch', 0.3, ball(x * sign, z))]), null)
+      assert.equal(tick(s), null)
+    }
+    s.ball.pos = ball(35.91 * sign, 20.25)
+    assert.equal(tick(s).restart.kind, 'direct') // diagonal distance exceeds the radius
+    s.ball.pos = ball(52.62 * sign)
+    assert.equal(tick(s), null) // wholly out, for C11
+    const ordinary = tick(match({ attack: [sign, -sign] }), [challenge({ pos: point(35.94 * sign) })])
+    assert.equal(ordinary.restart.kind, 'direct')
+  }
+})
+
+// Cross-module checks run when the corresponding FIFOS components are present.
+const requires = (...paths) => ({
+  skip: paths.every(path => existsSync(new URL('../' + path, import.meta.url))) ? false : 'requires the combined tree'
+})
+
+test('B02 and C11 distinguish overlapping saves, outside handling and a whole-ball goal',
+  requires('ball/index.mjs', 'referee/index.mjs'), async () => {
+    const { stepBall } = await import('../ball/index.mjs')
+    const { decide } = await import('../referee/index.mjs')
+    for (const kind of ['catch', 'parry']) for (const x of [52.4, 52.45, 35.6, 35.75]) {
+      const s = match({ tick: 1 })
+      s.players[2].id = 'VGR-ave'
+      s.ball.pos = { x, y: 1, z: 0 }
+      s.ball.vel = { x: 24, y: 0, z: 0 }
+      s.ball.spin = { x: 0, y: 0, z: 0 }
+      const glove = { id: 'glove', team: 1, playerId: 'VGR-ave', kind, t: 0, radius: 0.1,
+        pos: { x: x + 0.4, y: 1, z: 0 }, vel: { x: 0, y: 0, z: 0 }, save: true }
+      const ctx = { dt: 1/60, disciplineEnabled: true, contacts: [glove], touches: [],
+        evidence: [], prevBall: { ...s.ball.pos }, emit() {} }
+      stepBall(s, ctx)
+      const foul = evaluateFouls(s, ctx)
+      const d = finalizeSanctions(s, decide(s, ctx, null, foul), ctx)
+      if (x === 52.45) {
+        assert.equal(foul, null)
+        assert.equal(d.type, 'goal')
+      } else if (x === 35.6 && kind === 'parry') {
+        assert.equal(d.reason, 'handball')
+        assert.equal(d.restart.kind, 'direct')
+      } else {
+        assert.equal(d, null)
+        if (x === 35.6) assert.equal(ctx.touches.length, 0) // B02 rejects the catch
+        else assert.equal(ctx.touches[0].kind, kind)
+        if (x === 52.4) {
+          assert.ok(Math.abs(ctx.touches[0].pos.x - 52.59) < 0.00001)
+          assert.ok(Math.abs(ctx.touches[0].t - 0.475613) < 0.00001)
+        }
+      }
+    }
+  })
+
+test('C11 goal carries a single prior reckless caution into B12 before the phase change',
+  requires('match/index.mjs', 'contracts/samples.mjs', 'referee/index.mjs'), async () => {
+    const { samples } = await import('../contracts/samples.mjs')
+    const { createMatch, stepMatch } = await import('../match/index.mjs')
+    const { decide } = await import('../referee/index.mjs')
+    const { live } = samples()
+    const s = Object.assign(createMatch(live), live)
+    const offender = s.players.find(p => p.team === 1 && p.position === 'DF')
+    const e = challenge({ playerId: offender.id, victimId: s.selected[0], reckless: true })
+    const ctx = { dt: 1/60, disciplineEnabled: true, touches: [], evidence: [e], path: [],
+      prevBall: s.ball.pos, emit(type, data) { s.events.push({ type, tick: s.tick, ...data }) } }
+    function run() {
+      const candidate = evaluateFouls(s, ctx)
+      const ruling = decide(s, ctx, null, candidate)
+      const decision = finalizeSanctions(s, ruling, ctx)
+      stepMatch(s, decision, ctx)
+      s.tick++
+      return decision
+    }
+    assert.equal(run().type, 'advantage')
+    assert.equal(offender.yellow, 0)
+    assert.ok(s.advantage)
+    ctx.evidence = []
+    ctx.path = [{ t: 0, pos: ball(52.5) }, { t: 1, pos: ball(52.72) }]
+    const goal = run()
+    assert.equal(goal.type, 'goal')
+    assert.deepEqual(colors(goal), ['yellow'])
+    assert.equal(s.advantage, null)
+    assert.equal(s.phase, 'goal')
+    assert.deepEqual(s.score, [1, 0])
+    assert.equal(run(), null)
+    assert.equal(offender.yellow, 1)
+    assert.equal(s.events.filter(e => e.type === 'card').length, 1)
+  })

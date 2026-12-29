@@ -1,20 +1,25 @@
+import { restartPosition } from '../pitch/index.mjs'
 import { classify } from './offences.mjs'
 import { handling, restartDelay } from './handling.mjs'
 
 /**
- * @import {Team, Card, Context, Touch, Decision, State} from '../contracts/index.mjs'
+ * @import {Team, Card, Context, Touch, Decision, State, Restart} from '../contracts/index.mjs'
  * @typedef {Decision & {t:number, cards:Card[], offenceReason?:string, offenceTick?:number}} Call
  * @typedef {{decision:Call, delayed?:Card|null, clearChance?:boolean, advantage?:boolean}} Foul
  * @typedef {{team:Team, playerId?:string, tick:number, t:number, decision:Call, delayed:Card|null, shot:boolean}} Pending
  * @typedef {object} Memory
  * @property {Card[]} cards
+ * @property {{t:number,cards:Card[]}} [submitted] Deferred cards carried by a candidate until arbitration
  * @property {{kind:string,team:Team,seconds:number}|null} [countdown]
- * @property {{kind:string,team:Team,start:number}|null} [delay]
+ * @property {{kind:string,team:Team,start:number,preparedTick:number|null,x:number,z:number}|null} [delay]
  * @property {{id:string,start:number}|null} [control]
  * @property {string|null} [released]
  * @property {Team|null} [throwTeam]
  * @property {{playerId:string, team:Team, throwIn:boolean, targetId:string|null}|null} [delivery]
- * @typedef {State & {discipline?:Memory, advantage:Pending|null}} Match
+ * @typedef {State & {discipline?:Memory, advantage:Pending|null,
+ *   lastRestart?:(Restart & {tick:number,t:number})|null,
+ *   shootout?:{team:Team,takerId:string,attempt:number}|null}} Match
+ * @typedef {{type?:string,playerId?:string,t?:number,reason?:string,attempt?:number}} PenaltyReport
  */
 
 const WINDOW_SECONDS = 2
@@ -39,6 +44,9 @@ function withDismissals(s, cards) {
 
 /** @param {Match} s @param {Memory} m @param {Call} decision */
 function stop(s, m, decision) {
+  // A line crossing or offside can still beat this candidate. Only earlier
+  // sanctions survive that case, never the losing challenge's own cards.
+  if (m.cards.length) m.submitted = { t: decision.t, cards: m.cards }
   decision.cards = withDismissals(s, [...m.cards, ...decision.cards])
   m.cards = []
   s.advantage = null
@@ -56,22 +64,56 @@ function played(s, m, pending) {
 function deadBall(s, ctx, m) {
   if (s.advantage) played(s, m, s.advantage)
   m.control = m.released = null
-  m.delivery = null
+  // A throw can spend several ticks in flight before crossing the touchline.
+  if (s.restart?.kind !== 'throw' || !('released' in s.restart) || !s.restart.released) m.delivery = null
   const delay = restartDelay(s, ctx, m)
   if (delay) return stop(s, m, delay)
+  if (s.restart?.kind === 'penalty' && (s.phase === 'restart' || s.phase === 'shootout')) {
+    for (const e of ctx.evidence) {
+      const penalty = retake(s, e)
+      if (penalty) return stop(s, m, penalty)
+    }
+  }
   if (!m.cards.length) return null
   const { playerId } = m.cards[0]
   const team = s.players.find(p => p.id === playerId)?.team ?? 0
   return stop(s, m, { type: 'card', team, playerId, reason: 'delayed sanction', t: 0, cards: [] })
 }
 
+/**
+ * C11 accepts an ordinary penalty restart for a retake. Require a resolved
+ * infringement, since encroachment alone does not determine the outcome.
+ * @param {Match} s @param {PenaltyReport} e @returns {Call|null}
+ */
+function retake(s, e) {
+  if (e.type !== 'penaltyRetake') return null
+  const shootout = s.phase === 'shootout'
+  const origin = s.lastRestart
+  // A pre-kick infringement belongs to the current award, even when the last
+  // completed restart was a penalty at the other end.
+  const current = s.restart?.kind === 'penalty' ? s.restart : null
+  const previous = origin?.kind === 'penalty' ? origin : null
+  const kick = current ?? (shootout ? s.shootout : previous)
+  if (!kick || (e.attempt != null && e.attempt !== s.shootout?.attempt)) return null
+  const { team } = kick
+  const takerId = kick.takerId ?? (shootout ? s.shootout?.takerId : undefined)
+  const t = e.t ?? (!current && origin?.tick === s.tick ? origin.t : 0)
+  if (!Number.isFinite(t) || t < 0 || t > 1) return null
+  const pos = restartPosition('penalty', { x: shootout ? 1 : s.attack[team], z: 0 })
+  return { type: 'restart', team, reason: e.reason ?? 'encroachment', t, cards: [],
+    ...(e.playerId && { playerId: e.playerId }),
+    restart: { kind: 'penalty', team, pos, ...(takerId && { takerId }) } }
+}
+
 /** @param {Match} s @param {Context} ctx @param {Memory} m @param {Touch[]} touches */
 function firstOffence(s, ctx, m, touches) {
-  const keeper = handling(s, ctx, m, touches)
+  const shootout = s.phase === 'shootout'
+  const keeper = shootout ? null : handling(s, ctx, m, touches)
   /** @type {Foul|null} */
   let first = keeper ? { decision: keeper, advantage: false } : null
   for (const e of ctx.evidence) {
-    const foul = classify(s, ctx, e)
+    const penalty = retake(s, e)
+    const foul = penalty ? { decision: penalty, advantage: false } : shootout ? null : classify(s, ctx, e)
     if (!foul) continue
     const a = foul.decision
     const b = first?.decision
@@ -102,8 +144,8 @@ function canContinue(s, m, foul, shot) {
 
 /**
  * Evaluate once per tick after ball physics, including during stoppages.
- * The referee arbitrates the returned fraction against lines and offside,
- * applies the returned cards once and owns all event emission.
+ * C11 arbitrates the returned fraction against lines and offside.
+ * Lifecycle applies the winning cards and emits the official events.
  * @param {State} state
  * @param {Context} ctx
  * @returns {Decision|null}
@@ -113,7 +155,8 @@ export function evaluateFouls(state, ctx) {
   /** @type {Memory} */
   const m = s.discipline ??= { cards: [] }
   m.countdown = null
-  if (s.phase !== 'live') return deadBall(s, ctx, m)
+  delete m.submitted
+  if (s.restart || (s.phase !== 'live' && s.phase !== 'shootout')) return deadBall(s, ctx, m)
   m.delay = null
   const touches = ctx.touches.length > 1 ? [...ctx.touches].sort((a, b) => a.t - b.t) : ctx.touches
   const foul = firstOffence(s, ctx, m, touches)
@@ -139,4 +182,42 @@ export function evaluateFouls(state, ctx) {
   if (!canContinue(s, m, foul, shot)) return stop(s, m, decision)
   s.advantage = { team, playerId, tick: s.tick, t, decision, delayed: delayed ?? null, shot }
   return { type: 'advantage', team, playerId, reason, t, cards: [] }
+}
+
+/**
+ * Attach outstanding sanctions after C11 chooses the one ruling and before
+ * lifecycle clears advantage. Do not book a player for a later, void foul.
+ * @template {(Decision & {penaltyComplete?:boolean}) | {type:'miss',team:Team,t?:number,cards?:Card[]} | null} D
+ * @param {State} state @param {D} ruling @param {Context} ctx @returns {D}
+ */
+export function finalizeSanctions(state, ruling, ctx) {
+  const s = /** @type {Match} */ (state)
+  const m = s.discipline
+  if (!m || !ruling) return ruling
+  const resolved = ruling.type === 'goal' || ruling.type === 'restart' || ruling.type === 'miss' ||
+    (ruling.type === 'card' && ruling.restart) || ruling.penaltyComplete
+  if (!resolved) return ruling
+  if (m.submitted && (ruling.t ?? 1) < m.submitted.t - 1e-12) m.cards.push(...m.submitted.cards)
+  delete m.submitted
+  const pending = s.advantage
+  if (pending) {
+    const inPlay = pending.tick < s.tick || pending.t <= (ruling.t ?? 1) + 1e-12
+    const scored = ruling.type === 'goal' && ruling.team === pending.team
+    if (inPlay && pending.delayed && !(scored && pending.delayed.reason === 'DOGSO')) {
+      m.cards.push(pending.delayed)
+    }
+    s.advantage = null
+  }
+  if (!m.cards.length) return ruling
+  const cards = withDismissals(s, m.cards)
+  m.cards = []
+  // C11 may have carried a sanction into its ruling. Consume one match at a
+  // time so two distinct cautions for the same player remain two cautions.
+  const existing = [...(ruling.cards ?? [])]
+  for (const card of cards) {
+    const index = existing.findIndex(c => c.playerId === card.playerId &&
+      c.color === card.color && c.reason === card.reason)
+    if (index >= 0) existing.splice(index, 1)
+  }
+  return { ...ruling, cards: [...cards, ...existing] }
 }

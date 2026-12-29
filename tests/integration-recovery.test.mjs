@@ -35,6 +35,7 @@ test('overlapping reload retries the same credential until the first socket clos
   assert.ok((await saved(next))?.token === first.token)
   await original.close()
   assert.equal(await code(next),room)
+  await next.waitForFunction(()=>JSON.parse(sessionStorage.getItem('fifos.recovery.v1'))?.until===null)
   const restored = await saved(next)
   assert.equal(restored.seat,first.seat)
   assert.equal(restored.until,null)
@@ -87,6 +88,253 @@ test('expiry between failed dials restarts unseated lobby connectivity without a
   await page.waitForFunction(() => window.dials.at(-1).readyState === WebSocket.OPEN,null,{timeout:5000})
   assert.notEqual(await create(page),first)
   assert.equal((await saved(page)).until,null)
+})
+
+test('a late resume welcome and its queued room cannot reclaim an expired tab',options,async t=>{
+  const browser = await launch(t)
+  const page = await browser.newPage()
+  const now = Date.now()
+  await page.clock.install({time:new Date(now)})
+  await page.addInitScript(()=>{
+    window.dials = []
+    window.held = []
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args)
+        window.dials.push(this)
+        this.addEventListener('message',e=>{
+          if (this!==window.dials[1]) return
+          const msg = JSON.parse(e.data)
+          if (msg.type==='pong') return
+          window.held.push({type:msg.type,deliver:()=>this.onmessage(e)})
+          e.stopImmediatePropagation()
+        })
+      }
+    }
+  })
+  await page.goto(url)
+  const first = await create(page)
+  await page.clock.pauseAt(new Date(now+10000))
+  await page.evaluate(()=>new Promise(resolve=>{
+    window.dials[0].addEventListener('close',()=>resolve())
+    window.dials[0].close()
+  }))
+  // Open the retry just before expiry, inside its own heartbeat interval.
+  await page.clock.fastForward(44900)
+  await page.waitForFunction(()=>window.held.some(m=>m.type==='lobby'))
+  assert.ok(await page.evaluate(()=>window.held[0].type==='welcome' && window.dials[1].readyState===1))
+  await page.clock.fastForward(100)
+  await page.clock.resume()
+  await page.evaluate(()=>window.held.forEach(m=>m.deliver()))
+  assert.equal(await saved(page),null)
+  await button(page,'Create Room').waitFor({timeout:3000})
+  await page.waitForFunction(()=>window.dials[1].readyState===3 && window.dials[2]?.readyState===1)
+  assert.notEqual(await create(page),first)
+  await button(page,'Cancel room').click()
+  await button(page,'Confirm leave').click()
+  await button(page,'Create Room').waitFor()
+  assert.equal(await saved(page),null)
+})
+
+async function conflict(token) {
+  const {WebSocket} = await import('ws')
+  return new Promise((resolve,reject)=>{
+    const ws = new WebSocket(new URL('/ws',url))
+    ws.onerror = reject
+    ws.onopen = ()=>ws.send(JSON.stringify({v:1,type:'resume',token}))
+    ws.onmessage = ({data})=>{ws.close(); resolve(JSON.parse(data).code)}
+  })
+}
+
+test('lost swap and rematch welcomes restore the right owner and retire both old credentials',{
+  ...options,timeout:45000
+},async t=>{
+  const browser = await launch(t)
+  const [creator,guest] = await Promise.all([browser.newPage(),browser.newPage()])
+  const pages = [creator,guest]
+  for (const page of pages) {
+    page.setDefaultTimeout(10000)
+    await page.addInitScript(()=>{
+      window.receipts = []
+      window.errors = []
+      window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+          super(...args)
+          window.socket = this
+          this.addEventListener('message',e=>{
+            if (this.retired) return e.stopImmediatePropagation()
+            const msg = JSON.parse(e.data)
+            if (msg.type==='welcome' && window.dropWelcome) {
+              window.dropWelcome = false
+              this.retired = true
+              this.close()
+              return e.stopImmediatePropagation()
+            }
+            if (msg.type==='welcome') this.pending = msg
+            if (msg.type==='resumed') window.receipts.push(msg.resumeId===this.sent)
+            // The final in-flight input can arrive just after the whistle.
+            if (msg.type==='error' && !(msg.code==='NOT_PLAYING' && window.view?.phase==='fulltime'))
+              window.errors.push(msg.code)
+            if (msg.room) window.room = msg.room
+            if (msg.state) window.view = msg.state
+            if (msg.patch) Object.assign(window.view,msg.patch)
+          })
+        }
+        send(data) {
+          const msg = JSON.parse(data)
+          if (msg.type==='resumed') {
+            const saved = JSON.parse(sessionStorage.getItem('fifos.recovery.v1'))
+            if (saved?.seat===this.pending.seat && saved.token===this.pending.token &&
+                msg.resumeId===this.pending.resumeId) this.sent = msg.resumeId
+          }
+          super.send(data)
+        }
+      }
+    })
+  }
+  await Promise.all(pages.map(page=>page.goto(url)))
+  const room = await create(creator)
+  await button(guest,'Join Room').click()
+  await guest.getByLabel('Room code').fill(room)
+  await guest.getByLabel('Nickname').fill('Leo')
+  await button(guest,'Join Room').click()
+  await creator.waitForFunction(()=>window.room?.paired)
+  const before = await Promise.all(pages.map(saved))
+  async function checkRotation(n,previous) {
+    for (const [i,page] of pages.entries()) {
+      await page.waitForFunction(n=>window.receipts.length===n || window.errors.length,n)
+      assert.deepEqual(await page.evaluate(()=>window.errors),[])
+      assert.ok(await page.evaluate(()=>window.receipts.every(Boolean)))
+      const current = await saved(page)
+      assert.ok(current.token!==previous[i].token)
+      assert.equal(current.seat,1-i)
+      assert.equal(current.until,null)
+      assert.deepEqual(await page.evaluate(seat=>[window.room.code,window.room.hostSeat,
+        window.room.seats[seat].nickname],current.seat),[room,1,i?'Leo':'Nora'])
+      assert.equal(await conflict(previous[i].token),'INVALID_TOKEN')
+    }
+  }
+  await creator.evaluate(()=>{window.dropWelcome=true})
+  await button(creator,'Swap sides').click()
+  await button(guest,'Accept swap').click()
+  await checkRotation(1,before)
+  const swapped = await Promise.all(pages.map(saved))
+  // Use the short loopback halves, then take both kickoffs from the keyboard.
+  await creator.evaluate(()=>window.socket.send(JSON.stringify({v:1,type:'settings',settings:{halfSeconds:1}})))
+  await guest.waitForFunction(()=>window.room.settings.halfSeconds===1)
+  await button(creator,'Ready').click()
+  await button(guest,'Ready').click()
+  for (const [index,page] of [guest,creator].entries()) {
+    await page.waitForFunction(period=>window.view?.phase==='kickoff' &&
+      window.view.period===period,index+1)
+    await page.locator('#field:focus').waitFor()
+    await page.keyboard.press('KeyJ',{delay:120})
+  }
+  await button(creator,'Rematch').waitFor()
+  const match = await creator.evaluate(()=>window.view.matchId)
+  await guest.evaluate(()=>{window.dropWelcome=true})
+  await button(creator,'Rematch').click()
+  await button(guest,'Rematch').click()
+  await checkRotation(2,swapped)
+  for (const page of pages) await page.waitForFunction(match=>window.view.matchId!==match,match)
+  assert.equal(await creator.evaluate(()=>window.view.matchId),await guest.evaluate(()=>window.view.matchId))
+})
+
+for (const [loss,title] of [
+  ['receipt','reload keeps the original deadline and credential after outbound receipts are lost'],
+  ['allEchoes','losing every receipt echo does not evict a healthy resumed seat'],
+  ['firstEcho','a lost first receipt echo is retried and a later disconnect gets fresh grace']
+]) test(title,options,async t=>{
+  const browser = await launch(t)
+  const page = await browser.newPage()
+  const now = Date.now()
+  await page.clock.install({time:new Date(now)})
+  await page.addInitScript(loss=>{
+    window.dials = []
+    window.echoes = 0
+    window.lost = 0
+    window.WebSocket = class extends WebSocket {
+      constructor(...args) {
+        super(...args)
+        window.dials.push(this)
+        this.addEventListener('message',e=>{
+          if (JSON.parse(e.data).type==='resumed') {
+            window.echoes++
+            if (loss==='allEchoes' || (loss==='firstEcho' && window.echoes===1)) e.stopImmediatePropagation()
+          }
+        })
+      }
+      send(data) {
+        const msg = JSON.parse(data)
+        if (msg.type==='resumed' && loss==='receipt' && this===window.dials[1]) {
+          window.lost++
+          return
+        }
+        if (msg.type==='resume') {
+          const saved = JSON.parse(sessionStorage.getItem('fifos.recovery.v1'))
+          window.retry = {until:saved.until,stored:msg.token===saved.token}
+        }
+        super.send(data)
+      }
+    }
+  },loss)
+  await page.goto(url)
+  const first = await create(page)
+  const original = await saved(page)
+  await page.clock.pauseAt(new Date(now+10000))
+  await page.evaluate(()=>new Promise(resolve=>{
+    window.dials[0].addEventListener('close',()=>resolve())
+    window.dials[0].close()
+  }))
+  await page.clock.fastForward(250)
+  await page.waitForFunction(()=>window.echoes===1 || window.lost===1)
+  const pending = await saved(page)
+  assert.ok(pending.until)
+  // The host limits duplicate echoes on its own monotonic clock.
+  await new Promise(resolve=>setTimeout(resolve,300))
+  await page.clock.fastForward(2000)
+  if (loss==='receipt') {
+    assert.ok(await page.evaluate(()=>window.lost>1))
+    assert.equal((await saved(page)).until,pending.until)
+    await page.clock.resume()
+    await page.reload()
+    await page.waitForFunction(()=>window.echoes===1)
+    assert.deepEqual(await page.evaluate(()=>window.retry),{until:pending.until,stored:true})
+    assert.equal(await code(page),first)
+    assert.equal((await saved(page)).until,null)
+    assert.equal(await conflict(original.token),'INVALID_TOKEN')
+    assert.equal(await conflict(pending.token),'INVALID_TOKEN')
+    return
+  }
+  if (loss==='firstEcho') {
+    await page.waitForFunction(()=>window.echoes>=2,null,{timeout:3000})
+    assert.equal((await saved(page)).until,null)
+  }
+  await page.clock.fastForward(pending.until+750-await page.evaluate(()=>Date.now()))
+  await page.clock.resume()
+  assert.equal(await code(page),first)
+  assert.ok((await saved(page)).token!==original.token)
+  assert.equal(await conflict(original.token),'INVALID_TOKEN')
+  assert.ok(await page.evaluate(()=>window.dials.length===2 && window.dials[1].readyState===1))
+  if (loss==='firstEcho') {
+    const now = await page.evaluate(()=>Date.now())
+    assert.ok(now>pending.until)
+    await page.evaluate(()=>new Promise(resolve=>{
+      window.dials[1].addEventListener('close',()=>resolve())
+      window.dials[1].close()
+    }))
+    assert.ok((await saved(page))?.until>=now+45000)
+    await page.waitForFunction(()=>window.dials.length===3 && window.echoes>=3)
+    const recovered = await saved(page)
+    assert.equal(recovered.until,null)
+    assert.ok(recovered.token!==pending.token)
+    assert.equal(await code(page),first)
+    assert.equal(await conflict(pending.token),'INVALID_TOKEN')
+  }
+  await button(page,'Cancel room').click()
+  await button(page,'Confirm leave').click()
+  await button(page,'Create Room').waitFor()
+  assert.equal(await saved(page),null)
 })
 
 test('survivor reload keeps a sealed room out of the invite flow and can start fresh',options,async t => {
@@ -541,15 +789,6 @@ test('lost welcomes and a failed receipt recover one live seat within its origin
   assert.ok((await saved(away)).token===restored.token)
   await home.waitForFunction(()=>window.room.seats[1].connected)
 
-  const {WebSocket} = await import('ws')
-  function conflict(token) {
-    return new Promise((resolve,reject)=>{
-      const ws = new WebSocket(new URL('/ws',url))
-      ws.onerror = reject
-      ws.onopen = ()=>ws.send(JSON.stringify({v:1,type:'resume',token}))
-      ws.onmessage = ({data})=>{ws.close(); resolve(JSON.parse(data).code)}
-    })
-  }
   assert.equal(await conflict(original.token),'INVALID_TOKEN')
   assert.equal(await conflict(trace.attempts[3].token),'INVALID_TOKEN')
   assert.equal(await conflict(restored.token),'ALREADY_CONNECTED')

@@ -121,10 +121,10 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
     }
   }
   const responses = [], corrections = [], tickIntervals = []
-  let failure, stopped = false, resuming = false, sync, previousFrame
+  let failure, stopped = false, pendingReceipt, sync, previousFrame
   const client = {
     id, frames: new Map(), events: new Map(), kickAcks: new Map(), phases: new Set(), errors: [],
-    ack: -1, seq: 0, snapshots: 0, welcomes: 0, loads: 0,
+    ack: -1, seq: 0, snapshots: 0, welcomes: 0, receiptEchoes: 0, loads: 0,
     /** @type {State|null} */
     state: null,
     send, command, close, check, report
@@ -200,16 +200,22 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
       const msg = JSON.parse(raw)
       assert.equal(msg.v, 1)
       if (msg.type === 'welcome') {
+        if (client.ended !== undefined) return
         assert.ok(msg.token && typeof msg.token === 'string', 'missing seat credential')
+        assert.ok(msg.seat === 0 || msg.seat === 1, 'invalid seat')
+        if (sync && client.seat !== msg.seat) {
+          sync.dispose()
+          sync = undefined
+        }
         client.seat = msg.seat
         client.token = msg.token
-        if (resuming && msg.resumeId !== undefined) {
+        // A swap or rematch can reissue a provisional credential with a
+        // new receipt ID. Confirm each welcome, even on an existing socket.
+        pendingReceipt = msg.resumeId
+        if (msg.resumeId !== undefined) {
           assert.ok(typeof msg.resumeId === 'string' && msg.resumeId, 'invalid resume receipt ID')
-          // A retry can race a delayed uplink. Count success only after this
-          // socket has sent the receipt for the credential we just stored.
           transmit({ v: 1, type: 'resumed', resumeId: msg.resumeId }, () => { client.welcomes++ })
         } else client.welcomes++
-        resuming = false
         delete msg.token
         delete msg.resumeId
       }
@@ -220,6 +226,13 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
         if (msg.room.phase === 'countdown') client.phases.add('countdown')
       }
       switch (msg.type) {
+        case 'resumed':
+          // Private confirmation, never a sync message or a second welcome.
+          if (client.ended === undefined && pendingReceipt && msg.resumeId === pendingReceipt) {
+            pendingReceipt = undefined
+            client.receiptEchoes++
+          }
+          return
         case 'welcome':
           if (!sync && createSync) sync = createSync({
             send: transmit, seat: msg.seat, onCorrection: metres => corrections.push(metres)
@@ -288,7 +301,6 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
 
   function send(type, fields = {}) {
     check()
-    if (type === 'resume') resuming = true
     transmit({ v: 1, type, ...fields })
   }
 

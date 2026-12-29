@@ -57,9 +57,12 @@ let storage
 try { storage = sessionStorage } catch { /* Private browsing can deny storage. */ }
 const recovery = createRecovery({send:transmit,connect,storage,onStatus(status) {
   if (['rejected','expired','closed','left'].includes(status.type)) clearMatch()
-  // The last failed dial can close while still seated. Expiry cancels the
-  // seat retry, so restart the ordinary lobby connection in that gap.
-  if (status.type === 'expired' && !socket) connect()
+  // A retry can still be open with a welcome in flight. Its queued room
+  // and match packets must never reach the new, unseated lobby.
+  if (status.type === 'expired') {
+    detachSocket()
+    connect()
+  }
   if (status.type === 'reconnecting') {
     lowBudget.interrupt()
     // The lobby owns focus until a resumed match is actually confirmed.
@@ -102,6 +105,10 @@ function leaveRoom() {
   // Cancel pending resume timers and forget this tab's credential. Retire
   // the socket before any queued welcome, close or reconnect callback runs.
   recovery.leave()
+  detachSocket()
+}
+
+function detachSocket() {
   const previous = socket
   socket = null
   previous?.close()
@@ -150,7 +157,7 @@ function connect() {
     }
     // Save and acknowledge a rotated credential before binding this seat.
     if (recovery.receive(msg) === false) return retire()
-    receive(msg)
+    if (socket === ws && msg.type !== 'resumed') receive(msg)
   }
 }
 

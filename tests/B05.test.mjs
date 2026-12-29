@@ -554,7 +554,13 @@ test('reliable events, major snapshots, two votes, fresh rematch tokens and stal
   b.post('rematch')
   const { matchId: next } = a.last('load')
   assert.notEqual(next, matchId)
-  assert.notEqual(a.last('welcome').token, original)
+  assert.ok(a.last('welcome').token !== original)
+  for (const peer of [a, b]) {
+    const { resumeId } = peer.last('welcome')
+    assert.ok(resumeId)
+    peer.post('resumed', { resumeId })
+    assert.ok(peer.last('resumed')?.resumeId === resumeId)
+  }
   a.post('loaded', { matchId: next })
   b.post('loaded', { matchId: next })
   assert.equal(loops.length, 2)
@@ -880,23 +886,235 @@ test('receipts are socket-bound, idempotent and specific to the latest rotation'
   }
 })
 
-test('a swap clears provisional credentials and issues ordinary welcomes', t => {
+for (const transition of ['swap', 'rematch']) {
+  test(`WS: both owners recover after lost ${transition} welcomes`, { timeout: 5000 }, async t => {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/ws' })
+    t.after(() => wss.close())
+    let elapsed = 0
+    const { host, loops, simulation } = setup(t, { monotonicNow: () => elapsed }, wss)
+    await once(wss, 'listening')
+    const dial = () => wirePeer(t, wss.address().port)
+    const a = await dial(), b = await dial()
+    await a.send({ type: 'create', nickname: 'Ada' })
+    const code = a.last('welcome').room.code
+    await b.send({ type: 'join', nickname: 'Bea', code })
+    const owners = [a, b]
+    const before = owners.map(peer => peer.last('welcome'))
+    for (const msg of before) assert.equal(msg.resumeId, undefined)
+    if (transition === 'rematch') {
+      simulation.step = s => { s.tick++; s.phase = 'fulltime' }
+      for (const peer of owners) await peer.send({ type: 'ready', ready: true })
+      const { matchId } = b.last('load')
+      for (const peer of owners) await peer.send({ type: 'loaded', matchId })
+      loops[0].advance(1 / 60)
+    }
+
+    await a.send({ type: transition })
+    // Cut each connection as the host writes the rotated welcome. Neither
+    // browser can learn the new credential or its potentially changed seat.
+    const closed = [...wss.clients].map(socket => {
+      const send = socket.send.bind(socket)
+      socket.send = frame => JSON.parse(frame).type === 'welcome' ? socket.terminate() : send(frame)
+      return once(socket, 'close')
+    })
+    b.socket.send(JSON.stringify({ v: 1, type: transition }))
+    await Promise.all(closed)
+    const fresh = [await dial(), await dial()]
+    const probe = await dial()
+    for (const i of [1, 0]) {
+      const { token } = before[i]
+      await fresh[i].send({ type: 'resume', token })
+      assert.equal(fresh[i].last('error')?.code, undefined)
+      const { seat, room, resumeId } = fresh[i].last('welcome')
+      assert.equal(seat, transition === 'swap' ? 1 - i : i)
+      assert.equal(room.code, code)
+      assert.equal(room.seats[seat].nickname, i === 0 ? 'Ada' : 'Bea')
+      assert.equal(room.hostSeat === seat, i === 0)
+      if (transition === 'rematch') {
+        assert.equal(room.phase, 'loading')
+        assert.equal(fresh[i].last('load').matchId, room.matchId)
+        assert.notEqual(room.matchId, owners[i].last('load').matchId)
+      }
+      await probe.send({ type: 'resume', token })
+      assert.equal(probe.last('error').code, 'ALREADY_CONNECTED')
+      const receipt = { type: 'resumed', resumeId }
+      await fresh[i].send(receipt, receipt)
+      const echoes = fresh[i].frames.filter(m => m.type === 'resumed')
+      assert.equal(echoes.length, 1)
+      assert.deepEqual(Object.keys(echoes[0]).sort(), ['resumeId', 'type', 'v'])
+      assert.ok(echoes[0].v === 1 && echoes[0].resumeId === resumeId)
+      elapsed += 500
+      await fresh[i].send(receipt, receipt)
+      const repeated = fresh[i].frames.filter(m => m.type === 'resumed')
+      assert.equal(repeated.length, 2)
+      assert.ok(repeated[1].resumeId === resumeId)
+      await probe.send({ type: 'resume', token })
+      assert.equal(probe.last('error').code, 'INVALID_TOKEN')
+      const publicFrames = JSON.stringify([room, probe.frames, fresh[1 - i].frames])
+      for (const secret of [token, resumeId, fresh[i].last('welcome').token]) assert.ok(!publicFrames.includes(secret))
+    }
+    const done = [...wss.clients, ...fresh.map(p => p.socket), probe.socket].map(s => once(s, 'close'))
+    host.close()
+    await Promise.all(done)
+  })
+}
+
+test('overlapping swaps retain one predecessor and accept only the latest owner receipt', t => {
+  let elapsed = 0
+  const { pair, connect } = setup(t, { monotonicNow: () => elapsed })
+  const { a, b } = pair()
+  const original = a.last('welcome').token
+  const guest = b.last('welcome').token
+  const swap = () => {
+    a.post('swap')
+    b.post('swap')
+    return a.last('welcome')
+  }
+  const first = swap()
+  assert.ok(first.resumeId && first.token !== original)
+  // Only the guest confirmed the first rotation before the next vote.
+  const confirmed = b.last('welcome')
+  b.post('resumed', { resumeId: confirmed.resumeId })
+  assert.ok(b.last('resumed')?.resumeId === confirmed.resumeId)
+  const latest = swap()
+  elapsed += 500
+  b.post('resumed', { resumeId: confirmed.resumeId })
+  assert.equal(b.received.filter(m => m.type === 'resumed').length, 1)
+  assert.ok(latest.resumeId !== first.resumeId && latest.token === first.token)
+  assert.ok(b.last('welcome').token !== confirmed.token)
+  assert.equal(latest.seat, 0)
+  a.post('resumed', { resumeId: first.resumeId })
+  b.post('resumed', { resumeId: latest.resumeId })
+  assert.ok(!a.last('resumed') && b.last('resumed')?.resumeId === confirmed.resumeId)
+  const probe = connect()
+  assert.equal(probe.post('resume', { token: guest }).code, 'INVALID_TOKEN')
+  assert.equal(probe.post('resume', { token: confirmed.token }).code, 'ALREADY_CONNECTED')
+  for (const token of [original, latest.token]) assert.equal(probe.post('resume', { token }).code, 'ALREADY_CONNECTED')
+  a.close()
+  probe.post('resume', { token: original })
+  const recovered = probe.last('welcome')
+  assert.equal(recovered.seat, 0)
+  assert.equal(connect().post('resume', { token: first.token }).code, 'INVALID_TOKEN')
+  probe.post('resumed', { resumeId: latest.resumeId })
+  assert.ok(!probe.last('resumed'))
+  probe.post('resumed', { resumeId: recovered.resumeId })
+  assert.ok(probe.last('resumed')?.resumeId === recovered.resumeId)
+  assert.equal(connect().post('resume', { token: original }).code, 'INVALID_TOKEN')
+})
+
+test('a live swap starts grace only on loss and retry rotations cannot reset it', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 })
   const { pair, connect } = setup(t)
   const { a, b } = pair()
   const { token } = a.last('welcome')
+  a.post('swap')
+  b.post('swap')
+  t.mock.timers.tick(60000)
+  assert.equal(connect().post('resume', { token }).code, 'ALREADY_CONNECTED')
   a.close()
+  const { seat, until } = b.last('disconnect')
+  assert.equal(seat, 1)
+  assert.equal(until, Date.now() + 45000)
+  t.mock.timers.tick(40000)
   const fresh = connect()
   fresh.post('resume', { token })
   const pending = fresh.last('welcome')
   fresh.post('swap')
   b.post('swap')
-  for (const peer of [fresh, b]) assert.equal(peer.last('welcome').resumeId, undefined)
+  assert.equal(fresh.last('welcome').seat, 0)
   fresh.post('resumed', { resumeId: pending.resumeId })
   fresh.close()
+  assert.equal(b.last('disconnect').until, until)
+  t.mock.timers.tick(4999)
+  const last = connect()
+  last.post('resume', { token })
+  assert.equal(last.last('welcome').seat, 0)
+  last.close()
+  assert.equal(b.last('disconnect').until, until)
+  t.mock.timers.tick(1)
+  assert.equal(b.last('lobby').room.seats[0], null)
+  for (const key of [token, pending.token, last.last('welcome').token]) {
+    assert.equal(connect().post('resume', { token: key }).code, 'INVALID_TOKEN')
+  }
+})
+
+test('a lost swap recovery echo can be repeated privately without another rotation', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 })
+  let elapsed = 0
+  const { pair, connect } = setup(t, { monotonicNow: () => elapsed })
+  const { a, b } = pair()
+  const { token } = a.last('welcome')
+  a.post('swap')
+  b.post('swap')
+  a.close() // Swap welcome lost. Retry with the last credential the owner saw.
+  const { until } = b.last('disconnect')
+  t.mock.timers.tick(44000)
+  const fresh = connect()
+  fresh.post('resume', { token })
+  const active = fresh.last('welcome')
+  assert.equal(active.seat, 1)
+  const receipt = { resumeId: active.resumeId }
+  const send = fresh.socket.send
+  fresh.socket.send = frame => {
+    if (JSON.parse(frame).type !== 'resumed') return send(frame)
+    fresh.socket.send = send // Lose only the first confirmation.
+  }
+  const count = fresh.received.length
+  fresh.post('resumed', receipt)
+  assert.equal(connect().post('resume', { token }).code, 'INVALID_TOKEN')
+  t.mock.timers.tick(500)
+  elapsed = 249
+  for (let i = 0; i < 30; i++) fresh.post('resumed', receipt)
+  assert.equal(fresh.received.length, count)
+  elapsed = 250
+  b.post('resumed', receipt)
+  assert.ok(!b.last('resumed'))
+  fresh.post('resumed', receipt)
+  assert.equal(fresh.received.length, count + 1)
+  assert.ok(fresh.last('resumed')?.resumeId === active.resumeId)
+  t.mock.timers.tick(1250)
+  assert.equal(Date.now(), until + 750)
+  fresh.close()
+  assert.equal(b.last('disconnect').until, Date.now() + 45000)
+  elapsed += 500
   const retry = connect()
-  for (const key of [token, pending.token]) assert.equal(retry.post('resume', { token: key }).code, 'INVALID_TOKEN')
-  retry.post('resume', { token: fresh.last('welcome').token })
+  retry.post('resume', { token: active.token })
   assert.equal(retry.last('welcome').seat, 1)
+  retry.post('resumed', receipt)
+  assert.ok(!retry.last('resumed'))
+  t.mock.timers.tick(1000)
+  retry.close()
+  assert.equal(b.last('disconnect').until, until + 750 + 45000)
+})
+
+test('losing the final receipt echo never revives a confirmed predecessor or evicts the owner', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 })
+  const { pair, connect } = setup(t)
+  const { a, b } = pair()
+  const { token } = a.last('welcome')
+  a.close()
+  t.mock.timers.tick(44000)
+  const fresh = connect()
+  fresh.post('resume', { token })
+  const active = fresh.last('welcome')
+  const send = fresh.socket.send
+  let dropped = 0
+  fresh.socket.send = frame => {
+    if (JSON.parse(frame).type === 'resumed') dropped++
+    else send(frame)
+  }
+  fresh.post('resumed', { resumeId: active.resumeId })
+  assert.equal(dropped, 1)
+  t.mock.timers.tick(60000)
+  assert.equal(fresh.post('settings', { settings: { halfSeconds: 240 } }).type, 'lobby')
+  assert.equal(b.last('lobby').room.settings.halfSeconds, 240)
+  assert.equal(connect().post('resume', { token }).code, 'INVALID_TOKEN')
+  fresh.close()
+  assert.equal(b.last('disconnect').until, Date.now() + 45000)
+  const retry = connect()
+  assert.equal(retry.post('resume', { token }).code, 'INVALID_TOKEN')
+  retry.post('resume', { token: active.token })
+  assert.equal(retry.last('welcome').seat, 0)
 })
 
 test('unconfirmed retries cannot extend the original forfeit deadline', t => {

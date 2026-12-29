@@ -549,3 +549,55 @@ test('touch-only physics, separate actions in one tick and a parry into goal cou
   assert.equal(s.stats[0].goals, 1)
   assert.equal(s.stats[1].saves, 1)
 })
+
+// Observe C03's sample before stepMatch can clear it at a goal or interval.
+// The audit counts live time independently of both the match clock and stats.
+function auditControl(s, controlAt) {
+  let live = 0, unclaimed = 0
+  const controlled = [0, 0]
+  assert.deepEqual(s.stats.map(side => [side.possessionTicks, side.possession]), [[0, 0], [0, 0]])
+  while (s.phase !== 'fulltime') {
+    assert.ok(s.tick < 3000, 'compressed match should finish')
+    if (s.phase === 'kickoff') {
+      s.possession = s.restart.team // C12 assigns a taker before release.
+      wait(s, 3)
+      take(s)
+    }
+    if (s.phase !== 'live') {
+      tick(s)
+      continue
+    }
+
+    live++
+    const team = controlAt(live)
+    if (team === null) unclaimed++
+    else controlled[team]++
+
+    // Two first-time away shots, neither with a playable following step.
+    const shots = live === 180 || live === 1200 ? [[1, 'shot', 0.3]] : []
+    actionTick(s, shots, team, live === 450 ? goal(0) : null)
+    assert.deepEqual(s.stats.map(side => side.possessionTicks), controlled)
+  }
+  assert.equal(live, 1800)
+  assert.equal(s.stats[0].possessionTicks + s.stats[1].possessionTicks + unclaimed, live)
+  assert.deepEqual(s.score, [1, 0])
+  assert.equal(s.stats[1].shots, 2)
+  return { controlled, unclaimed, share: s.stats.map(side => side.possession) }
+}
+
+test('control share excludes unclaimed time and resets to zero on a loose-ball rematch', () => {
+  // Include the last tick of the first period, when the phase changes.
+  const first = fixture()
+  assert.deepEqual(auditControl(first, n => n > 840 && n <= 900 ? 0 : null),
+    { controlled: [60, 0], unclaimed: 1740, share: [100, 0] })
+  const rematch = fixture(first.settings, 'loose-rematch')
+  assert.deepEqual(auditControl(rematch, () => null),
+    { controlled: [0, 0], unclaimed: 1800, share: [0, 0] })
+  assert.equal(first.stats[0].possessionTicks, 60)
+})
+
+test('control audit includes release and period-ending samples and excludes dead ticks', () => {
+  const sample = n => n <= 40 ? 0 : n > 1660 ? 1 : null
+  assert.deepEqual(auditControl(fixture(), sample),
+    { controlled: [40, 140], unclaimed: 1620, share: [22, 78] })
+})

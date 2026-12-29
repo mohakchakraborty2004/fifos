@@ -1,0 +1,87 @@
+import * as THREE from 'three'
+import { pitch, createPitch } from '../pitch/index.mjs'
+import { createStadium } from '../stadium/index.mjs'
+import { createLighting } from '../lighting/index.mjs'
+import { createCamera } from '../camera/index.mjs'
+import { chooseKits, kitTexture } from '../identity/index.mjs'
+import { createAthlete } from '../athlete/index.mjs'
+import { createMotion } from '../motion/index.mjs'
+import { clubs } from '../roster/index.mjs'
+
+/** One shared scene for the lobby, both seats, offline games and practice. */
+export function createScene(canvas) {
+  const renderer = new THREE.WebGLRenderer({canvas,antialias:true})
+  const gl = renderer.getContext()
+  const debug = gl.getExtension('WEBGL_debug_renderer_info')
+  const software = debug && /swiftshader|llvmpipe/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
+  const quality = software || innerWidth < 800 ? 'low' : 'high'
+  const scene = new THREE.Scene()
+  scene.background = new THREE.Color(0x27405a)
+  const camera = new THREE.PerspectiveCamera(20,1,0.2,300)
+  const broadcast = createCamera(THREE,camera)
+  const field = createPitch(THREE,scene)
+  const stadium = createStadium(THREE,scene,{quality})
+  const lights = createLighting(THREE,scene,{renderer,grass:field.grass,quality})
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(pitch.ballRadius,24,16),
+    new THREE.MeshStandardMaterial({color:0xffffff,roughness:.65}))
+  ball.castShadow = true
+  scene.add(ball)
+  const models = new Map()
+  let matchup, teams, kits
+  function remove(id) {
+    const {motion,athlete,texture} = models.get(id)
+    motion.dispose()
+    athlete.dispose()
+    texture.dispose()
+    models.delete(id)
+  }
+  function prepare(ids) {
+    if (matchup === ids.join('/')) return
+    for (const id of models.keys()) remove(id)
+    matchup = ids.join('/')
+    teams = ids.map(id => clubs.find(c => c.id === id))
+    kits = chooseKits(...teams)
+  }
+  function add(p) {
+    const club = teams[p.team]
+    const player = club.players.find(q => q.id === p.id)
+    const kit = kits[(p.team ? 'away':'home')+(p.position === 'GK' ? 'Keeper':'')]
+    const texture = kitTexture(THREE,club,kit,player)
+    const athlete = createAthlete(THREE,{player,club,kit,texture})
+    scene.add(athlete.root)
+    models.set(p.id,{texture,athlete,motion:createMotion(THREE,athlete)})
+  }
+  function draw(s,dt,seat) {
+    prepare(s.clubs)
+    for (const id of models.keys()) if (!s.players.some(p => p.id === id && !p.red)) remove(id)
+    for (const p of s.players) {
+      if (p.red) continue
+      if (!models.has(p.id)) add(p)
+      models.get(p.id).motion.update(p,s,dt)
+    }
+    const {x,y,z} = s.ball.pos
+    ball.position.set(x,y,z)
+    broadcast.update(s,dt,seat)
+    stadium.update(s,dt,camera)
+    lights.update(s,dt,camera)
+    renderer.render(scene,camera)
+  }
+  function project({x,y,z}) {
+    const point = new THREE.Vector3(x,y,z).project(camera)
+    if (Math.max(Math.abs(point.x),Math.abs(point.y),Math.abs(point.z)) > 1) return null
+    return {x:(1+point.x)*canvas.clientWidth/2,y:(1-point.y)*canvas.clientHeight/2}
+  }
+  function forward() {
+    const d = camera.getWorldDirection(new THREE.Vector3())
+    const length = Math.hypot(d.x,d.z) || 1
+    return {x:d.x/length,z:d.z/length}
+  }
+  function resize() {
+    renderer.setPixelRatio(software ? Math.min(1,960/innerWidth) : Math.min(devicePixelRatio,1.5))
+    renderer.setSize(innerWidth,innerHeight,false)
+    camera.aspect = innerWidth/innerHeight
+    camera.updateProjectionMatrix()
+  }
+  resize()
+  return {draw,forward,project,resize,configure:broadcast.configure}
+}

@@ -13,7 +13,7 @@ import { planDuels } from '../duels/index.mjs'
 import { planTouches, updatePossession } from '../dribble/index.mjs'
 import { stepBall } from '../ball/index.mjs'
 import { evaluateOffside } from '../offside/index.mjs'
-import { evaluateFouls } from '../discipline/index.mjs'
+import { evaluateFouls, finalizeSanctions } from '../discipline/index.mjs'
 import { decide } from '../referee/index.mjs'
 
 const sides = [0,1]
@@ -119,7 +119,7 @@ export function step(s, inputs = [null,null], connected = [true,true]) {
   const offside = evaluateOffside(s,ctx)
   const foul = evaluateFouls(s,ctx)
   const ruling = decide(s,ctx,offside,foul)
-  stepMatch(s,ruling,ctx)
+  stepMatch(s,finalizeSanctions(s,ruling,ctx),ctx)
   if (s.period !== period) {
     for (const p of s.players) {
       p.home = {x:-p.home.x,z:-p.home.z}

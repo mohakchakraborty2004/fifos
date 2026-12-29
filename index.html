@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FIFOS · Private Football</title>
+  <link rel="icon" href="data:,">
+  <script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js"}}</script>
+  <style>
+    body { margin:0; background:#0b1520; color:#fff9e8; font:16px system-ui; overflow:hidden }
+    #field,#hud,#lobby { position:fixed; inset:0; width:100%; height:100% }
+    #hud,#lobby:has(> [hidden]) { pointer-events:none }
+    #tools { position:fixed; right:1rem; top:1rem; display:flex; gap:4px; flex-wrap:wrap; justify-content:end }
+    #tools[hidden],[hidden] {display:none}
+    #tools button,dialog button { font:600 13px system-ui; color:#fff9e8; background:#0b1520ed; border:1px solid #ffffff38; border-radius:4px; padding:.6em 1em; cursor:pointer }
+    #tools button:hover,dialog button:hover { color:#ceff42 }
+    dialog.panel { background:#0b1520; color:inherit; border:1px solid #ffffff38; border-radius:10px; padding:2rem; width:min(24rem,75vw) }
+    .panel h2 { margin-top:0; color:#ceff42 }
+    .panel label {display:flex;justify-content:space-between;margin:1.5rem 0;accent-color:#ceff42}
+    .panel::backdrop {background:#06102488}
+    #notice {position:fixed; bottom:14%; left:50%; transform:translateX(-50%); background:#0b1520ee; padding:.7em 1em; border-radius:.4em; text-align:center}
+    #notice:empty {display:none}
+  </style>
+</head>
+<body>
+  <canvas id="field" aria-label="Harbour stadium"></canvas>
+  <div id="hud"></div>
+  <div id="lobby"></div>
+  <nav id="tools" hidden>
+    <button id="reset">Reset</button><button id="skip">Skip replay</button>
+    <button id="team">Lineup</button><button id="menu">Menu</button>
+  </nav>
+  <output id="notice"></output>
+  <dialog id="settings" class="panel">
+    <h2>Match settings</h2>
+    <label>Camera height<input name="height" type="range" min="18" max="36" value="25"></label>
+    <label>Zoom<input name="zoom" type="range" min=".75" max="1.35" value="1" step=".05"></label>
+    <label>Tracking speed<input name="speed" type="range" min=".5" max="2" value="1" step=".1"></label>
+    <label>Reduced motion<input name="reducedMotion" type="checkbox"></label>
+    <label>Volume<input name="volume" type="range" min="0" max="1" value=".7" step=".05"></label>
+    <form method="dialog"><button>Done</button></form>
+  </dialog>
+  <dialog id="controls" class="panel">
+    <h2>Controls</h2>
+    <p>Move with WASD. Aim with the arrow keys. Hold Shift to sprint or Ctrl to shield.</p>
+    <p>Hold to charge, then release J to pass, I for a through ball, L to cross or K to shoot. Q calls a run. Hold R for finesse or E to lob. Space cancels.</p>
+    <p>Defend with J to contain, K to tackle, L to slide, I to rush the keeper and Q to switch.</p>
+    <form method="dialog"><button>Done</button></form>
+  </dialog>
+  <dialog id="pause" class="panel">
+    <h2>Match menu</h2>
+    <form method="dialog"><button>Back</button> <button id="options">Settings</button>
+      <button id="help">Controls</button> <button id="vote">Pause vote</button>
+      <button id="exit">Leave match</button></form>
+  </dialog>
+  <script type="module" src="./integration/main.mjs"></script>
+</body>
+</html>

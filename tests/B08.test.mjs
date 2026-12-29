@@ -223,6 +223,56 @@ test('both tiers seed irregular supporter groups within the existing draw budget
     assert.ok(spacing.filter(d => d > .78).length > .05 * block.count)
     draw(state(45, [{type: 'goal', tick: 0, id: 'cheer', team: 0}]))
     assert.equal(block.material.uniforms.goalAge.value, .75)
-    assert.deepEqual(block.instanceMatrix.array, copy.instanceMatrix.array)
+    if (quality === 'high') assert.deepEqual(block.instanceMatrix.array, copy.instanceMatrix.array)
+  }
+})
+
+test('low tier culls off-screen rows without losing fans or changing colours during a pan', t => {
+  const {root, camera, draw} = fixture(t, 'low')
+  const banks = root.getObjectsByProperty('name', 'Supporters')
+  const plans = banks.map(mesh => ({
+    mesh, count: mesh.count, matrices: mesh.instanceMatrix.array.slice(),
+    colours: mesh.instanceColor.array.slice()
+  }))
+  const frustum = new T.Frustum(), p = new T.Vector3(), seat = new T.Vector3()
+  let tick = 0
+  for (const x of [0, -44, -15, 44, 0]) {
+    camera.position.set(x * .27, 25, 92)
+    camera.lookAt(x, 0, -4.5)
+    tick += 60
+    const event = {id: 'rise' + tick, tick, type: 'goal', team: 0}
+    draw(state(tick, [event]))
+    frustum.setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(
+      camera.projectionMatrix, camera.matrixWorldInverse))
+    let full = 0, submitted = 0
+    for (const {mesh, count, matrices, colours} of plans) {
+      if (!mesh.parent.visible || !frustum.intersectsObject(mesh)) continue
+      full += count
+      if (mesh.visible) submitted += mesh.count
+      let cursor = 0
+      for (let i = 0; i < count; i++) {
+        p.fromArray(matrices, i * 16 + 12)
+        const drawn = mesh.visible && cursor < mesh.count &&
+          p.equals(seat.fromArray(mesh.instanceMatrix.array, cursor * 16 + 12))
+        if (drawn) {
+          assert.deepEqual(mesh.instanceMatrix.array.subarray(cursor * 16, cursor * 16 + 16),
+            matrices.subarray(i * 16, i * 16 + 16))
+          assert.deepEqual(mesh.instanceColor.array.subarray(cursor * 3, cursor * 3 + 3),
+            colours.subarray(i * 3, i * 3 + 3))
+          cursor++
+        } else {
+          const y = p.y
+          for (const lift of [.4, 1.3, 2.1]) {
+            p.y = y + lift
+            assert.ok(!frustum.containsPoint(p), 'culled a visible supporter')
+          }
+        }
+      }
+      assert.equal(cursor, mesh.count)
+    }
+    assert.ok(submitted > 0 && submitted < full * .8, `${submitted} of ${full} fans`)
+    const versions = banks.map(mesh => mesh.instanceMatrix.version)
+    draw(state(tick + 45, [event]))
+    assert.deepEqual(banks.map(mesh => mesh.instanceMatrix.version), versions)
   }
 })

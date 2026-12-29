@@ -226,6 +226,7 @@ export function bowl(T, root, materials, crowd, compact, random) {
     for (const {bank, cx, cz} of banks) {
       bank.visible = eye.x * Math.sign(cx) < halfX + 3 && eye.z * Math.sign(cz) < halfZ + 3
     }
+    crowd.cull(camera)
   }
   return {frame, north: banks[0].bank}
 }

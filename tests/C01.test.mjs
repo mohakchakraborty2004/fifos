@@ -11,6 +11,8 @@ const epoch = 1800000000000
 const local = (s, seat = 0) => s.players.find(p => p.id === s.selected[seat])
 const full = (s, ack = 0) => encodeSnapshot(s, null, ack, epoch)
 const advance = (s, ticks = 3) => ({ ...structuredClone(s), tick: s.tick + ticks, clock: s.clock + ticks / 60 })
+// B05 adds a per-seat counter to the envelope after C01 encodes the frame.
+const published = (packet, revision) => ({ ...packet, revision })
 const event = e => ({ v: 1, type: 'event', event: e })
 
 test('codec detaches plain JSON, replaces whole arrays, omits unchanged data and credentials', () => {
@@ -50,6 +52,127 @@ test('independent baselines for match, phase, score, bookings, lineup, period an
     change(next)
     assert.equal(encodeSnapshot(next, live, 10, epoch).type, 'snapshot')
   }
+})
+
+test('B05 leave before first step displays unversioned forfeit at tick zero exactly once', () => {
+  const { live, load } = samples()
+  const client = createSync({ seat: 0, send() {} })
+  const kickoff = { ...live, tick: 0, clock: 0, phase: 'kickoff' }
+  const result = { id: live.matchId + ':forfeit', tick: 0, type: 'fulltime', team: 0, reason: 'forfeit' }
+  const ended = { ...kickoff, phase: 'fulltime', events: [result] }
+  const initial = full(kickoff, -1)
+  const final = encodeSnapshot(ended, kickoff, -1, epoch)
+  assert.equal(final.type, 'snapshot')
+  assert.ok(!Object.hasOwn(final, 'revision'))
+  client.receive(load)
+  assert.ok(client.receive(initial))
+  assert.ok(client.receive(event(result)))
+  assert.ok(client.receive(final))
+  assert.deepEqual(client.sample(), ended)
+  for (const msg of [event(result), final, initial, { ...initial, revision: 10, serverTime: epoch + 10 },
+    { ...final, revision: 11 }, full(advance(kickoff)), encodeSnapshot(advance(kickoff), kickoff, 0, epoch)]) {
+    assert.equal(client.receive(msg), false)
+  }
+  client.receive({ v: 1, type: 'welcome', room: load.room, seat: 0 })
+  assert.equal(client.receive(initial), false)
+  assert.deepEqual(client.sample(), ended)
+  const matchId = 'next'
+  assert.ok(client.receive({ ...load, matchId }))
+  assert.ok(client.receive(published(full({ ...kickoff, matchId }, -1), 1)))
+  assert.equal(client.sample().phase, 'kickoff')
+  assert.equal(client.receive(final), false)
+})
+
+test('same-tick countdown and score require newer full revisions, never wall time or deltas', () => {
+  const { live, goal } = samples()
+  const client = createSync({ seat: 0, send() {} })
+  const countdown = { ...live, phase: 'countdown', countdown: 3 }
+  const revised = (s, n) => published(full(s, 2), n)
+  const start = revised(countdown, 1)
+  assert.equal(client.receive(revised(countdown, 0)), false)
+  assert.ok(client.receive(start))
+  assert.equal(client.receive({ ...start, serverTime: epoch + 500 }), false)
+  assert.equal(client.receive(full({ ...countdown, countdown: 2 }, 2)), false)
+  const two = { ...countdown, countdown: 2 }
+  assert.ok(client.receive(revised(two, 2)))
+  assert.deepEqual(client.sample(), two)
+  assert.ok(client.receive(revised(live, 3)))
+  const scored = { ...goal, tick: live.tick, events: [{ ...goal.events[0], tick: live.tick }] }
+  const delta = published(encodeSnapshot(advance(live), live, 2, epoch), 4)
+  assert.equal(client.receive({ ...delta, tick: live.tick, patch: { score: [1, 0] } }), false)
+  assert.equal(client.receive(revised(scored, 2)), false)
+  assert.ok(client.receive(revised(scored, 4)))
+  for (const stale of [start, revised(scored, 4), revised(live, 5), revised({ ...scored, phase: 'countdown' }, 5),
+    revised({ ...scored, tick: live.tick - 1 }, 5), revised(scored, NaN), revised(scored, 5.5)]) {
+    assert.equal(client.receive(stale), false)
+  }
+  assert.deepEqual(client.sample(), scored)
+  assert.ok(client.receive(revised({ ...scored, phase: 'restart' }, 5)))
+})
+
+test('revision order belongs to a seat, survives reconnect and resets on rematch', () => {
+  const { live, load } = samples()
+  const home = createSync({ seat: 0, send() {} })
+  const away = createSync({ seat: 1, send() {} })
+  assert.ok(home.receive(published(full(live), 8)))
+  assert.ok(away.receive(published(full(live), 1)))
+  const next = advance(live)
+  const packet = encodeSnapshot(next, live, 0, epoch + 50)
+  assert.ok(away.receive(published(packet, 2)))
+  assert.equal(home.receive(published(packet, 2)), false)
+  assert.equal(home.receive(packet), false)
+  assert.deepEqual(home.sample(), live)
+  assert.ok(home.receive({ v: 1, type: 'welcome', room: load.room, seat: 0 }))
+  assert.equal(home.receive(published(full(live), 8)), false)
+  assert.ok(home.receive(published(full(next), 9)))
+  const ended = { ...next, phase: 'fulltime' }
+  assert.ok(home.receive(published(full(ended), 10)))
+  assert.equal(home.receive(published(full(next), 11)), false)
+  assert.deepEqual(home.sample(), ended)
+  const matchId = 'rematch'
+  assert.ok(home.receive({ ...load, matchId }))
+  assert.ok(home.receive(published(full({ ...live, matchId }), 1)))
+  assert.equal(home.receive(published(full(ended), 10)), false)
+})
+
+test('shared pause drops pending input and same-tick resume cannot interpolate over zero time', () => {
+  const { live, command, load } = samples()
+  const client = createSync({ seat: 0, send() {}, now: () => 0 })
+  const lobby = phase => ({ v: 1, type: 'lobby', room: { ...load.room, phase } })
+  const initial = published(full(live, 3), 1)
+  client.receive(initial)
+  client.input(command)
+  assert.ok(client.receive(lobby('paused')))
+  assert.equal(client.receive(lobby('paused')), false)
+  assert.deepEqual(client.sample(), live)
+  assert.equal(client.input({ ...command, seq: 5 }), false)
+  assert.equal(client.receive(initial), false)
+  const resume = published(encodeSnapshot(live, null, 3, epoch + 3000), 2)
+  assert.ok(client.receive(resume))
+  assert.equal(client.receive(resume), false)
+  assert.ok(client.receive(lobby('live')))
+  assert.deepEqual(client.sample(), live)
+  assert.ok(client.input({ ...command, seq: 5 }))
+  assert.equal(local(client.sample()).predictedKick.seq, 5)
+})
+
+test('fulltime overrides pending local motion, kick and remote interpolation immediately', () => {
+  const { live, command } = samples()
+  const client = createSync({ seat: 0, send() {}, now: () => 0 })
+  client.receive(full(live, 3))
+  const next = advance(live)
+  local(next, 1).pos.x++
+  client.receive(published(encodeSnapshot(next, live, 3, epoch + 50), 8))
+  client.input(command)
+  assert.ok(local(client.sample()).predictedKick)
+  const ended = { ...next, phase: 'fulltime' }
+  for (const stale of [published(full(ended, 2), 9), published(full(ended, 3), 7),
+    published(full(ended, 3), 8)]) assert.equal(client.receive(stale), false)
+  assert.ok(client.receive(published(encodeSnapshot(ended, next, 3, epoch + 50), 9)))
+  assert.deepEqual(client.sample(), ended)
+  assert.equal(client.input({ ...command, seq: 5 }), false)
+  assert.equal(client.receive(published(full(next, 3), 10)), false)
+  assert.deepEqual(client.sample(1000), ended)
 })
 
 test('predict with B03 immediately, replay only unacked input, ease small errors and respect selection', () => {

@@ -84,6 +84,115 @@ test('advantage allows a goal, carrying delayed sanctions into the single decisi
   assert.deepEqual(decide(...frame([point(0, 10), point(1, 11)]), null, advantage), advantage)
 })
 
+for (const end of [-1, 1]) {
+  test(`an untouched crossing into the fouled team's goal at x=${end * 52.5} recalls the slide once`, async () => {
+    const { s, runner, marker, tick } = (await matchFactory(42))()
+    s.period = end === -1 ? 1 : 2
+    s.attack = [-end, end]
+    place(runner, end * 52.08, 0).facing = xy(end)
+    place(marker, end * 51.43, 0).facing = xy(end)
+    launch(s, xyz(end * 52.48, radius), xyz(end * 3))
+    s.possession = 0
+    s.lastTouch = {
+      playerId: runner.id, team: 0, kind: 'dribble', tick: 0, t: 0,
+      pos: { ...s.ball.pos }, deliberate: true, save: false
+    }
+
+    tick(undefined, { action: 'slide', edge: 'press' })
+    assert.equal(s.advantage.team, 0)
+    assert.equal(s.advantage.shot, false)
+    tick()
+    assert.equal(s.phase, 'live')
+    assert.ok(Math.abs(s.ball.pos.x) < pitch.halfLength + radius)
+    tick()
+    assert.equal(s.lastTouch.tick, 0)
+    assert.ok(Math.abs(s.ball.pos.x) > pitch.halfLength + radius)
+    assert.deepEqual(s.score, [0, 0])
+    assert.equal(s.phase, 'stoppage')
+    assert.deepEqual(s.restart, { kind: 'direct', team: 0, pos: xy(end * 52.08) })
+    assert.equal(s.advantage, null)
+    assert.equal(s.events.at(-1).reason, 'advantage recalled')
+
+    for (let i = 0; i < 30; i++) tick()
+    assert.equal(s.phase, 'restart')
+    assert.equal(s.restart.kind, 'direct')
+    assert.equal(s.events.filter(e => e.type === 'goal').length, 0)
+    assert.deepEqual(s.events.filter(e => e.type === 'whistle').map(e => e.tick), [3])
+    assert.deepEqual(s.events.filter(e => e.type === 'card').map(e => [e.tick, e.playerId, e.color]),
+      [[3, marker.id, 'yellow']])
+    assert.equal(marker.yellow, 1)
+    assert.equal(s.personnel[1].cautions.length, 1)
+    assert.deepEqual(s.stats.map(side => [side.goals, side.fouls, side.yellowCards]), [[0, 0, 0], [0, 1, 1]])
+  })
+}
+
+test('the foul must precede or coincide with whole-ball tangency to cancel the goal', async () => {
+  const make = await matchFactory(42)
+  for (const t of [0.25, 0.5, 0.75]) {
+    const { s, runner, marker, context, adjudicate } = make()
+    s.possession = 0
+    launch(s, xyz(-52.5, 1))
+    const ctx = context()
+    ctx.evidence.push({ type: 'challenge', kind: 'slide', playerId: marker.id, victimId: runner.id,
+      pos: xy(-51), t, force: 0.35, reckless: true, speed: 3, ballFirst: false })
+    s.ball.pos = xyz(-52.72, 1) // Whole-ball tangency at t = 0.5.
+    const result = adjudicate(ctx)
+    if (t <= 0.5) {
+      assert.deepEqual(result.restart, { kind: 'direct', team: 0, pos: xy(-51) })
+      assert.deepEqual(s.score, [0, 0])
+      assert.equal(s.stats[1].fouls, 1)
+      assert.equal(marker.yellow, 1)
+    } else {
+      assert.equal(result.type, 'goal')
+      assert.deepEqual(s.score, [0, 1])
+      assert.equal(s.stats[1].fouls, 0)
+      assert.equal(marker.yellow, 0)
+    }
+  }
+})
+
+function pendingSlide(make) {
+  const match = make()
+  const { s, runner, marker, context, adjudicate } = match
+  s.possession = 0
+  const first = context()
+  first.evidence.push({ type: 'challenge', kind: 'slide', playerId: marker.id, victimId: runner.id,
+    pos: xy(-20), t: 0.3, force: 0.35, reckless: true, speed: 3, ballFirst: false })
+  assert.equal(adjudicate(first).type, 'advantage')
+  return match
+}
+
+test('offside before a crossing keeps its restart and leaves sanctions for finalization', async () => {
+  const { s, context } = pendingSlide(await matchFactory(42))
+  const pending = s.advantage
+  const ctx = context()
+  ctx.path = [point(0, -52.5), point(1, -52.72)]
+  assert.equal(decide(s, ctx, offside), offside)
+  assert.equal(s.advantage, pending)
+})
+
+test('the same last touch can give a legal goal to the beneficiary or trigger recall', async () => {
+  const make = await matchFactory(42)
+  for (const end of [-1, 1]) {
+    const { s, marker, context, adjudicate } = pendingSlide(make)
+    launch(s, xyz(end * 52.5, 1))
+    const ctx = context()
+    s.lastTouch = { ...touch(1, 0.1, 'block'), playerId: marker.id, tick: s.tick, pos: { ...s.ball.pos } }
+    ctx.touches.push(s.lastTouch)
+    s.ball.pos = xyz(end * 52.72, 1)
+    const result = adjudicate(ctx)
+    if (end === 1) {
+      assert.equal(result.type, 'goal')
+      assert.deepEqual(s.score, [1, 0])
+    } else {
+      assert.deepEqual(result.restart, { kind: 'direct', team: 0, pos: xy(-20) })
+      assert.deepEqual(s.score, [0, 0])
+    }
+    assert.equal(s.stats[1].fouls, 1)
+    assert.equal(marker.yellow, 1)
+  }
+})
+
 test('overlapping-line save and exact tangency both stay live without a restart', () => {
   for (const x of [52.59, 52.61]) {
     const [s, ctx] = frame([point(0, 52.4), point(0.6, x), point(1, 52.5)], touch(1, 0.6, 'save'))
@@ -695,4 +804,16 @@ test('a final-tick crossing after advantage keeps one goal and one booking throu
   assert.equal(s.events.filter(e => e.type === 'goal').length, 1)
   assert.equal(s.events.filter(e => e.type === 'card').length, 1)
   assert.equal(s.stats[1].yellowCards, 1)
+})
+
+test('a confirmed shot has already realised advantage before a later opposing goal', async () => {
+  const { s, marker, tick } = await closingSlide(1, 180)
+  assert.equal(s.advantage.shot, true)
+  launch(s, xyz(-52.4, 1), xyz(-24))
+  tick()
+  assert.deepEqual(s.score, [0, 1])
+  assert.equal(s.stats[1].goals, 1)
+  assert.equal(marker.yellow, 1)
+  assert.equal(s.events.filter(e => e.type === 'goal').length, 1)
+  assert.equal(s.events.filter(e => e.type === 'whistle').length, 0)
 })

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { captureRun, compareFrame, measureSequence } from '../visual-qa/index.mjs'
+import { baselinePad, captureBaseline, captureRun, compareFrame, measureSequence } from '../visual-qa/index.mjs'
 
 // Arithmetic and evidence handling only. No visual acceptance result.
 const frame = { width: 1344, height: 752 }
@@ -75,4 +75,30 @@ test('a missed delta invalidates capture and preserves the original directory', 
   assert.ok(closed)
   assert.deepEqual(await readdir(options.directory), [])
   await assert.rejects(captureRun(browser, options, async () => {}), { code: 'EEXIST' })
+})
+
+test('fixed pad routes preserve release timing, full analog range and input isolation', () => {
+  for (const [mode, button, press, release] of [
+    ['drill', 3, 3, 45], ['drill', 2, 263, 305], ['drill', 1, 337, 379],
+    ['offline', 2, 190, 245], ['offline', 2, 594, 595], ['recovery', 2, 79, 80]
+  ]) {
+    assert.equal(baselinePad(mode, press - 1).buttons[button], undefined)
+    for (let tick = press; tick < release; tick++) {
+      const pad = baselinePad(mode, tick)
+      assert.ok(pad.buttons[button].pressed)
+      assert.ok(Math.hypot(...pad.axes.slice(0, 2)) <= 1 + 1e-12)
+    }
+    assert.equal(baselinePad(mode, release).buttons[button], undefined)
+  }
+  const pad = baselinePad('drill', 304)
+  assert.ok(pad.buttons[5].pressed)
+  pad.axes.fill(0)
+  assert.deepEqual(baselinePad('drill', 304).axes, baselinePad('drill', 305).axes)
+  assert.ok(baselinePad('drill', 305).axes[3] < 0)
+  assert.throws(() => baselinePad('unknown', 0), /Unknown/)
+})
+
+test('baseline requires a recorded revision and an explicit quality choice', async () => {
+  await assert.rejects(captureBaseline(null, { mode: 'drill', tier: 'high' }), /Specify build/)
+  await assert.rejects(captureBaseline(null, { mode: 'offline', build: 'unit' }), /graphics tier/)
 })

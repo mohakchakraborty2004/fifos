@@ -1,6 +1,6 @@
 # D03 · Gameplay comparison
 
-**Integration pending.** Run `node --test tests/D03.test.mjs` to check arithmetic and capture guards. Only inspected gameplay from the integrated client counts as visual evidence.
+Run `node --test tests/D03.test.mjs` to check arithmetic and capture guards. Only inspected gameplay from the integrated client counts as visual evidence.
 
 ## Capture
 
@@ -45,3 +45,51 @@ Call `compareFrame("midfield", run.frames[0], marks)` or use `"leftBox"`. Read n
 Use `measureSequence({ pass, turn, ball })` on each continuous matched sequence. Log endpoint timestamps in seconds, frame uncertainty and event definitions from the module. Sample the ball at equal time intervals, recording visible, lost and unjudged counts. Keep engine-only values separate until equivalent footage is verified.
 
 Rank three observed differences by impact on reading play at normal speed, then by persistence. For each retain the reference locator, PNG label, clip time, measured gap or visible symptom and responsible owner. After corrections repeat the same scenario and compare both captures against the same reference. Report the two build IDs, signed changes, residual differences and any unmatched conditions. Leave unavailable comparisons open.
+
+## Matched realism inspection
+
+Use a clean checkout of the build under study with the D03 harness overlaid. Keep the unmodified game server on loopback. Start it with `PORT=7315 node server.mjs`. In another shell run the following from the same directory, setting BUILD to the full SHA of the served game. Playwright and Chromium are required here.
+
+```sh
+BUILD=4fb2fa4f2b894f92d6bcc135fa506d2441ce57d1
+env -u DISPLAY BUILD="$BUILD" D03_DIR="$(mktemp -d)" node --input-type=module <<'JS'
+import { chromium } from 'playwright'
+import { captureBaseline } from './visual-qa/index.mjs'
+import assert from 'node:assert/strict'
+const browser = await chromium.launch({
+  executablePath: '/usr/local/bin/chromium', args: ['--enable-unsafe-swiftshader']
+})
+try {
+  for (const mode of ['offline', 'drill', 'recovery']) {
+    const runs = []
+    for (const tier of ['high', 'default']) {
+      const directory = process.env.D03_DIR + '/' + mode + '-' + tier
+      const frames = await captureBaseline(browser, {
+        url: 'http://127.0.0.1:7315/', build: process.env.BUILD, directory, mode, tier
+      })
+      console.log(directory, frames[0].graphics, frames.at(-1).score)
+      runs.push(frames.flatMap(frame => frame.events))
+    }
+    assert.deepEqual(runs[0], runs[1])
+  }
+} finally {
+  await browser.close()
+}
+JS
+```
+
+The Playwright document drives the production input, practice, simulation and Three scene modules directly. It bypasses the lobby, HUD and replay. A tick-stamped virtual pad uses the default input basis (+X right and −Z up) to keep commands independent of broadcast camera changes. All events, player positions and outcomes come from the game. The camera clones only render extra angles after a normal draw. Stadium culling still follows the broadcast camera. These are inspection views, separate from gameplay recordings.
+
+On the exact original SHA above an isolated route instruments the scene module in memory for quality selection and render observation. Forced high lifts the software pixel cap. Default leaves the normal selection and cap in place. Subsequent builds need `createScene(canvas, {quality, onFrame})` with `quality` set to `'high'` or undefined and a synchronous callback receiving `{renderer, scene, camera, models, ball}` after draw. Each models entry should provide `athlete.root` and `athlete.joints`. The usual one-argument app path needs no callback. Check the observed tier, dimensions, tone mapping and lights in each manifest.
+
+The baseline uses Harbour, dry conditions, CBA v VGR and seat 0. Review the following moments on both tiers. Tick numbers describe the first build only.
+
+| Mode | Seed | First-build landmarks |
+| --- | --- | --- |
+| offline | 42 | Kickoff at 185 with kit, grass, reverse grazing angle and stands. Cross at 245, catch at 420 and a player-first slide at 594. The dismissal removes the tackler immediately. |
+| drill | 20260054 | D02 opening route. First control at 33, through ball at 45, tackle at 132, control at 158, cutback at 305, shot at 379, goal at 415 and net at 420. |
+| recovery | 20260052 | Sprint through the opening, change direction at 68 and slide at 79. Both players stay on after the yellow. The restart moves the players at 110. Use the second camera position after this cut. |
+
+`run.json` holds the input schedule, fixed views, actual broadcast camera, exposure, materials, lights, events and score. Each numbered pose file covers the interval up to that sample since the last file. It records world joint positions, local quaternions, motion state and ball state. The simulation always steps at 60 Hz. Draw every tick in the listed contact windows and at most six ticks apart outside them. This preserves a repeatable motion history without making a real-time performance claim.
+
+On recheck, compare actual events first. If outcomes diverge, keep the same inputs and note the first changed event. Do not equate different impacts at the same tick. Inspect toe positions against the event's 3D contact point, preserving the sub-tick fraction. The toe pivot is inside the boot and the stored pose is at tick end. Their separation alone cannot establish a miss. For player-first challenges with 2D contact positions inspect both skeletons and recovery times. Avoid measuring a restart relocation as foot sliding.

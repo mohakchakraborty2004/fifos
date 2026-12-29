@@ -189,3 +189,5 @@ export async function captureRun(browser, {
   await writeFile(join(directory, 'run.json'), JSON.stringify(run, null, 2) + '\n')
   return run
 }
+
+export { baselinePad, captureBaseline } from './baseline.mjs'

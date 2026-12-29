@@ -1,0 +1,261 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createMatch, stepMatch, substitute } from '../match/index.mjs'
+import { clubs } from '../roster/index.mjs'
+import { applyLineups, applyTactics } from '../lineup/index.mjs'
+
+const [home, away] = clubs
+const lobby = (pair = [home, away]) => ({
+  phase: 'lobby', code: 'C17ABC',
+  seats: pair.map(c => ({ clubId: c.id, connected: true, ready: true, loaded: false }))
+})
+const message = (fields = {}) => ({ v: 1, type: 'tactics', seq: 1, matchId: 'game', ...fields })
+const lineup = (club, fields) => message({
+  matchId: null, xi: [...club.xi], formation: club.formation, width: club.tactics.width, ...fields
+})
+const swap = (club, i = 1, seq = 1) => message({ seq, outId: club.xi[i], inId: club.bench[i + 1] })
+
+function fixture(pair = [home, away]) {
+  const players = pair.flatMap((c, team) => c.xi.map(id => {
+    const { number, role, position, attributes } = c.players.find(p => p.id === id)
+    return {
+      id, team, number, role, position, attributes: { ...attributes }, stamina: 1,
+      pos: { x: 0, z: 0 }, home: { x: 0, z: 0 }, facing: { x: team ? -1 : 1, z: 0 },
+      vel: { x: 0, z: 0 }, balance: 1, stride: 0, recovery: 0, red: false, yellow: 0
+    }
+  }))
+  return {
+    matchId: 'game', phase: 'kickoff', tick: 0, period: 1, attack: [1, -1],
+    clubs: pair.map(c => c.id), players, events: [],
+    selected: pair.map(c => c.xi[1]), nextSelected: pair.map(c => c.xi[2]),
+    restart: { kind: 'kickoff', team: 0, pos: { x: 0, z: 0 }, takerId: pair[0].xi[1] }
+  }
+}
+
+function denied(state, seat, msg, ctx = { clubs }) {
+  const before = structuredClone(state)
+  assert.equal(applyTactics(state, seat, msg, ctx).ok, false)
+  assert.deepEqual(state, before)
+}
+
+test('each A03 club can change XI and apply its shape before kickoff, without spending a sub', () => {
+  const saved = structuredClone(clubs)
+  for (let i = 0; i < clubs.length; i++) {
+    const pair = [clubs[i], clubs[(i + 1) % clubs.length]]
+    const room = lobby(pair)
+    const s = fixture(pair)
+    for (const seat of [0, 1]) {
+      const msg = lineup(pair[seat])
+      msg.xi[1] = pair[seat].bench[2]
+      assert.deepEqual(applyTactics(room, seat, msg, { clubs }), { ok: true })
+      assert.deepEqual(room.seats.map(p => p.ready), [false, false])
+      denied(room, seat, msg)
+      msg.xi[1] = 'changed-after-accept'
+    }
+    assert.equal(applyLineups(s, room, { clubs }).ok, true)
+    assert.equal(applyLineups(s, room, { clubs }).ok, false)
+    for (const seat of [0, 1]) {
+      const team = s.players.filter(p => p.team === seat)
+      const reserve = pair[seat].players.find(p => p.id === pair[seat].bench[2])
+      assert.deepEqual(team.map(p => p.id), room.seats[seat].lineup.xi)
+      assert.equal(s.selected[seat], reserve.id)
+      assert.equal(team[1].number, reserve.number)
+      assert.deepEqual(team[1].attributes, reserve.attributes)
+      assert.ok(team[1].home.z * s.attack[seat] > 0)
+      assert.ok(team.every(p => p.home.x * s.attack[seat] < 0))
+      assert.equal(new Set(team.map(p => JSON.stringify(p.home))).size, 11)
+    }
+    assert.equal(s.restart.takerId, pair[0].bench[2])
+    assert.equal(s.events.length, 0)
+  }
+  assert.deepEqual(clubs, saved)
+})
+
+test('lobby rejects foreign IDs, duplicates, keeper errors, stale packets and locked edits', () => {
+  const room = lobby()
+  for (const change of [
+    { xi: away.xi }, { xi: home.xi.slice(1) }, { xi: home.xi.with(1, home.xi[2]) },
+    { xi: home.xi.with(0, home.bench[2]) }, { xi: home.xi.with(1, home.bench[0]) },
+    { formation: '1-1-8' }, { width: 'constructor' }, { matchId: 'game' }, { outId: home.xi[0] }
+  ]) denied(room, 0, lineup(home, change))
+  denied({ ...room, phase: 'loading' }, 0, lineup(home))
+  denied({ ...room, locked: true }, 0, lineup(home))
+  assert.ok(applyTactics(room, 0, lineup(home), { clubs }).ok)
+  room.seats[0].clubId = away.id
+  const s = fixture()
+  assert.equal(applyLineups(s, room, { clubs }).ok, false)
+  assert.deepEqual(s, fixture())
+})
+
+test('plans mirror anchors without moving players or changing the opponent', () => {
+  const s = fixture()
+  s.phase = 'halftime'
+  const original = structuredClone(s.players)
+  const plan = message({ formation: '4-2-3-1', width: 'wide' })
+  assert.ok(applyTactics(s, 1, plan, { clubs }).ok)
+  assert.deepEqual(s.players.slice(0, 11), original.slice(0, 11))
+  assert.ok(applyTactics(s, 0, plan, { clubs }).ok)
+  s.players.forEach((p, i) => assert.deepEqual(p.pos, original[i].pos))
+  for (let i = 0; i < 11; i++) {
+    const { x, z } = s.players[i].home
+    assert.equal(s.players[11 + i].home.x + x, 0)
+    assert.equal(s.players[11 + i].home.z + z, 0)
+  }
+  denied(s, 1, plan)
+  denied(s, 0, message({ seq: 2, width: 'wide' }))
+})
+
+test('socket seat, phase, candidate, plan and message checks precede B12', () => {
+  const s = fixture()
+  const ctx = { clubs, substitute() { assert.fail('unexpected B12 call') } }
+  for (const phase of ['live', 'countdown', 'kickoff', 'setup', 'shootout', 'fulltime']) {
+    s.phase = phase
+    denied(s, 0, swap(home), ctx)
+    denied(s, 0, message({ formation: '4-4-2', width: 'wide' }), ctx)
+  }
+  s.phase = 'stoppage'
+  for (const bad of [null, '0', 2, -1]) denied(s, bad, swap(home), ctx)
+  for (const fields of [
+    { seq: 1.1 }, { seq: -1 }, { v: 2 }, { type: 'input' }, { matchId: 'other' },
+    { team: 1 }, { seat: 1 }, { inId: away.bench[3] }, { outId: away.xi[1] },
+    { inId: home.xi[2] }, { outId: home.bench[5] }, { inId: home.bench[0] },
+    { xi: home.xi }, { formation: '4-4-2' }
+  ]) denied(s, 0, { ...swap(home), ...fields }, ctx)
+  s.players[1].red = true
+  denied(s, 0, swap(home), ctx)
+})
+
+test('only the injected official context reaches B12 and its rejection is authoritative', () => {
+  const s = fixture()
+  s.phase = 'restart'
+  const ctx = { clubs, substitute(state, seat, outId, inId, official) {
+    assert.equal(state, s)
+    assert.equal(official, ctx)
+    assert.equal(official.substitutionSignal, undefined)
+    assert.deepEqual([seat, outId, inId], [1, away.xi[1], away.bench[2]])
+    return { ok: false, reason: 'opportunities' }
+  } }
+  const msg = { ...swap(away), substitutionSignal: { tick: 0, exception: true } }
+  const before = structuredClone(s)
+  assert.deepEqual(applyTactics(s, 1, msg, ctx), { ok: false, reason: 'opportunities' })
+  assert.deepEqual(s, before)
+})
+
+function match() {
+  const s = createMatch({ matchId: 'game', seed: 1, clubs: [home.id, away.id] })
+  Object.assign(s, fixture())
+  const ctx = {
+    clubs, substitute, dt: 1 / 60,
+    emit(type, data) {
+      const event = { id: s.matchId + '-' + s.events.length, tick: s.tick, type, ...data }
+      s.events.push(event)
+      return event
+    }
+  }
+  function stop() {
+    s.phase = 'live'
+    s.tick++
+    stepMatch(s, { type: 'restart', team: 0, reason: 'touchline',
+      restart: { kind: 'throw', team: 0, pos: { x: 7, z: 34 }, takerId: home.xi[1] } }, ctx)
+  }
+  return { s, ctx, stop }
+}
+
+test('B12 substitution removes the outgoing selection for both snapshot and delta clients', () => {
+  const { s, ctx, stop } = match()
+  denied(s, 0, swap(home), ctx)
+  stop()
+  s.nextSelected[0] = s.selected[0]
+  const initial = JSON.stringify(s)
+  const msg = swap(home)
+  assert.ok(applyTactics(s, 0, msg, ctx).ok)
+  denied(s, 0, swap(home, 2), ctx)
+  denied(s, 0, message({ seq: 2, outId: msg.inId, inId: msg.outId }), ctx)
+  const { players, events, selected, nextSelected, restart, lineup, personnel } = s
+  const delta = JSON.stringify({ players, events, selected, nextSelected, restart, lineup, personnel })
+  for (const client of [JSON.parse(JSON.stringify(s)), Object.assign(JSON.parse(initial), JSON.parse(delta))]) {
+    assert.equal(client.players.length, 22)
+    assert.equal(client.players.some(p => p.id === msg.outId), false)
+    assert.equal(client.players.filter(p => p.id === msg.inId).length, 1)
+    assert.equal(client.selected[0], msg.inId)
+    assert.equal(client.nextSelected[0], msg.inId)
+    assert.notEqual(client.restart.takerId, msg.outId)
+    assert.equal(client.selected[1], away.xi[1])
+    assert.deepEqual(client.personnel[0].replaced, [msg.outId])
+    const subs = client.events.filter(e => e.type === 'sub')
+    assert.equal(subs.length, 1)
+    assert.equal(subs[0].playerId, msg.inId)
+  }
+})
+
+test('B12 groups changes, enforces three windows and permits the fifth at the interval', () => {
+  const { s, ctx, stop } = match()
+  stop()
+  const change = i => applyTactics(s, 0, swap(home, i, i), ctx)
+  assert.ok(change(1).ok)
+  s.phase = 'restart'
+  assert.ok(change(2).ok)
+  assert.equal(s.personnel[0].opportunities, 1)
+  assert.ok(applyTactics(s, 1, swap(away), ctx).ok)
+  assert.equal(s.personnel[1].used, 1)
+  stop()
+  assert.ok(change(3).ok)
+  stop()
+  assert.ok(change(4).ok)
+  stop()
+  assert.equal(change(5).reason, 'windowLimit')
+  s.phase = 'halftime'
+  assert.ok(change(6).ok)
+  assert.equal(s.personnel[0].used, 5)
+  assert.equal(s.personnel[0].opportunities, 3)
+  assert.equal(change(7).reason, 'subLimit')
+})
+
+test('late exits remain unselectable and client-supplied exceptions cannot force entry', () => {
+  const { s, ctx, stop } = match()
+  stop()
+  ctx.substitutionSignal = { tick: s.tick }
+  s.tick += 601
+  const msg = { ...swap(home), substitutionSignal: { tick: s.tick, exception: 'injury' } }
+  assert.ok(applyTactics(s, 0, msg, ctx).ok)
+  assert.equal(s.personnel[0].waiting[0].player.id, msg.inId)
+  assert.ok(!s.players.some(p => p.id === msg.outId || p.id === msg.inId))
+  assert.ok(![msg.inId, msg.outId].includes(s.selected[0]))
+  denied(s, 0, { ...swap(home, 2, 2), inId: msg.inId }, ctx)
+  ctx.substitutionSignal.exception = 'injury'
+  assert.ok(applyTactics(s, 1, swap(away), ctx).ok)
+  assert.equal(s.personnel[1].waiting.length, 0)
+})
+
+test('a dismissed keeper cannot be replaced directly, an outfielder may make way', () => {
+  const { s, ctx, stop } = match()
+  s.players[0].red = true
+  stop()
+  const keeper = home.bench[0]
+  denied(s, 0, message({ outId: home.xi[0], inId: keeper }), ctx)
+  assert.ok(applyTactics(s, 0, message({ outId: home.xi[1], inId: keeper }), ctx).ok)
+  assert.equal(s.players.filter(p => p.team === 0 && !p.red).length, 10)
+})
+
+test('a lobby reserve starts for free and the original starter can enter after a goal', () => {
+  const { s, ctx } = match()
+  const room = lobby()
+  const msg = lineup(home)
+  msg.xi[1] = home.bench[2]
+  assert.ok(applyTactics(room, 0, msg, ctx).ok)
+  assert.ok(applyLineups(s, room, ctx).ok)
+  assert.equal(s.personnel[0].used, 0)
+  assert.equal(s.selected[0], msg.xi[1])
+  s.phase = 'live'
+  s.tick++
+  stepMatch(s, { type: 'goal', team: 0, reason: 'goal' }, ctx)
+  while (s.phase === 'goal' && s.tick < 200) {
+    s.tick++
+    stepMatch(s, null, ctx)
+  }
+  assert.equal(s.phase, 'kickoff')
+  const reverse = message({ outId: msg.xi[1], inId: home.xi[1] })
+  assert.ok(applyTactics(s, 0, reverse, ctx).ok)
+  assert.equal(s.personnel[0].used, 1)
+  assert.equal(s.selected[0], home.xi[1])
+})

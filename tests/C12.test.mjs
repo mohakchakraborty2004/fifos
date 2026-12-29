@@ -252,6 +252,28 @@ test('restart corrections clear impact only on placed players and preserve unrel
   assert.deepEqual(s.players,players)
 })
 
+test('an unplaced player keeps the original impact through stoppage and throw-in',()=>{
+  const s = state('throw')
+  s.phase = 'stoppage'
+  const keeper = s.players.find(p=>p.team===1 && p.position==='GK')
+  const fall = impact('fall')
+  keeper.impact = {...fall}
+  keeper.recovery = 0.8
+  const lastActiveTick = fall.tick + fall.durationTicks - 1
+  while (s.tick < lastActiveTick) {
+    const ctx = frame(s)
+    if (s.tick === lastActiveTick) input(s,ctx)
+    executeRestart(s,ctx)
+    stepBall(s,ctx)
+    confirmRestart(s,ctx)
+    stepMatch(s,decide(s,ctx,null,evaluateFouls(s,ctx)),ctx)
+    assert.deepEqual(keeper.impact,fall)
+    assert.equal(keeper.recovery,0.8)
+  }
+  assert.equal(s.phase,'live')
+  assert.equal(s.lastRestart.kind,'throw')
+})
+
 test('shoot-out placement clears impacts and matches the unaffected lineup',()=>{
   const clean = tiedAfterExtraTime()
   // An unrelated cooldown on a player without an impact must survive placement.

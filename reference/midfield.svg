@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 274" role="img" aria-labelledby="title description">
+  <title id="title">Midfield framing at 336 by 188 pixels</title>
+  <desc id="description">Manual landmark readings from a chapter preview beside projections from the drill camera. The two upright markers have similar heights in both panels. The ring at left indicates a possible ball, with low confidence.</desc>
+  <rect width="720" height="274" fill="#101d26" rx="8"/>
+  <g font-family="DejaVu Sans, sans-serif" font-size="12" fill="#ecf4f6">
+    <text x="16" y="24">Preview landmarks · ~12:09.9</text>
+    <text x="368" y="24">Drill projection · tick 0</text>
+    <g transform="translate(16 38)">
+      <rect width="336" height="188" fill="#1e3341"/>
+      <path d="M0 54H336V188H0Z" fill="#12483e"/>
+      <g stroke="#90d5bb" fill="none" stroke-dasharray="3 3">
+        <path d="M0 54H336M165 54V188"/>
+        <ellipse cx="164.5" cy="104" rx="64.5" ry="17"/>
+      </g>
+      <path d="M100 102h.1M229 102h.1M165 87h.1M165 121h.1M165 102h.1" stroke="#dcfff3" stroke-width="3" stroke-linecap="round"/>
+      <path d="M94 69v10M222 138v16" stroke="#ffd073" stroke-width="4"/>
+      <circle cx="237" cy="83" r="3" fill="none" stroke="white" stroke-width="1.3"/>
+    </g>
+    <g transform="translate(368 38)">
+      <rect width="336" height="188" fill="#1e3341"/>
+      <path d="M0 55.4H336V188H0Z" fill="#12483e"/>
+      <g stroke="#90d5bb" fill="none">
+        <path d="M0 55.4H336M165.7 55.4L163.3 188"/>
+        <ellipse cx="164.8" cy="103.5" rx="64.5" ry="17"/>
+      </g>
+      <circle cx="164.8" cy="101.9" r="1.5" fill="#dcfff3"/>
+      <path d="M94.9 67.2L95.2 78M221.2 138.6L220.9 154" stroke="#ffd073" stroke-width="4"/>
+      <circle cx="237.8" cy="83" r="3" fill="white"/>
+    </g>
+    <path d="M20 244v12" stroke="#ffd073" stroke-width="4"/>
+    <text x="30" y="254">Player height</text>
+    <circle cx="175" cy="250" r="3" fill="none" stroke="white" stroke-width="1.3"/>
+    <text x="185" y="254">Possible ball</text>
+    <circle cx="330" cy="250" r="3" fill="white"/>
+    <text x="340" y="254">Drill ball</text>
+    <text x="704" y="254" text-anchor="end" fill="#bed0dd">Each panel 336 × 188 px</text>
+  </g>
+</svg>

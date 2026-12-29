@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { planStrikes } from '../strike/index.mjs'
 
@@ -155,7 +156,8 @@ test('actions retain their kind, charge saturates, and launch speeds stay in ran
 test('full ground pass has room for grass losses against the provisional 54-tick reference', () => {
   const f = fixture('pass', { held: 0.7 })
   f.p.attributes.passing = 69
-  const { v } = strike(f)
+  const { v, k } = strike(f)
+  assert.ok(Math.abs(k.spin.z * 0.11 + v.x) < 1e-10)
   // 14.42 m is a tuning target only. Actual carry depends on B02 friction.
   const meanSpeed = 14.42 / (54 * dt)
   assert.ok(v.x > meanSpeed && v.x <= 18)
@@ -206,10 +208,26 @@ test('only the restart taker strikes, preserving other contacts and supporting r
   assert.ok(f.ctx.contacts[1].impulse.x < 0)
 })
 
-test('timing, weak foot, balance, pressure and incoming momentum affect the impulse', () => {
+test('frozen stride at rest allows either foot, running stride affects timing', () => {
+  function kick(foot, speed, stride) {
+    const f = fixture('shot')
+    f.ctx.clubs[0].players[0].foot = foot
+    f.p.vel.x = speed
+    f.p.stride = stride
+    return strike(f)
+  }
+  assert.deepEqual(kick('R', 0, 0).v, kick('L', 0, 0).v)
+  for (const [foot, ready] of [['R', 0], ['L', 0.5]]) {
+    const planted = kick(foot, 4, ready)
+    const late = kick(foot, 4, 0.5 - ready)
+    assert.ok(late.k.t > planted.k.t && late.v.x < planted.v.x)
+  }
+})
+
+test('weak foot, balance, pressure and incoming momentum affect the impulse', () => {
   const clean = strike(fixture('shot'))
   for (const patch of [
-    f => { f.p.stride = 0.5 }, f => { f.ball.pos.z = -0.32 },
+    f => { f.ball.pos.z = -0.32 },
     f => { f.p.balance = 0.4 }, f => { f.s.players.push(player('d', 1, 1, 0)) }
   ]) {
     const f = fixture('shot')
@@ -287,5 +305,95 @@ test('the receiving window expires after nine ticks and excludes long holds and 
     planStrikes(f.s, f.ctx)
     assert.deepEqual(f.ctx.contacts, [])
     assert.deepEqual(nextFrame(f, 1), [])
+  }
+})
+
+// C04 can be checked out alone. Run the end-to-end regression whenever the
+// actual upstream modules are available, without replacing them with mocks.
+const integrated = ['ball', 'pitch', 'movement', 'input'].every(name =>
+  existsSync(new URL('../' + name + '/index.mjs', import.meta.url)))
+
+test('B04 releases through B03, C04 and B02 produce independent flight on B01 turf', {
+  skip: !integrated && 'requires B01–B04 in the integration tree'
+}, async () => {
+  const { createInput } = await import('../input/index.mjs')
+  const { movePlayer } = await import('../movement/index.mjs')
+  const { stepBall } = await import('../ball/index.mjs')
+  const { pitch } = await import('../pitch/index.mjs')
+  const { clubs } = await import('../roster/index.mjs')
+
+  function flight(kind, keys, reverse) {
+    const target = new EventTarget()
+    const input = createInput({ target })
+    const key = (code, down) => target.dispatchEvent(
+      Object.assign(new Event(down ? 'keydown' : 'keyup'), { code }))
+    const forward = kind === 'cross' ? { x: 0, z: -1 } : { x: 1, z: 0 }
+    const start = { x: kind === 'placed' ? 37 : 0, y: pitch.ballRadius, z: kind === 'cross' ? 22 : 0 }
+    const players = [9, 8].map(i => {
+      const row = clubs[0].players.find(q => q.id === clubs[0].xi[i])
+      const pos = i === 9 ? { x: start.x - 0.55 * forward.x, z: start.z - 0.55 * forward.z }
+        : { x: kind === 'through' ? 10 : kind === 'cross' ? 0 : 14.42, z: 0 }
+      return { ...row, pos, team: 0, facing: forward, vel: { x: 0, z: 0 },
+        balance: 1, stamina: 1, stride: 0, recovery: 0, red: false }
+    })
+    const [p, receiver] = players
+    const s = {
+      matchId: 'carry', tick: 0, phase: 'live', attack: [1, -1], possession: 0,
+      clubs: clubs.slice(0, 2).map(c => c.id), players, settings: { weather: 'dry' },
+      ball: { pos: { ...start }, vel: zero(), spin: zero(), heldBy: null }, lastTouch: null
+    }
+    const runner = new EventTarget()
+    const running = createInput({ target: runner })
+    if (kind === 'through') runner.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyW' }))
+    const heldTicks = kind === 'pass' ? 42 : 21
+    const events = [], touches = [], path = []
+    let gap = Infinity, carry, apex = 0
+    for (const code of ['ArrowUp', ...keys]) key(code, true)
+    for (let i = -heldTicks; i < 125; i++) {
+      if (i === 0) for (const code of keys) key(code, false)
+      if (i === 1 && reverse) {
+        key('ArrowUp', false)
+        key('ArrowDown', true)
+        key('KeyS', true)
+      }
+      const frame = { tick: ++s.tick, matchId: s.matchId, forward, attacking: true, dt }
+      const c = input.sample(frame)
+      if (i === 0) assert.deepEqual([c.action, c.edge], [kind, 'release'])
+      const ctx = {
+        dt, clubs, commands: { [p.id]: c, [receiver.id]: running.sample(frame) },
+        contacts: [], touches: [], prevBall: { ...s.ball.pos }, path: [],
+        emit: (type, data) => events.push({ type, ...data })
+      }
+      for (const player of players) movePlayer(player, ctx.commands[player.id], ctx)
+      planStrikes(s, ctx)
+      assert.equal(ctx.contacts.length, i === 0 ? 1 : 0)
+      stepBall(s, ctx)
+      touches.push(...ctx.touches)
+      if (i < 0) continue
+      path.push(...ctx.path)
+      const { x, y, z } = s.ball.pos
+      gap = Math.min(gap, Math.hypot(x - receiver.pos.x, z - receiver.pos.z))
+      apex = Math.max(apex, y)
+      if (i === 53) carry = Math.hypot(x - start.x, z - start.z)
+    }
+    input.dispose()
+    running.dispose()
+    assert.deepEqual(touches.map(t => t.kind), [kind])
+    assert.equal(events.filter(e => e.type === 'kick').length, 1)
+    if (kind === 'pass') assert.ok(Math.abs(carry - 14.42) <= 0.4, '54 ticks including release')
+    if (kind === 'through') assert.ok(gap < 0.5 && carry > 10)
+    if (kind === 'chip') assert.ok(apex > 3 && apex < 5)
+    if (kind === 'cross') assert.ok(apex > 2 && gap < 1)
+    if (kind === 'placed') {
+      const edge = path.find(q => q.pos.x === pitch.halfLength + pitch.ballRadius)
+      assert.ok(edge && edge.pos.z < -0.7 && edge.pos.z > -pitch.goalWidth / 2)
+    }
+    return path
+  }
+
+  for (const [kind, keys] of Object.entries({
+    pass: ['KeyJ'], through: ['KeyI'], chip: ['KeyE', 'KeyK'], cross: ['KeyL'], placed: ['KeyR', 'KeyK']
+  })) {
+    assert.deepEqual(flight(kind, keys, false), flight(kind, keys, true))
   }
 })

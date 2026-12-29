@@ -17,12 +17,12 @@ const MAX_IMPULSE = 16 // N s, including any reversal of incoming momentum
 const PASS = new Set(['pass', 'driven', 'through', 'loft', 'cross', 'cutback', 'oneTwo'])
 
 // Launch speed at tap/full charge (m/s), elevation (degrees), backspin and
-// inside-foot curl (rad/s). Negative backspin rolls forward on the grass.
-/** @type {Record<string, number[]>} */
+// inside-foot curl (rad/s). Null backspin matches turf rolling speed.
+/** @type {Record<string, [number, number, number, number|null, number]>} */
 const strikes = {
-  pass:    [8, 18, 0, -26, 0],
+  pass:    [8, 18, 0, null, 0],
   driven:  [14, 23, 2, -15, 0],
-  through: [11, 21, 1, -22, 0],
+  through: [11, 21, 1, null, 0],
   loft:    [12, 25, 32, 24, 4],
   cross:   [15, 26, 23, 20, 32],
   cutback: [9, 17, 0, -22, 2],
@@ -121,7 +121,9 @@ function plan(s, p, c, ctx) {
   const side = dot(delta(ball.pos, p.pos), right)
   const preferred = profile?.foot === 'L' ? -1 : 1
   const foot = Math.abs(side) > 0.18 ? Math.sign(side) : preferred
-  const timing = head ? 1 : 0.5 + 0.5 * foot * Math.cos(2 * Math.PI * p.stride)
+  // B03 freezes stride at rest. A planted player can set up either foot.
+  const moving = clamp(length(p.vel) / 2)
+  const timing = head ? 1 : 1 - moving * 0.5 * (1 - foot * Math.cos(2 * Math.PI * p.stride))
   const t = 0.15 + 0.45 * (1 - timing)
   const seconds = t * ctx.dt
   const at = offset(ball.pos, ball.vel, seconds)
@@ -149,9 +151,13 @@ function plan(s, p, c, ctx) {
   const pass = PASS.has(c.action)
   const rating = (pass ? p.attributes.passing : p.attributes.shooting) / 99
   const weakFoot = !head && preferred !== foot
-  const quality = clamp(1 - 0.19 * (1 - rating) - 0.22 * (1 - p.balance)
+  // A clean ground pass needs almost the full 18 m/s to carry 14.42 m
+  // in 54 ticks on B02 dry turf. Keep larger skill losses for harder kicks.
+  const skillLoss = (c.action === 'pass' ? 0.02 : 0.19) * (1 - rating)
+  const quality = clamp(1 - skillLoss - 0.22 * (1 - p.balance)
     - 0.09 * (1 - timing) - 0.1 * pressure - (weakFoot ? 0.09 : 0))
-  const [min, max, degrees, back, curl] = strikes[c.action]
+  const [min, max, degrees, backspin, curl] = strikes[c.action]
+  const sideSpin = foot * curl * quality
   const charge = clamp(c.held / FULL_CHARGE)
   const assist = clamp(c.assist)
   let speed = min + charge * (max - min)
@@ -161,8 +167,15 @@ function plan(s, p, c, ctx) {
     if (pick) {
       aim = unit(offset(aim, delta(pick.lane, aim), assist), aim)
       const high = c.action === 'loft' || c.action === 'cross'
-      const weight = high ? Math.sqrt(pick.distance / AIR_RANGE) : 6 + 0.8 * pick.distance
+      const weight = high ? Math.sqrt(pick.distance / AIR_RANGE) : 6 + 0.85 * pick.distance
       speed += 0.6 * assist * (clamp(weight, min, max) - speed)
+      if (c.action === 'cross') {
+        // Aim against half of the estimated Magnus turn over the flight.
+        // This is a launch correction only, scaled by the user's assistance.
+        const flight = pick.distance / (0.8 * speed * quality)
+        const correction = assist * 0.5 * 0.003 * sideSpin * flight
+        aim = unit(offset(aim, { x: -aim.z, z: aim.x }, correction), aim)
+      }
     }
   }
 
@@ -176,7 +189,8 @@ function plan(s, p, c, ctx) {
   const dy = vertical - (1 - residual) * ball.vel.y
   const dz = aim.z * horizontal + 0.12 * p.vel.z - (1 - residual) * ball.vel.z
   const scale = Math.min(MASS, MAX_IMPULSE / Math.hypot(dx, dy, dz))
-  const spin = { x: -aim.z * back, y: foot * curl * quality, z: aim.x * back }
+  const back = backspin ?? -horizontal / RADIUS
+  const spin = { x: -aim.z * back, y: sideSpin, z: aim.x * back }
 
   // Sphere centre at t, just touching the ball on the striking side. Let
   // the bottom of the boot overlap the turf when getting under a chip.

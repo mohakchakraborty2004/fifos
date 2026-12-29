@@ -34,7 +34,7 @@ export function createDynamics() {
   const hand = {}, body = {}
   let vx = 0, vz = 0
   const pose = { pitch:0, roll:0, swing:0, spread:0, brace:0, sink:0,
-    down:0, rise:0, side:0, fore:0, slide:false }
+    progress:0, down:0, rise:0, side:0, fore:0, slide:false }
 
   return function sample(p, tick, yaw, dt, reset) {
     const hit = p.impact
@@ -69,7 +69,8 @@ export function createDynamics() {
       tilt = impulse * exp(-8*t) * sin(10*t) * .63 + push * .16
       pose.slide = hit.kind === 'slide'
       if (pose.slide || hit.kind === 'fall') {
-        pose.down = smooth(u / (pose.slide ? .32 : .39)) * (1 - smooth((u - .52) / .48))
+        pose.progress = u
+        pose.down = smooth(u / (pose.slide ? .248 : .39)) * (1 - smooth((u - .52) / .48))
         pose.rise = smooth((u - .48) / .22) * (1 - smooth((u - .7) / .3))
       }
     }

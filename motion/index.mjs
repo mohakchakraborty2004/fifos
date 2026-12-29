@@ -354,7 +354,7 @@ function createSolver(THREE, { root, joints }) {
         elbow.quaternion.copy(previousElbow.rotateTowards(elbow.quaternion, 30 * dt))
       }
     }
-    ground(response, speed, p, s.players, yaw)
+    ground(response, speed, p, s.players, yaw, contact?.tick === p.impact?.tick ? kicking?.sign : 0, reset)
     tick = s.tick
     match = s.matchId
     player = p.id

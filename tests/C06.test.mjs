@@ -944,3 +944,87 @@ test('in-place replay corrections rebuild history, isolate clips and restore a p
   assert.deepEqual(rigPose(model),paused)
   assert.deepEqual(draw(model),draw(clean))
 })
+
+test('practice slide keeps the contact, clears the standing player and rises over the brake foot', async t => {
+  const { playPracticeSlide } = await import('../sim-qa/opening.mjs')
+  const runs = [30,60,120].flatMap(hz => [1,-1].map(dir => ({hz,dir})))
+  let peak = 0, step = 0, gap = 0, drift = 0, lowest = Infinity
+  await playPracticeSlide(42,(_,s) => {
+    if (s.tick > 155) return
+    const rotated = structuredClone(s)
+    function turn(v) {
+      if (v) { v.x *= -1; v.z *= -1 }
+    }
+    for (const p of rotated.players) {
+      turn(p.pos)
+      turn(p.vel)
+      turn(p.facing)
+      if (p.impact) { p.impact.dx *= -1; p.impact.dz *= -1 }
+    }
+    turn(rotated.ball.pos)
+    turn(rotated.ball.vel)
+    for (const e of [...rotated.events,rotated.lastTouch]) {
+      turn(e?.pos)
+      turn(e?.contactPoint)
+    }
+    for (const r of runs) {
+      const {hz,dir} = r
+      if (hz === 30 && s.tick % 2 === 0) continue
+      const state = dir === 1 ? s : rotated
+      const p = state.players.find(q => q.id === 'CBA-sar')
+      if (!r.model) {
+        r.model = modelFor(p)
+        t.after(() => r.model.dispose())
+      }
+      const {joints,root} = r.model
+      const old = anglesOf(joints)
+      const y = joints.hips.position.y
+      r.model.draw(state,hz,{replay:true},p)
+      if (s.tick < 97) continue
+      const at = name => joints[name].getWorldPosition(vector())
+      const hip = at('hips')
+      close(root.position.x,p.pos.x)
+      close(root.position.z,p.pos.z)
+      if (s.tick === 97) {
+        assert.equal(state.lastTouch.kind,'slide')
+        const point = vector().copy(state.lastTouch.pos)
+        for (const mesh of surfaces(root)) {
+          gap = Math.max(gap,Math.abs(skinGap(mesh,['rightFoot','rightToe'],point)-.11))
+        }
+      }
+      if (s.tick > 97 && hz !== 30) {
+        step = Math.max(step,Math.abs(y-hip.y))
+        peak = Math.max(peak,angularStep(old,anglesOf(joints)))
+      }
+      if (s.tick === 104) assert.ok(hip.y < .60)
+      if (s.tick === 111) {
+        assert.ok(hip.y < .24)
+        assert.ok(at('rightFoot').distanceTo(hip) > .76)
+        assert.ok(at('leftFoot').distanceTo(hip) < .42)
+      }
+      if (s.tick === 135) r.brace = at('leftToe')
+      if (s.tick >= 135 && s.tick <= 141) {
+        const toe = at('leftToe')
+        drift = Math.max(drift,Math.hypot(toe.x-r.brace.x,toe.z-r.brace.z))
+      }
+      if (s.tick === 155) assert.ok(hip.y > .81)
+      lowest = Math.min(lowest,hip.y)
+    }
+  })
+  t.diagnostic(`slide contact error ${gap.toFixed(5)} m, lowest hip ${lowest.toFixed(3)} m, peak hip step ${step.toFixed(3)} m, joint ${peak.toFixed(3)} rad, braking drift ${drift.toFixed(3)} m`)
+  assert.ok(step < .13 && peak < .65)
+  assert.ok(gap < .001 && drift < 1e-6)
+})
+
+test('practice slide has no triangle crossings in either B10 detail level', {
+  skip: !existsSync(new URL('../sim-qa/slide.mjs', import.meta.url))
+}, async () => {
+  const { scanSlide } = await import('../sim-qa/slide.mjs')
+  const { frames,onset,recovered } = await scanSlide(42)
+  assert.equal(frames.length,recovered-onset+1)
+  for (const f of frames) {
+    for (const level of ['close','broadcast']) {
+      assert.equal(f[level].intersections,0,level+' at '+f.tick)
+    }
+  }
+})

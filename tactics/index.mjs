@@ -296,6 +296,58 @@ function onBall(s, c, p, mates, rivals, line) {
   }
 }
 
+// One short call per live match. Like selection locks, this belongs to the
+// authoritative simulation instance and cannot leak into a replay or rematch.
+/** @type {WeakMap<State, {matchId:string, period:number, team:number, caller:string,
+ *   seq:number, start:number, id:string, z:number}>} */
+const runs = new WeakMap()
+
+/**
+ * A routed press commits one teammate to a channel for up to two seconds.
+ * Holds, releases and neutral gap commands leave the original deadline alone.
+ * @param {State} s
+ * @param {Command} input
+ * @param {Player} caller
+ * @param {Player[]} free
+ * @param {Player[]} rivals
+ * @param {Player|undefined} check
+ * @param {Player|undefined} runner
+ * @param {number} line
+ */
+function callRun(s, input, caller, free, rivals, check, runner, line) {
+  const { team } = caller
+  const sign = s.attack[team]
+  const ball = s.ball.pos
+  let call = runs.get(s)
+  if (input.action === 'run' && input.edge === 'press' && input.matchId === s.matchId &&
+      (!call || input.seq > call.seq)) {
+    const choice = best(free, p => {
+      const d = distance(p.pos, ball)
+      const depth = sign * p.pos.x
+      const progress = depth - sign * ball.x
+      if (p.recovery > 0 || p.stamina <= 0.22 || 'pendingStrike' in p ||
+          d < 3 || d > 32 || progress < -10 || depth + 4 > Math.min(50, line)) return Infinity
+      // Prefer a new passing option over redirecting the automatic sprinter
+      // or pulling the short option and central defenders out of position.
+      const cost = p.position === 'DF' ? 18 : p.position === 'MF' ? 3 : 0
+      return cost + (p === runner ? 12 : p === check ? 6 : 0) +
+        Math.abs(d - 12) - 0.45 * progress - clearance(ball, p.pos, rivals)
+    })
+    if (!choice) return
+    // Open a diagonal lane off the carrier's shoulder. Wide players cut
+    // inside, central players peel away from the straight passing lane.
+    const side = Math.sign(choice.pos.z - ball.z) || Math.sign(choice.home.z) || sign
+    const z = clamp(choice.pos.z * 0.6 + (ball.z + side * 9) * 0.4, -30, 30)
+    call = { matchId: s.matchId, period: s.period, team, caller: caller.id,
+      seq: input.seq, start: s.tick, id: choice.id, z }
+    runs.set(s, call)
+  }
+  if (!call) return
+  const p = free.find(q => q.id === call.id)
+  if (!p || p.recovery > 0 || 'pendingStrike' in p || distance(p.pos, ball) < 2) return
+  return call
+}
+
 /** @param {State} s @param {Context['commands']} commands @param {Side} side */
 function attack(s, commands, { team, bots, mates, rivals, style }) {
   const sign = s.attack[team]
@@ -320,9 +372,24 @@ function attack(s, commands, { team, bots, mates, rivals, style }) {
   const runAt = field(ball.x + 13 * sign, Math.abs(ball.z) > 20 ? side * 12 : ball.z + side * 8)
   const runner = best(free, p => p === check ? Infinity :
     distance(p.pos, runAt) + (p.position === 'DF' ? 18 : p.role === 'SS' ? -10 : 0))
+  const called = carrier && carrier.id === s.selected[team] && !bots.includes(carrier) &&
+    s.phase === 'live' && !s.restart && !s.ball.heldBy && s.possession === team &&
+    carrier.recovery <= 0 && distance(carrier.pos, ball) < 2
+    ? callRun(s, commands[carrier.id], carrier, free, rivals, check, runner, line) : undefined
+  if (!called) runs.delete(s)
   // C17 already places the XI at the selected width in world space.
   const width = s.lineup?.[team] ? 1 : style.width === 'wide' ? 1.15 : style.width === 'narrow' ? 0.72 : 0.94
   for (const p of free) {
+    if (p.id === called?.id) {
+      // Stop short of the current offside line, reserving v²/(2a)
+      // for braking at a conservative 7 m/s² under B03 movement.
+      const speed = Math.max(0, sign * p.vel.x)
+      const limit = Math.min(50, line - 1.3) - speed * speed / 14
+      const c = commands[p.id]
+      steer(c, p, field(sign * limit, called.z), true)
+      spaceSupport(s, p, c, mates, true, line)
+      continue
+    }
     const wing = Math.sign(p.home.z)
     let x = sign * p.home.x * 0.7 + depth * 0.6 + 12
     let z = p.home.z * width + ball.z * 0.25
@@ -440,13 +507,19 @@ function restart(s, ctx, team, bots, mates, r) {
 
 /**
  * Fill unassigned outfield commands and any nominated AI penalty taker.
- * Only reads the current snapshot and which command slots are occupied.
+ * Only a submitted run press can request a change to attacking support.
  * @param {State} s
  * @param {Context} ctx
  * @returns {void}
  */
 export function planAI(s, ctx) {
   const { commands } = ctx
+  const call = runs.get(s)
+  if (call && (s.phase !== 'live' || s.restart || s.matchId !== call.matchId ||
+      s.period !== call.period || s.possession !== call.team || s.selected[call.team] !== call.caller ||
+      !Object.hasOwn(commands, call.caller) || s.tick - call.start >= 120 || s.tick < call.start)) {
+    runs.delete(s)
+  }
   // Canonical summation order for steering and equal-depth marking ties.
   const active = s.players.filter(p => !p.red).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   const setPiece = s.phase === 'kickoff' || s.phase === 'restart' ||

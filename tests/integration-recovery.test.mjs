@@ -262,12 +262,12 @@ test('rejected tactics during live play leave the first legal edit available aft
   for (const page of [home,away]) assert.equal(await page.evaluate(()=>window.view.lineup[0].width),'wide')
 })
 
-test('offline switches survive substitutions, Menu and Lineup and reset with the match',options,async t => {
+async function localGame(t) {
   const browser = await launch(t)
   const page = await browser.newPage()
   page.setDefaultTimeout(5000)
   // Drive the real A02 loop by exact ticks. Observe commands at the local
-  // match boundary, with short halves to reach a legal substitution window.
+  // match boundary. Shorten offline halves for a substitution window.
   await page.route('**/runtime/index.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
     import {createLoop as clock} from './index.mjs?real'
     export function createLoop(options) {
@@ -278,7 +278,7 @@ test('offline switches survive substitutions, Menu and Lineup and reset with the
   await page.route('**/integration/practice.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
     import {createPractice as practice} from './practice.mjs?real'
     export function createPractice(options) {
-      const game = practice({...options,settings:{...options.settings,halfSeconds:2}})
+      const game = practice(options.mode==='offline' ? {...options,settings:{...options.settings,halfSeconds:2}} : options)
       const {step,reset} = game
       return {...game,reset() {
         window.commands=[]
@@ -293,6 +293,37 @@ test('offline switches survive substitutions, Menu and Lineup and reset with the
     }`}))
   await page.goto(url)
   const advance = ticks => page.evaluate(n=>window.advance(n),ticks)
+  return {page,advance}
+}
+
+test('Q in live possession changes an off-ball run with the same seed and aim',options,async t=>{
+  const {page,advance} = await localGame(t)
+  await button(page,'Practice').click()
+  await button(page,'Start Practice').click()
+  await page.locator('#field:focus').waitFor()
+  async function play(call) {
+    await advance(32)
+    assert.deepEqual(await page.evaluate(()=>[window.state.seed,window.state.phase,window.state.possession,window.state.selected[0]]),
+      [42,'live',0,'CBA-sar'])
+    if (call) await page.keyboard.press('KeyQ')
+    await advance(90)
+    return page.evaluate(()=>({
+      edges:window.commands.filter(c=>c.action==='run').map(c=>c.edge),
+      players:window.state.players.filter(p=>p.team===0 && p.position!=='GK' && p.id!=='CBA-sar').map(p=>p.pos)
+    }))
+  }
+  const neutral = await play(false)
+  await button(page,'Reset').click()
+  const run = await play(true)
+  assert.deepEqual(neutral.edges,[])
+  assert.deepEqual(run.edges,['press','release'])
+  const distance = Math.max(...run.players.map(({x,z},i)=>Math.hypot(x-neutral.players[i].x,z-neutral.players[i].z)))
+  t.diagnostic('Max teammate displacement from control after 90 ticks '+distance.toFixed(3)+' m')
+  assert.ok(distance>.5)
+})
+
+test('offline switches survive substitutions, Menu and Lineup and reset with the match',options,async t => {
+  const {page,advance} = await localGame(t)
   const start = async () => {
     await button(page,'Practice').click()
     await page.getByLabel('Practice mode').selectOption('offline')
@@ -345,4 +376,132 @@ test('offline switches survive substitutions, Menu and Lineup and reset with the
   await start()
   await advance(1)
   assert.equal(await page.evaluate(()=>window.commands[0].seq),1)
+})
+
+async function heartbeatPair(t,phase) {
+  const browser = await launch(t)
+  const [home,away] = await Promise.all([browser.newPage(),browser.newPage()])
+  for (const page of [home,away]) {
+    page.setDefaultTimeout(7000)
+    await page.addInitScript(() => {
+      window.dials = []
+      window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+          super(...args)
+          window.dials.push(this)
+          // Simulate a black hole without changing readyState or invoking
+          // application callbacks. Even the eventual close event is lost.
+          this.addEventListener('close',e => {
+            if (this.silent) e.stopImmediatePropagation()
+          })
+          this.addEventListener('message',e => {
+            if (this.silent) return e.stopImmediatePropagation()
+            const msg = JSON.parse(e.data)
+            if (msg.room) window.room = msg.room
+            if (msg.state) window.state = msg.state
+            if (msg.patch) Object.assign(window.state,msg.patch)
+            if (msg.ack != null) window.ack = msg.ack
+          })
+        }
+        send(data) {
+          const msg = JSON.parse(data)
+          if (this.silent) {
+            if (msg.type === 'ping') window.lostPing = msg.time
+            return
+          }
+          if (msg.type === 'resume') {
+            window.restoreSeat = () => super.send(data)
+            return
+          }
+          if (msg.command) window.lastSent = msg.command.seq
+          super.send(data)
+        }
+        close(...args) {
+          if (this.silent) window.retired = {state:this.readyState,at:performance.now()}
+          return super.close(...args)
+        }
+      }
+    })
+  }
+  await Promise.all([home.goto(url),away.goto(url)])
+  const first = await create(home)
+  await button(away,'Join Room').click()
+  await away.getByLabel('Room code').fill(first)
+  await away.getByLabel('Nickname').fill('Leo')
+  await button(away,'Join Room').click()
+  await away.waitForFunction(()=>window.room?.paired)
+  if (phase !== 'lobby') {
+    await button(home,'Ready').click()
+    await button(away,'Ready').click()
+    await home.locator('#first').filter({hasText:'Kick-off'}).waitFor()
+    await home.keyboard.press('KeyJ',{delay:200})
+    await away.waitForFunction(()=>window.state?.phase==='live')
+    if (phase === 'paused') {
+      for (const page of [home,away]) {
+        await page.evaluate(()=>window.dials[0].send(JSON.stringify({v:1,type:'pause'})))
+      }
+      await away.waitForFunction(()=>window.room.phase==='paused')
+    }
+  }
+  return {home,away}
+}
+
+for (const phase of ['live','paused','lobby']) {
+  test('silent OPEN browser socket recovers without close in '+phase,{...options,timeout:38000},async t=>{
+    const {home,away} = await heartbeatPair(t,phase)
+    const original = await saved(away)
+    const {start,matchId,code} = await away.evaluate(()=>{
+      window.dials[0].silent = true
+      return {start:performance.now(),matchId:window.room.matchId,code:window.room.code}
+    })
+    await away.waitForFunction(()=>window.restoreSeat!==undefined,null,{timeout:18500})
+    const {retired,lostPing,count} = await away.evaluate(()=>({
+      retired:window.retired,lostPing:window.lostPing,count:window.dials.length
+    }))
+    assert.equal(retired.state,1)
+    assert.equal(count,2)
+    assert.ok(retired.at-start<16500)
+    assert.equal(Number.isInteger(lostPing),phase!=='live')
+    const pending = await saved(away)
+    assert.ok(pending.until && pending.token===original.token)
+    await home.waitForFunction(()=>!window.room.seats[1].connected)
+    const warning = home.locator('#network').filter({hasText:'Opponent offline'})
+    if (matchId) {
+      await warning.waitFor()
+      const first = await warning.textContent()
+      assert.match(first,/AI 4[0-5]s$/)
+      await home.locator('#network').filter({hasNotText:first}).waitFor()
+      const next = await warning.textContent()
+      assert.ok(parseInt(next.split('AI ')[1]) < parseInt(first.split('AI ')[1]))
+      t.diagnostic(first+' → '+next)
+    }
+    await away.evaluate(()=>window.restoreSeat())
+    await away.waitForFunction(()=>JSON.parse(sessionStorage.getItem('fifos.recovery.v1'))?.until===null)
+    await home.waitForFunction(()=>window.room.seats[1].connected)
+    await warning.waitFor({state:'hidden'})
+    assert.equal(await home.evaluate(()=>window.dials.length),1)
+    const restored = await saved(away)
+    assert.ok(restored.token && restored.token!==original.token && restored.seat===original.seat)
+    assert.equal(await away.evaluate(()=>window.room.code),code)
+    if (matchId) {
+      await away.waitForFunction(seq=>window.lastSent>seq && window.ack>seq,
+        await away.evaluate(()=>window.lastSent))
+      assert.equal(await away.evaluate(()=>window.state.matchId),matchId)
+    }
+    t.diagnostic('Retired OPEN socket after '+Math.round(retired.at-start)+' ms')
+  })
+}
+
+test('opponent warning ends at grace expiry and clears on exit',{
+  skip:!url || process.env.C02_REALTIME!=='1',timeout:65000
+},async t=>{
+  const {home,away} = await heartbeatPair(t,'live')
+  await away.close()
+  const warning = home.locator('#network').filter({hasText:'Opponent offline'})
+  await warning.waitFor()
+  await button(home,'Claim forfeit win').waitFor({timeout:49000})
+  await warning.waitFor({state:'hidden'})
+  await button(home,'Claim forfeit win').click()
+  await button(home,'Change Teams').waitFor()
+  await warning.waitFor({state:'hidden'})
 })

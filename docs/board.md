@@ -22,13 +22,13 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B10 | athlete | f0f526a5 | A03 B09 | verified | cc9bac9 close hair over 46f4e9d, 184 roster entries and near/far transitions checked |
 | B11 | camera | 09dac2c5 | A01 B01 B07 B08 | verified | ef1a13b live framing with c3559a2 Pitchside, control and strict tests |
 | B12 | match | b8591aa0 | A03 C10 C11 | verified | 6940bca period-end cards, eligibility and stats, d528248 control-share audit |
-| C01 | sync | a148b098 | B03 B05 | verified | 38ee6a4 predicted impacts and both seats confirmed |
+| C01 | sync | a148b098 | B03 B05 | verified | fd5072e bounded presentation, delayed replay and predicted impacts |
 | C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e real retries through heartbeat detection, old tab and expiry isolated from local play |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | e4f0ae8 shared charge transfer and linear chip, both seats checked |
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
 | C06 | motion | 1057dae0 | B03 B10 | verified | 4a09a4a after 71f2ae8 and 9fa66c5. Live and replay support, through pass and slide checked. Tick 44 endpoint limitation below |
-| C07 | tactics | 9fc7342a | C13 B03 C12 | verified | 82be763 nominated keeper included, AI shootout complete |
+| C07 | tactics | 9fc7342a | C13 B03 C12 | verified | 7ca6749 live Q runs, nominated keeper included, AI shootout complete |
 | C08 | keeper | 5089bfa9 | B02–03 | verified | 0285072 tests on 2ca5090 receding rebound and real penalty checks |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
 | C10 | discipline | 8ec83ee6 | C05 B02 | verified | 7519fb0 header advantage, 81588cb outstanding sanctions at period end, 82ba626 D02 retake and delay |
@@ -332,3 +332,14 @@ On `738f0ec`, pairs of samples caused a neutral braking tick between deliveries.
 | Control changes | B05 `0e31428` carries only movement and sprint for at most six missing ticks or 100 ms. Neutral, pause, disconnect and changed control clear it. Integration checks the selected player again after C13. Tests cover both seats, same-tick automatic changes, explicit switches, expiry, no repeated edges, wire rejection of invented fields and ACKs for consumed inputs only. |
 | Ball out | C11 `3e526a7` uses the last eligible touch at the first whole-ball exit. With a prior pass at 16 m/s toward either touchline from 34.04 m, the later receiver touched at 34.1498 m and tick fraction 0.4125. Both teams received the correct throw in all four cases. A separate real strike test compared both lines with and without a reachable defender. |
 | Header advantage | C10 `7519fb0` treats a confirmed header as a shot. The header test counted one shot, kept play live on the defender's recovery and issued one delayed caution at the throw. Same-tick and pending cases also check the beneficiary, contact order and recall when the attempt misses. |
+
+## Browser liveness, opponent grace, controls and event history
+
+On `afa2dc1`, suppressing traffic in Chromium while leaving the WebSocket OPEN did not start recovery. The opponent’s interruption appeared only in the hidden lobby. A real Q press in possession had no effect on a teammate’s route.
+
+- **Silent transport.** The browser times out a dial or an unanswered ping after ten seconds. Normal pings follow replies by five seconds. The input freshness probe has the same response deadline. With both traffic directions blackholed and the eventual close event withheld, Chromium retired the OPEN socket, retried with the saved token and recovered the same seat with a rotated token. The live, paused and paired lobby checks all passed. The responsive peer stayed on its original socket. Browser timer throttling or a suspended tab can delay detection.
+- **Opponent interruption.** The active HUD showed “Opponent offline · AI 45s” and then 44s. It cleared on resume. A separate two-browser test allowed the real 45-second grace to expire, checked that the warning cleared and claimed the forfeit. These are loopback checks with WebGL disabled.
+- **Live runs.** C07 `7ca6749` uses the existing press edge. In two separate fixed-clock WebSocket rooms initialized from the seed-42 drill at tick 32, no-aim Q produced identical player states through tick 122. Rimel reached (19.060, −8.535) m. In a third neutral room he reached (11.174, −2.488) m. Sarlo retained selection, his movement and the ball matched the control, and each stream acknowledged sequence 2. Chromium measured 9.942 m displacement from neutral versus 0.000 m before. Five defensive Q switches still worked after a substitution and repeated panel exits.
+- **Event history.** C01 `fd5072e` keeps 64 official events and allows 128 additional recent events. Seed 42 generated 1,331 events across 43,740 ticks in a full-length AI match. In a separate stream of 14,585 snapshots and deltas plus event envelopes, the full-time sample fell from 1,331 events to 64. No duplicate IDs appeared in 739 sample checks. Median Node sampling time over 60 full-time draws fell from 5.03 ms to 0.31 ms in these runs. This measures client state sampling only. The timing excludes rendering and varies with CPU load.
+
+**Joint verification.** The Node 22 strict run with two test workers, real heartbeat timers and no per-module WebGL overrides passed 838 checks, with zero failures and 43 opt-in skips. Separate Chromium integration runs passed 13/13 recovery and controls checks plus 8/8 reload, rendering and replay checks. The deferred replay reached tick 264 with 22 poses and zero measured pose or ball rotation difference. The full-length C01 test also passed with `FIFOS_C01_MATCH=1 node --expose-gc --test --test-name-pattern=seed-42 tests/C01.test.mjs`. Its final 64 events occupied 18,426 bytes. These runs do not repeat the earlier simulated latency profiles or establish hardware GPU performance.

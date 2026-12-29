@@ -1,7 +1,7 @@
 import { createRenderBudget } from './render-budget.mjs'
 import { chargePower, sameControl } from './controls.mjs'
 import { receiveEvent } from './events.mjs'
-import { DT, WS_PATH } from '../contracts/index.mjs'
+import { DT, RECONNECT_MS, WS_PATH } from '../contracts/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
 import { clubs, rosterVersion } from '../roster/index.mjs'
 import { createInput } from '../input/index.mjs'
@@ -18,7 +18,8 @@ import { createScene } from './scene.mjs'
 import { createOverview } from './overview.mjs'
 
 const element = id => document.getElementById(id)
-let socket, room, local, sync, latest, input, editor, hud, replay
+let socket, challenge, opponentUntil
+let room, local, sync, latest, input, editor, hud, replay
 let seat = 0, attacking = true, power = 0, ping, sequence = 0
 let noticeTimer, noticeCode, lastFrame = 0
 let sound, audioMatch, endTimer, volume = .7
@@ -58,7 +59,7 @@ const recovery = createRecovery({send:transmit,connect,storage,onStatus(status) 
   if (['rejected','expired','closed','left'].includes(status.type)) clearMatch()
   // The last failed dial can close while still seated. Expiry cancels the
   // seat retry, so restart the ordinary lobby connection in that gap.
-  if (status.type === 'expired' && socket?.readyState === WebSocket.CLOSED) connect()
+  if (status.type === 'expired' && !socket) connect()
   if (status.type === 'reconnecting') {
     lobby.update({status:{phase:'reconnecting',until:status.until}})
     lobby.setVisible(true)
@@ -98,27 +99,51 @@ function leaveRoom() {
   recovery.leave()
   const previous = socket
   socket = null
-  previous.close()
+  previous?.close()
   recovery.onClose()
 }
 
+const responseTimeout = 10_000
 function connect() {
+  if (local || socket) return
   const url = new URL(WS_PATH,location.href)
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const ws = socket = new WebSocket(url)
+  // The browser may never deliver close for a broken connection. Keep a
+  // single outstanding heartbeat per transport, including the input probe.
+  let timer = setTimeout(retire,responseTimeout), expected
+  function retire() {
+    clearTimeout(timer)
+    if (socket !== ws) return
+    socket = null
+    if (ws.readyState < WebSocket.CLOSING) ws.close()
+    releaseInput()
+    recovery.onClose()
+    if (!room && !socket) setTimeout(connect,2000)
+  }
+  challenge = time => {
+    if (socket !== ws || ws.readyState !== WebSocket.OPEN) return
+    clearTimeout(timer)
+    expected = time
+    timer = setTimeout(retire,responseTimeout)
+    transmit({v:1,type:'ping',time})
+  }
   ws.onopen = () => {
     if (socket !== ws) return
     recovery.onOpen()
-    transmit({v:1,type:'ping',time:Date.now()})
+    challenge(Date.now())
   }
-  ws.onclose = () => {
-    if (socket !== ws) return
-    if (!local) releaseInput()
-    recovery.onClose()
-    if (!room) setTimeout(() => { if (socket === ws) connect() },2000)
-  }
+  ws.onclose = retire
   ws.onmessage = event => {
-    if (socket === ws) receive(JSON.parse(event.data))
+    if (socket !== ws) return
+    const msg = JSON.parse(event.data)
+    if (msg.type === 'pong') {
+      if (msg.time !== expected) return
+      expected = null
+      clearTimeout(timer)
+      timer = setTimeout(() => { if (socket === ws) challenge(Date.now()) },5000)
+    }
+    receive(msg)
   }
 }
 
@@ -143,10 +168,10 @@ function waitForFrame() {
     suspended = {continuous:true}
   }
   probe = Date.now()+.5
-  transmit({v:1,type:'ping',time:probe})
+  challenge(probe)
 }
 function resetViews() {
-  frameAt = probe = null
+  frameAt = probe = opponentUntil = null
   serverOffset = Infinity
   releaseInput()
   hud?.dispose()
@@ -212,6 +237,7 @@ function openPanel(open) {
 
 function confirm(state) {
   latest = state
+  if (state.phase === 'fulltime') opponentUntil = null
   if (state.phase === 'fulltime' && noticeCode === 'NOT_PLAYING') notice('')
   const side = state.restart?.team ?? state.possession ?? state.lastTouch?.team
   if (side != null) attacking = side === seat
@@ -250,6 +276,7 @@ function receive(msg) {
     return
   }
   if (msg.type === 'disconnect') {
+    if (msg.seat !== seat && room?.matchId) opponentUntil = msg.until
     lobby.update({status:msg})
     return
   }
@@ -269,6 +296,9 @@ function receive(msg) {
   }
   if (msg.room) {
     room = msg.room
+    if (room.seats[1-seat]?.connected !== false || ['lobby','forfeit','fulltime'].includes(room.phase)) {
+      opponentUntil = null
+    }
     if (room.phase === 'lobby' && latest) begin(seat)
     if (room.phase === 'lobby') editor?.update(room)
     if (['paused','forfeit','fulltime'].includes(room.phase)) releaseInput()
@@ -356,7 +386,7 @@ let lastSample = 0
 function networkInput() {
   if (local || !sync || !latest || !input || suspended || probe != null || latest.phase === 'fulltime' ||
       room?.phase === 'paused' || room?.phase === 'forfeit' ||
-      socket.readyState !== WebSocket.OPEN || panelOpen()) {
+      socket?.readyState !== WebSocket.OPEN || panelOpen()) {
     lastSample = 0
     return
   }
@@ -377,6 +407,14 @@ function resetRenderBudget() {
   budget = createRenderBudget()
   yieldUntil = lastFrame = 0
   if (previous !== onlineWidth) scene?.resize(onlineWidth)
+}
+
+function opponentWarning(now) {
+  if (!opponentUntil || latest.phase === 'fulltime') return
+  // Map the server deadline to the monotonic frame clock. The offset can
+  // only decrease, even when a delayed frame drains or the wall clock jumps.
+  const remaining = Math.min(RECONNECT_MS,opponentUntil+serverOffset-now)
+  if (remaining > 0) return `Opponent offline · AI ${Math.ceil(remaining/1000)}s`
 }
 
 function render(force = false) {
@@ -411,7 +449,8 @@ function render(force = false) {
   lastFrame = now
   const summaryRoot = !local && latest.phase === 'fulltime'
     ? element('lobby').querySelector('[data-match-summary]') : undefined
-  hud.update(latest,{seat,ping:local ? undefined : ping,power,project:scene.project,
+  const status = opponentWarning(now)
+  hud.update(latest,{seat,status,ping:local ? undefined : ping,power,project:scene.project,
     replayActive:replayFrame !== null,summaryRoot})
 }
 
@@ -509,5 +548,4 @@ addEventListener('resize',() => {
   if (!latest) backdrop()
 })
 setInterval(networkInput,Math.ceil(DT*1000))
-setInterval(() => transmit({v:1,type:'ping',time:Date.now()}),5000)
 createLoop({step,render:() => render()}).start()

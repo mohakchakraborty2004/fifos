@@ -107,11 +107,14 @@ test('tired or isolated presser drops inside while a supported high press attack
   assert.ok(plan(s)[press.id].move.x < 0)
 })
 
-test('preserves humans without inspecting input, ignores dismissed players and keeps state immutable', () => {
+test('preserves human controls without reading private aim, ignores dismissed players and keeps state immutable', () => {
   const { s, carrier, press } = turnover()
   press.red = true
   const before = structuredClone(s)
-  const human = new Proxy({}, { get: () => assert.fail('inspected human command') })
+  const human = new Proxy({ action: 'shot' }, { get(target, key) {
+    assert.equal(key, 'action', 'only check for an explicit run request')
+    return target[key]
+  } })
   const commands = plan(s, { [carrier.id]: human })
   assert.equal(commands[carrier.id], human)
   delete commands[carrier.id]
@@ -506,12 +509,12 @@ test('only an explicitly nominated, unassigned penalty keeper gets a C07 command
   }
 })
 
-const penaltyIntegration = {
+const matchIntegration = {
   skip: !existsSync(new URL('../integration/simulation.mjs', import.meta.url)) && 'Match pipeline pending integration'
 }
 
 test('disconnected regulation penalties reach the correct goal through C12, B02 and C08',
-  penaltyIntegration, async () => {
+  matchIntegration, async () => {
     const { create, step } = await import('../integration/simulation.mjs')
     for (const sign of [1, -1]) for (const team of [0, 1]) {
       const s = create({ clubs: ['CBA', 'VGR'], matchId: 'reg', seed: 42, settings: { halfSeconds: 360 } })
@@ -530,7 +533,7 @@ test('disconnected regulation penalties reach the correct goal through C12, B02 
   })
 
 test('disconnected shootouts finish with varied kicks even after the keeper rotation',
-  penaltyIntegration, async t => {
+  matchIntegration, async t => {
     const { create, step } = await import('../integration/simulation.mjs')
     const { planKeepers } = await import('../keeper/index.mjs')
     const { validateInput } = await import('../host/protocol.mjs')
@@ -579,4 +582,192 @@ test('disconnected shootouts finish with varied kicks even after the keeper rota
     t.diagnostic(JSON.stringify({ goals, wide, saves, repeats }))
     assert.deepEqual(keeperSides, new Set([0, 1]))
     assert.ok(goals && saves && wide && repeats)
+  })
+
+function runDrill() {
+  const s = match()
+  const caller = s.players[9]
+  const option = s.players[8]
+  caller.pos = { x: -0.4, z: 0 }
+  option.pos = { x: 8, z: 7 }
+  // The other forward is already beyond the line. The midfield is deep.
+  s.players[10].pos = { x: 35, z: -6 }
+  const input = (edge, seq = s.tick) => Object.freeze({
+    tick: s.tick, seq, matchId: s.matchId, action: 'run', edge, held: dt,
+    move: { x: 0, z: 0 }, aim: { x: 1, z: 0 }, sprint: false, shield: false, assist: 0.5
+  })
+  function support(command, state = s, other = {}) {
+    const commands = plan(state, { [caller.id]: command, ...other })
+    assert.equal(commands[caller.id], command)
+    delete commands[caller.id]
+    // Compare tactical choices across ticks, ignoring command timestamps.
+    return Object.fromEntries(Object.entries(commands).map(([id, { tick, seq, ...c }]) => [id, c]))
+  }
+  return { s, caller, option, input, support }
+}
+
+test('one run press survives gaps without renewing on a hold, duplicate or release', () => {
+  const { s, option, input, support } = runDrill()
+  const tick = s.tick
+  const neutral = { ...input('hold', 0), action: 'none', held: 0 }
+  const ordinary = support(neutral)
+  for (const c of [input('hold'), input('release'), { ...input('press'), matchId: 'old' },
+    { ...input('press'), action: 'switch' }]) assert.deepEqual(support(c), ordinary)
+  const called = support(input('press'))
+  assert.deepEqual(Object.keys(called).filter(id => called[id].move.x !== ordinary[id].move.x), [option.id])
+  assert.ok(called[option.id].move.x > 0.9 && called[option.id].sprint)
+  for (const edge of ['hold', 'release', 'press', 'gap']) {
+    s.tick++
+    const c = edge === 'gap' ? neutral : input(edge, edge === 'press' ? tick : s.tick)
+    assert.deepEqual(support(c), called)
+    assert.deepEqual(support(neutral, structuredClone(s)), ordinary)
+  }
+  s.tick = tick + 119
+  assert.deepEqual(support(input('hold')), called)
+  s.tick++
+  assert.deepEqual(support(input('hold')), ordinary)
+  assert.deepEqual(support(neutral), ordinary)
+  s.tick++
+  assert.deepEqual(support(input('press')), called)
+})
+
+test('run selection excludes occupied, dismissed, recovering, exhausted and offside options', () => {
+  for (const patch of [{ red: true }, { recovery: 0.2 }, { stamina: 0.15 }, { pendingStrike: {} }]) {
+    const { s, option, input, support } = runDrill()
+    Object.assign(option, patch)
+    assert.deepEqual(support(input('press')), support(input('hold'), structuredClone(s)))
+  }
+  const { option, s, input, support } = runDrill()
+  const reserved = { [option.id]: input('hold') }
+  assert.deepEqual(support(input('press'), s, reserved), support(input('hold'), structuredClone(s), reserved))
+})
+
+test('a called runner brakes onside as the back line steps up', movementTest, async () => {
+  const { movePlayer } = await import('../movement/index.mjs')
+  const { s, option, input, support } = runDrill()
+  for (let frame = 0; frame < 120; frame++, s.tick++) {
+    const line = 19 - Math.min(3, frame / 20)
+    for (const p of s.players) {
+      if (p.team === 1 && p.position !== 'GK') p.pos.x = Math.min(line, p.pos.x)
+    }
+    const c = support(input(frame ? 'hold' : 'press'))[option.id]
+    movePlayer(option, c, { dt })
+    assert.ok(option.pos.x < line)
+  }
+  assert.ok(option.pos.x > 13 && Math.abs(option.vel.x) < 1)
+})
+
+test('turnover, substitution, a restart or transfer of control cancels a call', () => {
+  for (const reset of ['turnover', 'sub', 'restart', 'control', 'disconnect']) {
+    const { s, option, input, support } = runDrill()
+    assert.ok(support(input('press'))[option.id].move.x > 0.9)
+    s.tick++
+    const id = option.id
+    if (reset === 'turnover') s.possession = 1
+    if (reset === 'sub') s.players[8] = { ...option, id: 'replacement' }
+    if (reset === 'control') s.selected[0] = id
+    if (reset === 'restart') {
+      s.phase = 'restart'
+      s.restart = { kind: 'direct', team: 0, pos: { x: 0, z: 0 }, takerId: s.selected[0] }
+    }
+    const c = input('hold')
+    if (reset === 'disconnect') plan(s)
+    else assert.deepEqual(support(c), support(c, structuredClone(s)))
+    if (reset === 'restart') assert.deepEqual(support(input('press')), support(c))
+    s.tick++
+    s.players[8] = option
+    s.selected[0] = s.players[9].id
+    Object.assign(s, { possession: 0, phase: 'live', restart: null })
+    assert.deepEqual(support(input('hold')), support(input('hold'), structuredClone(s)))
+  }
+})
+
+test('seed 42 at tick 32, Q and left bumper add an onside option without moving Sarlo',
+  matchIntegration, async t => {
+    const { createPractice } = await import('../integration/practice.mjs')
+    const { createInput } = await import('../input/index.mjs')
+    for (const device of ['KeyQ', 'LB']) {
+      const drill = createPractice({ seed: 42 })
+      const control = createPractice({ seed: 42 })
+      const s = drill.getState()
+      const pad = { connected: true, axes: [0, 0, 1, 0], buttons: [] }
+      const target = Object.assign(new EventTarget(), { navigator: { getGamepads: () => [pad] } })
+      const input = createInput({ target })
+      for (let i = 0; i < 32; i++) {
+        drill.step(null)
+        control.step(null)
+      }
+      assert.equal(s.selected[0], 'CBA-sar')
+      assert.equal(s.possession, 0)
+      const runner = s.players.find(p => p.id === 'CBA-rim')
+      const start = runner.pos.x
+      for (let tick = 33; tick <= 122; tick++) {
+        if (tick <= 34) {
+          const down = tick === 33
+          if (device === 'LB') pad.buttons[4] = { pressed: down, value: +down }
+          else target.dispatchEvent(Object.assign(new Event(down ? 'keydown' : 'keyup'), { code: device }))
+        }
+        const c = input.sample({ tick, matchId: s.matchId, attacking: true })
+        if (tick <= 34) {
+          assert.equal(c.action, 'run')
+          assert.equal(c.edge, tick === 33 ? 'press' : 'release')
+        }
+        assert.equal(c.aim.x, 1)
+        const base = control.step({ ...c, action: 'none', edge: 'hold', held: 0 })
+        drill.step(c)
+        assert.equal(s.selected[0], 'CBA-sar')
+        assert.deepEqual(s.ball, base.ball)
+        assert.deepEqual(s.players.find(p => p.id === 'CBA-sar'), base.players.find(p => p.id === 'CBA-sar'))
+        const line = s.players.filter(p => p.team === 1).map(p => p.pos.x).sort((a, b) => b - a)[1]
+        assert.ok(runner.pos.x < line)
+      }
+      input.dispose()
+      const ordinary = control.getState().players.find(p => p.id === runner.id)
+      assert.ok(runner.pos.x > start + 5 && runner.pos.x > ordinary.pos.x + 5)
+      assert.ok(runner.pos.x > s.ball.pos.x && Math.abs(runner.pos.z - s.ball.pos.z) > 5)
+      t.diagnostic(JSON.stringify({ device, start, neutral: ordinary.pos, called: runner.pos }))
+    }
+  })
+
+test('either seat can call a forward run in both halves while carrying through input gaps',
+  matchIntegration, async t => {
+    const { create, step } = await import('../integration/simulation.mjs')
+    for (const team of [0, 1]) for (const period of [1, 2]) {
+      const seed = period === 1 ? 42 : 7007
+      const s = create({ clubs: ['CBA', 'VGR'], matchId: 'run', seed, settings: { halfSeconds: 360 } })
+      const caller = s.players[team * 11 + 6]
+      Object.assign(s, { phase: 'live', tick: 600, restart: null, period, possession: team })
+      if (period === 2) {
+        s.attack = [-1, 1]
+        for (const p of s.players) {
+          p.home = { x: -p.home.x, z: -p.home.z }
+          p.pos = { ...p.home }
+          p.facing.x *= -1
+        }
+      }
+      const sign = s.attack[team]
+      for (const p of s.players) if (p.team === team && p.position === 'FW') p.pos = { x: 3 * sign, z: p.pos.z }
+      caller.pos = { x: -9 * sign, z: 0 }
+      s.selected[team] = caller.id
+      s.ball.pos.x = -8.6 * sign
+      s.lastTouch = { playerId: caller.id, team, kind: 'dribble', pos: { ...s.ball.pos },
+        tick: s.tick, t: 0, deliberate: true, save: false }
+      const control = structuredClone(s)
+      const move = { x: sign * 0.65, z: 0 }
+      const seat = value => team === 0 ? [value, null] : [null, value]
+      const carry = seat({ playerId: caller.id, move, sprint: false })
+      for (let i = 0; i < 90; i++) {
+        const c = { tick: s.tick + 1, seq: i + 1, matchId: s.matchId, move, aim: { x: sign, z: 0 },
+          action: 'run', edge: i ? 'hold' : 'press', held: (i + 1) * dt, sprint: false, shield: false, assist: 0.5 }
+        const gap = i % 3 === 1
+        step(s, seat(gap ? null : c), [true, true], carry)
+        step(control, seat(gap ? null : { ...c, action: 'none', edge: 'hold', held: 0 }), [true, true], carry)
+        assert.equal(s.selected[team], caller.id)
+        assert.deepEqual(s.ball, control.ball)
+      }
+      const forward = s.players.find(p => p.team === team && p.role === 'ST')
+      const gain = sign * (forward.pos.x - control.players.find(p => p.id === forward.id).pos.x)
+      assert.ok(gain > 3 && sign * caller.vel.x > 0)
+      t.diagnostic(JSON.stringify({ team, period, seed, runner: forward.id, gain }))
+    }
   })

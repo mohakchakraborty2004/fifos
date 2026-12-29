@@ -1,4 +1,5 @@
 import { movePlayer } from '../movement/index.mjs'
+import { createEventHistory } from './events.mjs'
 import { createBuffer } from './interpolation.mjs'
 export { encodeSnapshot } from './codec.mjs'
 
@@ -49,8 +50,7 @@ export function createSync({
   send, seat, now = () => performance.now(), onResync, onCorrection
 }) {
   const retired = new Set()
-  /** @type {Map<string,MatchEvent>} */
-  const events = new Map()
+  let events = createEventHistory()
   /** @type {{command:Command,sentAt:number}[]} */
   const pending = []
   let disposed = false
@@ -83,7 +83,7 @@ export function createSync({
   function reset(id) {
     if (matchId !== id) {
       if (matchId) retired.add(matchId)
-      events.clear()
+      events = createEventHistory()
       tickFloor = 0
       revision = 0
       lastSeq = ack = -1
@@ -99,13 +99,12 @@ export function createSync({
   /** @param {MatchEvent} event */
   function remember(event) {
     if (!matchId || !validId(event?.id) || !validTick(event.tick) ||
-        !event.id.startsWith(matchId) || events.has(event.id)) return false
+        !event.id.startsWith(matchId)) return false
     // A prior ID may itself start with this match's ID.
     for (const id of retired) {
       if (id.length > matchId.length && event.id.startsWith(id)) return false
     }
-    events.set(event.id, structuredClone(event))
-    return true
+    return events.receive(event)
   }
 
   /** @param {Player} player @param {number} time */
@@ -213,14 +212,7 @@ export function createSync({
     revision = msg.revision ?? revision
     ack = msg.ack
     lastSeq = Math.max(lastSeq, ack)
-    if (state.events !== latest?.events) {
-      // Event envelopes can arrive out of order. Reinserting in the server's
-      // order breaks same-tick ties without dropping events between frames.
-      for (const event of state.events) {
-        events.delete(event.id)
-        events.set(event.id, event)
-      }
-    }
+    events.confirm(tick, state.events !== latest?.events ? state.events : undefined)
     latest = state
     buffer.push(state, msg.serverTime, time)
     reconcile(state, time)
@@ -248,16 +240,17 @@ export function createSync({
   }
 
   /**
-   * All match facts come from the newest authoritative frame. A selected
-   * player's optional predictedKick {seq,action,edge,age} is a local animation
+   * Match facts come from the newest authoritative frame. events includes
+   * the host's 64 survivors plus up to 128 recent events outside that window.
+   * Use it for live effects. A selected player's optional
+   * predictedKick {seq,action,edge,age} is a local animation
    * cue in seconds, never an Event. Acknowledgement or expiry removes it.
    * @param {number} [nowMs] performance.now() or requestAnimationFrame time
    * @returns {State|null}
    */
   function sample(nowMs = now()) {
     if (disposed || !latest) return null
-    const out = structuredClone({ ...latest, events: [...events.values()] })
-    out.events.sort((a, b) => a.tick - b.tick)
+    const out = structuredClone({ ...latest, events: events.sample() })
     buffer.apply(out, seat, nowMs)
     if (prediction) {
       // Only overlay motion. Even if B03 expired the private impact, C06

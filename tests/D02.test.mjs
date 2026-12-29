@@ -212,3 +212,39 @@ test('D02 practice broadcast shot past diving keeper seed=42', {
   assert.ok(trace.shot.tick<trace.dive && trace.dive<trace.goals[0].tick)
   assert.deepEqual(trace.score,[1,0])
 })
+
+for (const [route,miss,impact,turnover,shot,foot,dive,finish] of [
+  ['inside',120,'pressure',null,145,'L',187,197],
+  ['outside',156,null,151,157,'R',200,237],
+  ['loss',120,'stumble',150,null,null,null,null]
+]) {
+  test('D02 native 11v11 duel '+route+' seed=42',{skip:pending},async () => {
+    const {playDuel} = await import('../sim-qa/index.mjs')
+    const {createPractice} = await import('../integration/practice.mjs')
+    const replay = createPractice({seed:42})
+    const impacts = []
+    const result = await playDuel(42,route,(c,s)=>{
+      assert.equal(s.players.length,22)
+      assert.equal(s.tick,c.tick)
+      assert.equal(JSON.stringify(replay.step(structuredClone(c))),JSON.stringify(s),'input replay tick '+s.tick)
+      for (const p of s.players) if (p.impact?.tick===s.tick && p.impact.kind===impact)
+        impacts.push([p.id,s.tick])
+    })
+    const {attacker,defender,events,recovery,recovered} = result
+    assert.ok(events.some(e=>e.playerId===attacker && e.kind==='dribble' && e.tick<miss))
+    assert.ok(events.some(e=>e.playerId===defender && e.tick===miss && e.outcome==='miss'))
+    assert.equal(recovery,miss)
+    assert.equal(recovered,miss+29)
+    if (impact) {
+      const t = route==='inside' ? 134 : 132
+      for (const id of [attacker,defender]) assert.ok(impacts.some(([p,tick])=>p===id && tick===t))
+    }
+    if (turnover) assert.ok(events.some(e=>e.playerId===defender && e.tick===turnover && e.kind==='pass'))
+    const shots = events.filter(e=>e.kind==='shot' && e.playerId===attacker)
+    assert.deepEqual(shots.map(e=>[e.tick,e.foot]),shot ? [[shot,foot]] : [])
+    assert.equal(result.dive??null,dive)
+    if (finish) assert.ok(events.some(e=>e.tick===finish && (route==='inside' ?
+      e.kind==='parry' && e.playerId==='VGR-ave' : e.type==='goal' && e.playerId===attacker)))
+    assert.deepEqual(result.score,route==='outside' ? [1,0] : [0,0])
+  })
+}

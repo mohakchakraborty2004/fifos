@@ -63,3 +63,5 @@ export async function inspectBootContacts(seed=42,options) {
   const {scanBootContacts} = await import('./boot-contacts.mjs')
   return scanBootContacts(seed,options)
 }
+
+export {playDuel} from './duel-inputs.mjs'

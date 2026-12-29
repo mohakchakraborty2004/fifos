@@ -23,7 +23,7 @@ function field(THREE, anisotropy) {
       const tufts = patch(x * 2.4, z * 3.7)
       const clumps = patch(x * 0.58, z * 0.64)
       const lane = Math.floor((x + 0.035 * tufts) / 5.25)
-      const cut = (lane & 1 ? 1 : -1) * (6 + 1.6 * patch(lane, z * 0.14))
+      const cut = (lane & 1 ? 1 : -1) * (4.5 + 1.6 * patch(lane, z * 0.14))
       const light = cut + fleck * 7 + tufts * 6 + clumps * 4
         + patch(x * 0.14, z * 0.11) * 4
 
@@ -37,7 +37,7 @@ function field(THREE, anisotropy) {
       pixels[k] = 88 + light + 53 * wear
       pixels[k + 1] = 151 + light - 18 * wear
       pixels[k + 2] = 73 + light * 0.72 - 5 * wear
-      pixels[k + 3] = 255
+      pixels[k + 3] = lane & 1 ? 255 : 0
     }
   }
   const map = texture(THREE, pixels, width, height, anisotropy)
@@ -119,19 +119,27 @@ export function createTurf(THREE, low, anisotropy) {
   // Anchor both maps to metres, independent of apron size, plane rotation
   // and supplied UVs.
   material.onBeforeCompile = shader => {
-    shader.vertexShader = shader.vertexShader.replace('#include <uv_vertex>', `
+    shader.vertexShader = 'varying vec3 turfView;\n' + shader.vertexShader.replace('#include <uv_vertex>', `
       #include <uv_vertex>
       vec2 turf = (modelMatrix * vec4(position, 1.0)).xz;
+      turfView = cameraPosition - vec3(turf.x, 0.0, turf.y);
       vMapUv = turf / vec2(128.0, 96.0) + 0.5;
       #ifdef USE_NORMALMAP
         vNormalMapUv = turf / 2.56;
       #endif
     `)
-    if (low) return
+    // The filtered field alpha stores the signed mowing direction. Fibres
+    // scatter more toward grazing views along the cut, less across the cut.
+    // Reversing the camera swaps the sheen between adjacent lanes.
     // The alpha channel carries blade colour variation. Its mean converges
     // to 0.5 in the coarse mips so distance never changes the overall tint.
-    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
+    shader.fragmentShader = 'varying vec3 turfView;\n' + shader.fragmentShader.replace('#include <map_fragment>', `
       #include <map_fragment>
+      diffuseColor.a = opacity;
+      float comb = 2.0 * sampledDiffuseColor.a - 1.0;
+      vec3 eye = normalize(turfView);
+      float grazing = 1.0 - abs(eye.y);
+      diffuseColor.rgb *= 1.0 + grazing * eye.z * (0.075 * comb + 0.035 * eye.z);
       #ifdef USE_NORMALMAP
         float blade = texture2D(normalMap, vNormalMapUv).a - 0.5;
         diffuseColor.rgb *= 1.0 + vec3(1.05, 0.77, 0.6) * blade;

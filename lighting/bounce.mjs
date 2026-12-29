@@ -21,7 +21,24 @@ export function bakeBounce(T, scene, turf, sky, key, fill) {
     return energy.multiplyScalar(1 / Math.PI)
   }
 
-  // B08 batches the static, untextured terrace panels with linear vertex
+  // Average B08's tiled concrete finish once per texture. Its data map
+  // modulates the panel vertex colours in linear space.
+  const averages = new Map()
+  function finish(material) {
+    const map = material.map
+    if (!map) return material.color
+    if (!averages.has(map)) {
+      const mean = new T.Color(0), texel = new T.Color()
+      const { data } = map.image
+      for (let i = 0; i < data.length; i += 4) {
+        mean.add(texel.setRGB(data[i] / 255, data[i + 1] / 255, data[i + 2] / 255, map.colorSpace))
+      }
+      averages.set(map, mean.multiplyScalar(4 / data.length))
+    }
+    return direct.copy(material.color).multiply(averages.get(map))
+  }
+
+  // B08 batches the static terrace panels with linear vertex
   // colours. Weight by projected solid angle at midfield, excluding crowd,
   // animated bodies and printed signs. No visibility or interreflection solve.
   const walls = Array.from({ length: 4 }, () => new T.Color(0))
@@ -32,7 +49,9 @@ export function bakeBounce(T, scene, turf, sky, key, fill) {
   scene.traverse(mesh => {
     if (!mesh.isMesh || mesh.isInstancedMesh || mesh.isSkinnedMesh) return
     const { material, geometry } = mesh
-    if (!material.color || material.map || material.transparent) return
+    if (!material.color || material.transparent) return
+    if (material.map && !(material.vertexColors && material.map.isDataTexture)) return
+    const base = finish(material).clone()
     const { position, color } = geometry.attributes
     const { index } = geometry
     mesh.updateWorldMatrix(true, false)
@@ -54,7 +73,7 @@ export function bakeBounce(T, scene, turf, sky, key, fill) {
       triangle.getNormal(normal)
       if (normal.dot(centre) > 0) normal.negate()
       const weight = -normal.dot(centre) * triangle.getArea() / distance2
-      albedo.copy(material.color)
+      albedo.copy(base)
       if (color && material.vertexColors) {
         vertex.fromBufferAttribute(color, a)
         vertex.add(direct.fromBufferAttribute(color, b)).add(direct.fromBufferAttribute(color, c))

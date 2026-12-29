@@ -106,6 +106,9 @@ test('a change in terrace vertex albedo reaches the correct probe direction and 
   assert.ok(red.home[0] > red.centre[0] && blue.home[2] > blue.centre[2])
   assert.deepEqual(red.away, blue.away)
   assert.deepEqual(red, measure([1, 0, 0]))
+  stand.material.map = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1)
+  const concrete = measure([1, 0, 0])
+  assert.ok(Math.abs(concrete.reflected[0] / red.reflected[0] - 128 / 255) < 0.001)
 })
 
 test('ground bounce decodes sRGB, scales with incident light and vanishes in darkness', () => {
@@ -167,19 +170,112 @@ test('devices without float targets keep the inexpensive v1 path', () => {
   dispose()
 })
 
-test('low batches the on-field players and airborne ball, drops stale shadows on seeks', () => {
+test('world cells survive patch changes and replay cuts on both tiers', () => {
+  for (const quality of ['high', 'low']) {
+    const { scene, update, dispose } = rig(quality)
+    const blades = scene.getObjectByName('Turf blades')
+    const camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 200)
+    function look(x, y = 0.75) {
+      camera.position.set(x, y, 2)
+      camera.lookAt(x, 0, 0)
+      update({ ball: { pos: { x, y: 0.11, z: 0 } } }, 0, camera)
+    }
+    look(0, 25)
+    assert.ok(blades.isInstancedMesh && !blades.visible)
+    look(-0.02)
+    assert.ok(blades.visible && blades.count < (quality === 'low' ? 4500 : 16000))
+    const { array, version } = blades.instanceMatrix
+    const saved = array.slice(0, 16 * blades.count)
+    look(-0.02)
+    assert.equal(blades.instanceMatrix.version, version)
+    look(0.06)
+    // Compare each shared stem's entire transform through a tile crossing.
+    const shared = new Map()
+    for (let i = 0; i < saved.length; i += 16) shared.set(saved[i + 12] + '/' + saved[i + 14], i)
+    let overlap = 0
+    for (let i = 0; i < 16 * blades.count; i += 16) {
+      const k = shared.get(array[i + 12] + '/' + array[i + 14])
+      if (k === undefined) continue
+      overlap++
+      assert.deepEqual(array.subarray(i, i + 16), saved.subarray(k, k + 16))
+      assert.equal(Math.sign(array[i + 6]), Math.floor(array[i + 12] / 5.25) & 1 ? 1 : -1)
+    }
+    assert.ok(overlap > 0.65 * blades.count)
+    look(52.4)
+    for (let i = 0; i < blades.count; i++) assert.ok(array[16 * i + 12] <= 52.5)
+    look(-0.02)
+    assert.deepEqual(array.subarray(0, blades.count * 16), saved)
+    look(-40, 25)
+    assert.equal(blades.visible, false)
+    dispose()
+  }
+})
+
+test('contacts follow animated boots and grounded torso through lift, fall and recovery', () => {
+  for (const quality of ['high', 'low']) {
+    const { scene, update, dispose } = rig(quality)
+    const root = new THREE.Group()
+    root.userData.playerId = 'test'
+    root.position.set(-38, 0, 5)
+    scene.add(root)
+    function joint(parent, name, x, y, z) {
+      const node = new THREE.Bone()
+      node.name = name
+      node.position.set(x, y, z)
+      parent.add(node)
+      return node
+    }
+    const hips = joint(root, 'hips', 0, 0.94, 0)
+    const chest = joint(hips, 'chest', 0, 0.4, 0)
+    const left = joint(hips, 'leftFoot', 0.1, -0.86, 0)
+    const right = joint(hips, 'rightFoot', -0.1, -0.86, 0)
+    joint(left, 'leftToe', 0, -0.045, 0.15)
+    joint(right, 'rightToe', 0, -0.045, 0.15)
+    const state = { players: [{ id: 'test', pos: { x: 0, z: 0 } }], ball: { pos: { x: 3, y: 0.11, z: 0 } } }
+    const shadows = scene.getObjectByName('Ground shadows')
+    const alpha = shadows.geometry.attributes.contactOpacity
+    const data = shadows.instanceMatrix.array
+    update(state, 0)
+    const planted = alpha.getX(0), count = shadows.count
+    assert.equal(count, quality === 'high' ? 2 : 3)
+    assert.ok(Math.abs(data[12] + 37.9) < 0.001 && Math.abs(data[14] - 5.075) < 0.001)
+    left.position.y += 0.15
+    update(state, 0)
+    assert.ok(alpha.getX(0) < planted / 2 && alpha.getX(1) === planted)
+    left.position.y -= 0.15
+    root.position.y = 0.6
+    update(state, 0)
+    assert.equal(shadows.count, count - 2)
+    root.position.y = 0
+    hips.position.y = 0.16
+    chest.position.set(0.4, 0, 0)
+    update(state, 0)
+    assert.equal(shadows.count, 3)
+    assert.ok(Math.abs(data[44] + 37.8) < 0.001 && alpha.getX(2) > 0.3)
+    hips.position.y = 0.94
+    chest.position.set(0, 0.4, 0)
+    update(state, 0)
+    assert.equal(shadows.count, count)
+    assert.equal(alpha.getX(0), planted)
+    state.players[0].red = true
+    update(state, 0)
+    assert.equal(shadows.count, 0)
+    dispose()
+  }
+})
+
+test('low batches players separately from the single ball shadow, drops stale shadows on seeks', () => {
   const { scene, update, contact, dispose, grass } = rig('low')
   const shadows = scene.getObjectByName('Ground shadows')
   assert.ok(shadows.isInstancedMesh)
   assert.equal(shadows.count, 0)
   const players = Array.from({ length: 22 }, (_, x) => ({ pos: { x, z: 2 } }))
   update({ players, ball: { pos: { x: 4, y: 3, z: 0 } } }, 0)
-  assert.equal(shadows.count, 23)
-  assert.equal(contact.visible, false)
+  assert.equal(shadows.count, 22)
+  assert.ok(contact.visible && contact.material.opacity < 0.15)
+  assert.ok(contact.position.x > 4 && contact.position.z < 0 && contact.position.y < 0.02)
   const matrix = new THREE.Matrix4()
-  shadows.getMatrixAt(0, matrix)
-  const centre = new THREE.Vector3().setFromMatrixPosition(matrix)
-  assert.ok(centre.x > 4 && centre.z < 0 && centre.y < 0.02)
+  const centre = new THREE.Vector3()
 
   players[0].red = true
   const ball = { pos: { x: -12, y: 0.11, z: 8 } }
@@ -234,7 +330,10 @@ test('fixed shadow map covers both boxes and contact follows the presented ball 
 test('dispose restores renderer and B01 mesh, releasing only owned resources once', () => {
   const { scene, renderer, grass, original, contact, key, dispose } = rig()
   key.shadow.map = new THREE.WebGLRenderTarget()
-  const owned = [grass.material, grass.material.map, grass.material.normalMap,
+  const blades = scene.getObjectByName('Turf blades')
+  const players = scene.getObjectByName('Ground shadows')
+  const owned = [blades, blades.geometry, blades.material, players, players.geometry, players.material,
+    grass.material, grass.material.map, grass.material.normalMap,
     grass.geometry, grass.material.lightMap, grass.material.displacementMap,
     scene.environment, scene.background,
     contact.geometry, contact.material, contact.material.map, key.shadow.map]
@@ -300,7 +399,7 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
     player.castShadow = true
     scene.add(ball, player)
     // Exercise the contact term independently of the directional map.
-    const frames = [], close = []
+    const frames = [], close = [], sheen = []
     let peakHDR
     // B08 light bank layout. Use plain vectors as supplied by integration.
     const floodlights = []
@@ -348,6 +447,17 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
           ball.visible = player.visible = true
         }
       }
+      // Measure the change in contrast between the same two lanes
+      // looking with and against the comb, independent of fixed albedo.
+      const contrast = []
+      for (const side of [-1, 1]) {
+        camera.position.set(0, 14, side * 47)
+        camera.lookAt(0, 0, 0)
+        rig.update({ ball: { pos: ball.position } }, 0, camera)
+        renderer.render(scene, camera)
+        contrast.push(patch(-2.6, 0, 2).mean - patch(2.6, 0, 2).mean)
+      }
+      sheen.push({ quality, change: contrast[1] - contrast[0] })
       if (quality === 'high') {
         // The real r180 PBR shader must receive the prefiltered CubeUV target.
         const pmrem = renderer.properties.get(grass.material).envMap
@@ -358,27 +468,32 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
             renderer.properties.get(ball.material).envMap !== pmrem) {
           throw new Error('Moving geometry did not receive the shared bounce probe')
         }
-        const { textures, geometries } = renderer.info.memory
-        camera.fov = 40
-        camera.updateProjectionMatrix()
-        for (const end of [-1, 1]) {
-          for (let i = 0; i < 4; i++) {
-            const z = i * 0.15
-            camera.position.set(end * (35 + i * 0.06), 1.4, z + 3)
-            camera.lookAt(end * 36, 0, z)
-            ball.position.set(end * 35.6, pitch.ballRadius, z)
-            const weather = i < 2 ? 'dry' : 'rain'
-            rig.update({ settings: { weather }, ball: { pos: ball.position } }, 1 / 60, camera)
-            renderer.render(scene, camera)
-            const line = patch(end * 36.06, 0, z)
-            const turf = patch(end * 36.42, 0, z)
-            const lit = patch(end * 35.6, pitch.ballRadius, z)
-            close.push({ end, weather, line: line.mean - turf.mean, ball: lit.max - turf.mean })
-          }
+      }
+      let warm
+      camera.fov = 40
+      camera.updateProjectionMatrix()
+      for (const end of [-1, 1]) {
+        for (let i = 0; i < 4; i++) {
+          const z = i * 0.15
+          camera.position.set(end * (35 + i * 0.06), 1.4, z + 3)
+          camera.lookAt(end * 36, 0, z)
+          ball.position.set(end * 35.6, pitch.ballRadius, z)
+          const weather = i < 2 ? 'dry' : 'rain'
+          rig.update({ settings: { weather }, ball: { pos: ball.position } }, 1 / 60, camera)
+          renderer.render(scene, camera)
+          warm ??= { ...renderer.info.memory }
+          const line = patch(end * 36.06, 0, z)
+          const turf = patch(end * 36.42, 0, z)
+          const lit = patch(end * 35.6, pitch.ballRadius, z)
+          close.push({ end, weather, line: line.mean - turf.mean, ball: lit.max - turf.mean })
         }
-        if (renderer.info.memory.textures !== textures || renderer.info.memory.geometries !== geometries) {
-          throw new Error('New GPU resources during pan or weather change')
-        }
+      }
+      if (renderer.info.memory.textures !== warm.textures || renderer.info.memory.geometries !== warm.geometries) {
+        throw new Error('New GPU resources during pan or weather change')
+      }
+      camera.fov = 16
+      camera.updateProjectionMatrix()
+      if (quality === 'high') {
         // B11 composites offscreen. Verify that radiance above display
         // white reaches a linear target before the one final tone map.
         const target = new T.WebGLRenderTarget(33, 33, { type: T.HalfFloatType })
@@ -391,16 +506,16 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
         peakHDR = T.DataUtils.fromHalfFloat(pixel[0])
         renderer.setRenderTarget(null)
         target.dispose()
-        camera.fov = 16
-        camera.updateProjectionMatrix()
       }
       rig.dispose()
     }
-    return { frames, close, peakHDR }
+    return { frames, close, peakHDR, sheen }
   })
   assert.deepEqual(errors, [])
   assert.ok(Number.isFinite(samples.peakHDR) && samples.peakHDR > 4)
-  assert.equal(samples.close.length, 8)
+  assert.equal(samples.close.length, 16)
+  t.diagnostic(JSON.stringify(samples.sheen))
+  for (const row of samples.sheen) assert.ok(row.change > 4, JSON.stringify(row))
   t.diagnostic(JSON.stringify({ peakHDR: samples.peakHDR,
     minLineContrast: Math.min(...samples.close.map(shot => shot.line)),
     minBallContrast: Math.min(...samples.close.map(shot => shot.ball)) }))

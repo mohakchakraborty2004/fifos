@@ -1,3 +1,4 @@
+import {openingCases} from './opening.mjs'
 import {matchFactory} from './match.mjs'
 import {physics} from './physics.mjs'
 import {lines} from './lines.mjs'
@@ -5,12 +6,14 @@ import {rules,duels,priorOffence,delays,otherCorners,lineSaves,advantageGoal} fr
 import {drills,additionalDrills,pressure,practice,groundPass} from './drills.mjs'
 import {knockout,shootoutSaves,retake} from './knockout.mjs'
 
+export {throughReleases} from './opening.mjs'
+
 const probes = {...physics,...lines,...rules,knockout,...duels,...drills,'prior-offence':priorOffence,
   ...additionalDrills,...delays,'shootout-saves':shootoutSaves,retake,pressure,...otherCorners,practice,...lineSaves,
-  'ground-pass':groundPass,'advantage-goal':advantageGoal}
+  'ground-pass':groundPass,'advantage-goal':advantageGoal,...openingCases}
 const integrated = new Set([...Object.keys(physics),'goal-line','touch-line','fast-goal',...Object.keys(drills),
   ...Object.keys(additionalDrills),'throw-delay','goal-kick-delay','shootout-saves','pressure','practice',
-  'ground-pass','advantage-goal'])
+  'ground-pass','advantage-goal',...Object.keys(openingCases)])
 
 /** Stable case identifiers and default seeds for node:test and browser callers. */
 export function listCases() {

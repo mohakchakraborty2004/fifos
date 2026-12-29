@@ -5,6 +5,7 @@ export { encodeSnapshot } from './codec.mjs'
 
 /** @typedef {import('../contracts/index.mjs').Command} Command */
 /** @typedef {import('../contracts/index.mjs').State} State */
+/** @typedef {import('../contracts/index.mjs').Restart & {preparedTick?:number}} Restart */
 /** @typedef {import('../contracts/index.mjs').Player} Player */
 /** @typedef {import('../contracts/index.mjs').Event} MatchEvent */
 /** @typedef {{seq:number,action:Command['action'],edge:Command['edge'],age:number}} KickCue */
@@ -32,6 +33,13 @@ function continuous(a, b) {
   return a && a.phase === b.phase && a.period === b.period &&
     a.score[0] === b.score[0] && a.score[1] === b.score[1] &&
     a.restart?.kind === b.restart?.kind && a.restart?.team === b.restart?.team
+}
+
+// C12 places the ball, taker and wall after the award. The first frame
+// carrying that placement may be several ticks later, including on resync.
+/** @param {Restart|null} previous @param {Restart|null} next */
+function newlyPlaced(previous, next) {
+  return next?.preparedTick != null && next.preparedTick !== previous?.preparedTick
 }
 
 /**
@@ -205,7 +213,8 @@ export function createSync({
     const samePlay = continuous(latest, state)
     if (!samePlay) clearPrediction()
     // Equal timestamps cannot form an interpolation interval.
-    if (!latest || !samePlay || sameTick || tick - latest.tick > 15) buffer = createBuffer()
+    if (!latest || !samePlay || sameTick || tick - latest.tick > 15 ||
+        newlyPlaced(latest.restart, state.restart)) buffer = createBuffer()
     matchId = id
     missingBase = false
     tickFloor = tick

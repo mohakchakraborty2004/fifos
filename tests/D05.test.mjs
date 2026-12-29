@@ -158,6 +158,11 @@ async function measureKeys(p) {
 async function twoProcesses(t, { spaced = false, overhead = false } = {}) {
   const origin = localOrigin()
   const { chromium } = await import('playwright')
+  const modules = ['/node_modules/three/build/three.module.js', '/node_modules/three/build/three.core.js',
+    '/athlete/index.mjs', '/identity/index.mjs']
+  if ((await readdir(new URL('../athlete/', import.meta.url))).includes('anatomy.mjs')) {
+    modules.push('/athlete/anatomy.mjs', '/athlete/surface.mjs', '/identity/surface.mjs')
+  }
   async function player() {
     const browser = await chromium.launch({
       executablePath: process.env.FIFOS_QA_CHROMIUM,
@@ -168,10 +173,21 @@ async function twoProcesses(t, { spaced = false, overhead = false } = {}) {
     page.setDefaultTimeout(15_000)
     const p = {
       page, rejected: 0, limited: 0, liveTicks: new Set(), ack: -1, J: {}, K: {},
+      external: 0, loaded: new Set(),
       click: name => page.getByRole('button', { name, exact: true }).click(),
       field: name => page.getByLabel(name, { exact: true })
     }
+    // Count off-site attempts even if blocked. Never retain query strings.
+    page.on('request', request => {
+      const target = new URL(request.url())
+      if (['http:', 'https:'].includes(target.protocol) && target.origin !== origin.origin) p.external++
+    })
+    page.on('response', response => {
+      const target = new URL(response.url())
+      if (target.origin === origin.origin && response.ok()) p.loaded.add(target.pathname)
+    })
     page.on('websocket', socket => {
+      if (new URL(socket.url()).origin !== 'ws://' + origin.host) p.external++
       if (socket.url() !== 'ws://' + origin.host + WS_PATH) return
       socket.on('framereceived', ({ payload }) => {
         const msg = JSON.parse(String(payload))
@@ -247,6 +263,10 @@ async function twoProcesses(t, { spaced = false, overhead = false } = {}) {
   }
   assert.deepEqual(both.map(p => p.rejected), [0, 0], 'Server errors during normal browser play')
   for (const p of both) {
+    assert.equal(p.external, 0, 'Match must run with only the local server')
+    if (!overhead) {
+      for (const path of modules) assert.ok(p.loaded.has(path), 'Browser did not load ' + path)
+    }
     assert.ok(p.moved && p.moved <= p.ack, 'No acknowledged movement sent before keyup')
     assert.ok(p.neutral > p.moved && p.neutral <= p.ack, 'No acknowledged neutral return after keyup')
     for (const key of ['J', 'K']) {

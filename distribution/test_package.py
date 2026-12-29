@@ -1,4 +1,5 @@
 """Run from a clean integration export with python3 distribution/test_package.py."""
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -58,6 +59,12 @@ class PackageTests(unittest.TestCase):
                 for file in (package.ROOT / 'athlete').iterdir():
                     if file.name.upper() in package.ATHLETE_NOTICES:
                         self.assertEqual(archive.read('FIFOS/athlete/' + file.name), file.read_bytes())
+                if (package.ROOT / 'athlete/anatomy.mjs').is_file():
+                    for name in ['athlete/anatomy.mjs', 'athlete/surface.mjs', 'identity/surface.mjs']:
+                        self.assertEqual(archive.read('FIFOS/' + name), (package.ROOT / name).read_bytes())
+                    digest = sha256(archive.read('FIFOS/athlete/anatomy.mjs')).hexdigest()
+                    self.assertIn(digest, archive.read('FIFOS/athlete/MAKEHUMAN.md').decode())
+                    self.assertIn(b'](../athlete/MAKEHUMAN.md)', archive.read('FIFOS/distribution/CREDITS.md'))
 
 
 if __name__ == '__main__':

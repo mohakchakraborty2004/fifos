@@ -1,5 +1,22 @@
 # FIFOS release checks
 
+## Player geometry and kits
+
+Tested integration `b41fb2e` with the athletes from `aff9041f` and the
+release checks below on one Linux machine with loopback only. Two ZIPs
+were identical. The unpacked game started after an offline install of
+Three.js and ws from the npm cache. The geometry hash matched the
+[original provenance](../athlete/MAKEHUMAN.md).
+
+All six release checks and both integration rendering checks passed.
+Both WebGL clients loaded geometry and surfaces locally. No external
+requests or rejected inputs were observed. On SwiftShader some key
+events took longer than requested. All transmitted holds matched browser
+event intervals to the millisecond. The separate player and kit suites
+passed all 13 checks, including both detail levels for all 184 players.
+
+## Earlier multiplayer baseline
+
 Tested a clean export of `4b56b2553eb73142235f84d96fe081e3c80e0c2b`
 on Linux with Node 22.24.0, npm 10.9.9 and Chromium 159.0.8154.112
 using SwiftShader. All tests ran on one machine. No public server was deployed.
@@ -42,7 +59,9 @@ Keep browser code and generated geometry in flat `.mjs` modules inside
 the listed runtime directories. When the MakeHuman geometry is present,
 the packer requires `athlete/anatomy.mjs`, `athlete/surface.mjs` and
 `athlete/MAKEHUMAN.md` together. It preserves the original provenance and
-listed license notices verbatim. Keep asset tools, private traces, caches
+listed license notices verbatim. The export test checks the geometry's
+SHA-256 against the packaged provenance and compares the body and kit
+surface modules with the source. Keep asset tools, private traces, caches
 and raw media outside the release. Review the export for embedded
 credentials before packaging. Filename filters cannot detect secrets in code.
 
@@ -87,6 +106,9 @@ while sending the following keys.
 | Spaced WebGL | Copy Invite Link with code prefilled | J for 320 ms, wait 600 ms, K for 320 ms |
 | Overhead | Manual room code with WebGL disabled | Same rapid sequence |
 
+Each process must use only the game server for HTTP and WebSocket traffic.
+Both WebGL clients must load Three.js and the player and kit modules,
+including the local anatomy and surface modules in the realism build.
 These checks require the expected canvas context, at least 60 common
 live ticks and zero server errors. Both players must send movement before
 direction keyup, return to neutral afterward, and have movement, neutral

@@ -13,13 +13,18 @@ are required.
 
 ## Player geometry
 
-The realism build uses MakeHuman v1.3.0, revision
-`1f508f6083b2f823dab15de924b3bde72e08d77c`. The athlete author processed
-MakeHuman's CC0 core `base.obj` and adult male targets offline using
-`wavefront` and `algos3d`. Builds with this geometry bundle it locally in
-`athlete/anatomy.mjs` and `athlete/surface.mjs`. See `athlete/MAKEHUMAN.md`
-in those builds for the author's source and processing notes. Playing
-requires no MakeHuman installation, add-ons or additional asset downloads.
+The realism build uses the CC0 1.0 core mesh and targets from MakeHuman
+1.3.0, revision `1f508f6083b2f823dab15de924b3bde72e08d77c`. Credit goes
+to the MakeHuman team, original artist Manuel Bastioni and the rights
+holders named in the source files.
+
+The FIFOS team processed `base.obj` and five targets offline with MakeHuman's
+`wavefront` and `algos3d`. The resulting adult head, neck, arm, hand and
+leg regions are embedded at two detail levels in `athlete/anatomy.mjs`.
+See the [source notices and regeneration steps](../athlete/MAKEHUMAN.md).
+FIFOS generates body and kit surfaces locally in `athlete/surface.mjs`
+and `identity/surface.mjs`. Playing requires no MakeHuman installation,
+add-ons or additional asset downloads.
 
 ## Dependencies
 

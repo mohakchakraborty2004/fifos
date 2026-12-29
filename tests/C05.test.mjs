@@ -373,4 +373,62 @@ test('B04 input through B03, C04, C05 and B02', {
     assert.equal(s.lastTouch.playerId, q.id)
     assert.ok(touches[1].t > touches[0].t && s.ball.vel.x < 0)
   })
+
+  await t.test('only a controlled ball moving with its carrier bypasses the passive ankle', () => {
+    function run(possession, playerSpeed, ballSpeed) {
+      const { s, p, q, step, touches } = play(0.36, true)
+      const last = possession === 1 ? q : p
+      s.lastTouch = { playerId: last.id, team: last.team, kind: 'block', tick: s.tick,
+        t: 0, pos: xyz(0.33, 0.11), deliberate: false, save: false }
+      s.possession = possession
+      p.vel.x = playerSpeed
+      s.ball.vel.x = ballSpeed
+      step()
+      return touches.map(hit => hit.kind)
+    }
+    assert.deepEqual(run(0, 3, 1.5), [])
+    assert.deepEqual(run(null, 3, 1.5), ['block']) // loose ball
+    assert.deepEqual(run(1, 3, 1.5), ['block']) // opponent touched it
+    assert.deepEqual(run(0, 1, -2), ['block']) // rebound to the same player
+    assert.deepEqual(run(0, 6, 1.5), ['block']) // high closing speed
+  })
+})
+
+test('practice sprint leaves the carrier’s next touch to dribble timing', {
+  skip: existsSync(new URL('../integration/practice.mjs', import.meta.url)) ? false : 'requires the practice pipeline'
+}, async () => {
+  const { createPractice } = await import('../integration/practice.mjs')
+  function run(move, sprint) {
+    const drill = createPractice()
+    const s = drill.getState()
+    const receiver = s.players.find(p => p.id === 'CBA-sar')
+    const events = [], frames = []
+    for (let tick = 1; tick <= 90; tick++) {
+      drill.step(tick < 19 ? null : { ...command('none', move), matchId: s.matchId,
+        tick, seq: tick, move, edge: 'hold', assist: 0.5, sprint })
+      events.push(...s.events.filter(e => e.tick === tick))
+      frames[tick] = { gap: Math.hypot(s.ball.pos.x - receiver.pos.x, s.ball.pos.z - receiver.pos.z),
+        speed: Math.hypot(s.ball.vel.x, s.ball.vel.z), possession: s.possession, touch: s.lastTouch }
+    }
+    return { events, frames }
+  }
+  const { events, frames } = run(v(-1), true)
+  const own = events.filter(e => e.playerId === 'CBA-sar')
+  assert.deepEqual(own.filter(e => e.kind === 'block').map(e => e.tick), [])
+  const touches = own.filter(e => e.kind === 'dribble').map(e => e.tick)
+  assert.equal(touches[0], 31)
+  assert.ok(touches.length >= 2)
+  for (let i = 1; i < touches.length; i++) assert.ok(touches[i] - touches[i-1] >= 20)
+  for (let tick = 32; tick <= 90; tick++) {
+    if (!touches.includes(tick)) assert.ok(frames[tick].speed <= frames[tick-1].speed, 'free roll at ' + tick)
+  }
+
+  const close = run(v(0.25, 0.4), false).frames
+  const loose = run(v(0.25, 0.4), true).frames
+  assert.ok(Math.abs(close[60].gap - 0.305) < 0.001)
+  assert.ok(Math.abs(loose[60].gap - 1.203) < 0.001)
+  assert.equal(close[60].possession, 0)
+  assert.equal(loose[60].possession, null)
+  assert.equal(loose[67].touch.playerId, 'VGR-obu')
+  assert.equal(loose[67].touch.tick, 67)
 })

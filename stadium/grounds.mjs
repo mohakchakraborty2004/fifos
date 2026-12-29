@@ -130,7 +130,10 @@ export function bowl(T, root, materials, crowd, compact, random) {
         strip(a, a + w, 1.9, inner, 2.26, inner, 0x85969a)
       }
       if (!corner && b % 3 !== 0 && (i !== 0 || b < 3 || b >= 7)) label(u + 13*w, v - 13*w, 1, inner - .055, 1.2, banner)
-      // Treads and risers, with a bright stair edge beside each block.
+      // Seat backs sit in the shadow of the row behind. Keep the aisle
+      // nosings readable without outlining every row in the upper tier.
+      const seat = new T.Color(i === 2 ? 0x47263c : 0x143948)
+      const step = new T.Color(0xab945f)
       const rise = 9.2 / rows
       for (let row = 0; row < rows; row++) {
         const d = inner + .28 + row * .81
@@ -141,13 +144,23 @@ export function bowl(T, root, materials, crowd, compact, random) {
         const a = u + aisle, end = v - gap
         strip(u, v, y, d, y, d + .81, 0x54636a)
         strip(u, v, y - rise, d, y, d, 0x303e48)
-        strip(u, u + gap * 1.8, y + .009, d, y + .009, d + .14, 0xe7bd74)
-        strip(a, end, y + .1, d + .45, y + .82, d + .72, i === 2 ? 0x722e56 : 0x115668)
-        const count = Math.floor((end - a) * width / (compact ? .69 : .55))
-        for (let n = 0; n < count; n++) {
-          if (random() < .05) continue
-          const at = a + (n + .42 + .16 * random()) / count * (end - a)
-          seats.push([...point(at, y, d + .32 + .15 * random()), bearing(at)])
+        const shade = (1 - .63 * row / rows) * (.77 + .23 * random())
+        strip(u, u + gap * 1.8, y + .009, d, y + .009, d + .14, step.clone().multiplyScalar(shade))
+        strip(a, end, y + .1, d + .45, y + .82, d + .72, seat.clone().multiplyScalar(shade))
+
+        // Lay out parties in metres along the usable arc. Vary their size,
+        // starting offset and gaps independently on each row.
+        const span = (end - a) * width
+        let offset = .25 + random() * .36
+        while (offset < span - .23) {
+          const group = crowd.party()
+          for (let n = 0; n < group.size && offset < span - .23; n++) {
+            const at = a + offset / width
+            const depth = d + group.depth + .13 * random()
+            seats.push([...point(at, y, depth), bearing(at), group])
+            offset += (compact ? .54 : .49) + .145 * random()
+          }
+          offset += random() * (compact ? .84 : .31)
         }
       }
       if (opening) {

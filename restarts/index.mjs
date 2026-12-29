@@ -5,7 +5,7 @@ import { contact, intent, keeperInput, receiverRun } from './commands.mjs'
  * @typedef {import('../contracts/index.mjs').V2} V2
  * @typedef {import('../contracts/index.mjs').Restart & {
  *   preparedTick?:number, plannedTick?:number, executedTick?:number,
- *   delayTick?:number, delaySignalled?:boolean, countdown?:number,
+ *   taking?:boolean, delaySignalled?:boolean,
  *   keeperId?:string, keeperZ?:number, dive?:number, wall?:{id:string,pos:V2}[],
  *   run?:{playerId:string,aim:V2,until:number}, released?:boolean,
  *   charge?:{action:string,aim:V2,held:number,power:number,curl:number},
@@ -13,12 +13,14 @@ import { contact, intent, keeperInput, receiverRun } from './commands.mjs'
  * }} PendingRestart
  * @typedef {import('../contracts/index.mjs').State & {
  *   restart:PendingRestart|null, shootout?:{takerId:string}|null,
+ *   discipline?:{delay?:{team:number,kind:string,start:number}|null,
+ *     countdown?:{kind:string,team:number,seconds:number}|null},
  *   lastRestart?:import('../contracts/index.mjs').Restart & {
  *     tick:number,t:number,otherTouched:boolean,dive?:number
  *   }|null
  * }} State
  */
-/** @typedef {import('../contracts/index.mjs').Context} Context */
+/** @typedef {import('../contracts/index.mjs').Context & {disciplineEnabled?:boolean}} Context */
 
 const delayable = r => r.kind === 'throw' || r.kind === 'goalKick'
 const active = s => s.restart && (s.phase === 'kickoff' || s.phase === 'restart' ||
@@ -51,7 +53,12 @@ export function prepareRestart(s,ctx) {
     r.pos = mark(r.kind,r.pos,sign)
     if (s.phase === 'shootout') r.takerId = s.shootout.takerId
     s.offside = null
-    s.advantage = null
+    // A replacement may be another throw for the very same team. Only the
+    // preceding restart timer expires here, never advantage or pending cards.
+    if (s.discipline?.delay) {
+      s.discipline.delay = null
+      if (s.discipline.countdown?.kind !== 'keeper') s.discipline.countdown = null
+    }
   }
   const eligible = id => s.players.some(p => p.id === id && available(s,p))
   if (first || !eligible(r.takerId) || (r.keeperId && !eligible(r.keeperId)) ||
@@ -85,14 +92,16 @@ export function prepareRestart(s,ctx) {
 export function signalDelay(s,ctx) {
   if (!active(s)) return false
   const r = s.restart
-  if (!delayable(r) || r.released || r.delayTick != null) return false
-  r.delayTick = s.tick
-  r.countdown = 5
+  if (!delayable(r) || r.released || r.taking || r.delaySignalled) return false
+  r.delaySignalled = true
+  // At the end of this tick. C10 owns the five seconds and any sanction.
+  ctx.evidence.push({type:'delay',t:1})
   announce(ctx,'whistle',r,'unfairDelay')
   return true
 }
 
-function replace(s,r,ctx,reason,kind=r.kind,team=r.team) {
+function replace(s,r,ctx,reason) {
+  const {kind,team} = r
   const next = {kind,team,pos:mark(kind,r.pos,s.phase === 'shootout' ? 1 : s.attack[team])}
   if (s.phase === 'shootout') next.takerId = r.takerId
   s.restart = next
@@ -101,16 +110,14 @@ function replace(s,r,ctx,reason,kind=r.kind,team=r.team) {
     restart:{...next,pos:{...next.pos}}})
 }
 
-function expired(s,r,ctx) {
-  // Eight idle real seconds after ready is our observable unfair-delay criterion.
-  // This is independent of goalkeeper hand control, match clock and network time.
-  if (r.delaySignalled || s.tick-r.preparedTick >= 480) signalDelay(s,ctx)
-  if (r.delayTick == null) return false
-  const left = 300-(s.tick-r.delayTick)
-  r.countdown = Math.max(0,Math.ceil(left/60))
-  if (left > 0) return false
-  replace(s,r,ctx,'delayExpired',r.kind === 'throw' ? 'throw' : 'corner',1-r.team)
-  return true
+function delayExpired(s,r,ctx) {
+  const signal = ctx.evidence.find(e => e.type === 'delay')
+  if (signal) r.delaySignalled = true
+  // At expiry prevent C04 from offering a late release. C10 returns the
+  // decision after physics, C11 arbitrates it and only B12 changes sides.
+  const delay = s.discipline?.delay
+  return delay?.kind === r.kind && delay.team === r.team &&
+    (s.tick-delay.start)*ctx.dt >= 5-1e-9
 }
 
 /**
@@ -138,13 +145,22 @@ export function executeRestart(s,ctx) {
     return null
   }
   if (r.released) return null
-  if (delayable(r) && expired(s,r,ctx)) return null
+  r.taking = false
+  if (delayable(r) && delayExpired(s,r,ctx)) {
+    delete ctx.commands[r.takerId]
+    return null
+  }
   resetBall(s,r)
   const input = intent(s,r,sign,ctx)
-  if (!input) return null
+  if (!input) {
+    // Judge delay only after giving a legal release on this tick priority.
+    if (delayable(r) && s.tick-r.preparedTick >= 480) signalDelay(s,ctx)
+    return null
+  }
   const planned = contact(s,r,input)
   ctx.contacts.push(planned)
   r.plannedTick = s.tick
+  r.taking = true
   delete r.charge
   return planned
 }
@@ -177,8 +193,16 @@ export function confirmRestart(s,ctx) {
     if (!r.released && r.plannedTick !== s.tick) return false
     if (!r.released) {
       const touch = ctx.touches[0]
-      if (!touch) return false
-      if (touch.tick !== s.tick || touch.playerId !== r.takerId || touch.team !== r.team) {
+      if (!touch || touch.tick !== s.tick) return false
+      if (r.kind === 'penalty' && touch.team !== r.team) {
+        // A defender actually played the ball before the taker. A projected
+        // position or a possible infringement alone never triggers a retake.
+        if (r.taking) ctx.evidence.push({type:'penaltyRetake',reason:'encroachment',
+          t:touch.t,playerId:touch.playerId})
+        r.taking = false
+        return false
+      }
+      if (touch.playerId !== r.takerId || touch.team !== r.team) {
         replace(s,r,ctx,'interference')
         return false
       }

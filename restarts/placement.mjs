@@ -6,7 +6,7 @@ export const clamp = (n, low, high) => Math.max(low, Math.min(n, high))
 export const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 export function available(s,p) {
   if (p.red) return false
-  if (s.phase === 'shootout') return s.shootout.eligible[p.team].includes(p.id)
+  if (s.phase === 'shootout') return s.shootout.eligible?.[p.team].includes(p.id) ?? true
   return !s.personnel?.[p.team].injuries.some(i => i.playerId === p.id && i.clearedTick == null)
 }
 const side = z => z < 0 ? -1 : 1

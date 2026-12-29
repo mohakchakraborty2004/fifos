@@ -88,7 +88,7 @@ export function testRooms(options) {
   })
 }
 
-async function start(open, halfSeconds) {
+async function ready(open, halfSeconds) {
   const home = await create(open)
   const guest = await open()
   const peers = [home, guest]
@@ -112,6 +112,90 @@ async function start(open, halfSeconds) {
   }
   peers.forEach(p => p.send('ready', { ready: true }))
   await both('both load', p => p.load)
+  return peers
+}
+
+/** One client never finishes loading. The other must recover to the lobby
+ * without starting a game or accepting a late acknowledgement.
+ * @param {Options} options */
+export function testLoading(options) {
+  return session(options, async open => {
+    const peers = await ready(open, 15)
+    const [home, guest] = peers
+    assert.deepEqual(home.load, guest.load)
+    const { matchId } = home.load
+    home.send('loaded', { matchId })
+    await until(peers, 'only creator loaded', () => peers.every(p =>
+      p.room.seats[0].loaded && !p.room.seats[1].loaded))
+    home.send('settings', { settings: { halfSeconds: 360 } })
+    await until(peers, 'settings locked', () => home.errors.includes('LOCKED'))
+    await until(peers, 'loading timeout', () => peers.every(p =>
+      p.errors.includes('LOAD_TIMEOUT') && p.room.phase === 'lobby'), 35_000)
+    for (const p of peers) {
+      assert.equal(p.snapshots, 0)
+      assert.equal(p.room.settings.halfSeconds, 15)
+      assert.ok(p.room.seats.every(s => s.connected && !s.loaded && !s.ready))
+    }
+    guest.send('loaded', { matchId })
+    await until(peers, 'reject expired load', () => guest.errors.includes('STALE_MATCH'))
+    await leave(peers)
+    return { loadTimedOut: true, settingsLocked: true, lateLoadRejected: true }
+  })
+}
+
+/** Exercise a terminal snapshot at the same tick as the initial snapshot.
+ * An intentional quit must reach the survivor's actual C01 sample immediately.
+ * @param {Options} options */
+export function testQuit(options) {
+  assert.equal(typeof options.createSync, 'function', 'C01 required to verify the displayed result')
+  // Keep the wire envelopes, including revision metadata. The tick-indexed
+  // state history alone cannot distinguish these two publications.
+  const snapshots = []
+  let survivor
+  function createSync(args) {
+    const sync = options.createSync(args)
+    if (args.seat !== 0) return sync
+    survivor = sync
+    return {
+      ...sync,
+      receive(msg) {
+        if (msg.type === 'snapshot') snapshots.push(structuredClone(msg))
+        return sync.receive(msg)
+      }
+    }
+  }
+  return session({ ...options, createSync }, async open => {
+    const peers = await ready(open)
+    const [home, guest] = peers
+    const { matchId } = home.load
+    home.send('loaded', { matchId })
+    await until(peers, 'creator loaded', () => guest.room.seats[0].loaded)
+    guest.send('loaded', { matchId })
+    guest.send('leave')
+    await until([home], 'immediate forfeit on confirmed leave', () => home.state?.phase === 'fulltime')
+    const result = home.state.events.find(e => e.type === 'fulltime' && e.reason === 'forfeit')
+    assert.equal(result?.team, home.seat)
+    assert.equal(home.displayedPhase, 'fulltime',
+      `C01 still displays ${home.displayedPhase} after forfeit at tick ${home.state.tick}`)
+    const opening = snapshots[0]
+    const final = snapshots.find(m => m.state.phase === 'fulltime')
+    assert.ok(opening && final && opening !== final, 'expected opening and forfeit snapshots')
+    assert.equal(opening.state.tick, final.state.tick, 'missed same-tick quit race')
+    const now = performance.now()
+    const before = survivor.sample(now)
+    assert.equal(before.events.filter(e => e.id === result.id).length, 1)
+    for (const [label, msg] of [['duplicate', final], ['stale', opening]]) {
+      assert.equal(survivor.receive(structuredClone(msg)), false, `accepted ${label} same-tick snapshot`)
+      assert.deepEqual(survivor.sample(now), before, `${label} snapshot changed the result`)
+    }
+    await leave([home])
+    return { winner: result.team, tick: home.state.tick, displayedPhase: home.displayedPhase,
+      duplicateRejected: true, staleRejected: true }
+  })
+}
+
+async function start(open, halfSeconds) {
+  const peers = await ready(open, halfSeconds)
   await load(peers)
   return peers
 }
@@ -121,21 +205,20 @@ async function load(peers) {
   const { matchId, seed, rosterVersion, room } = a.load
   assert.ok(matchId && rosterVersion && Number.isInteger(seed))
   assert.deepEqual(a.load, b.load, 'different load instructions')
-  const barrier = peers.map(p => p.state?.tick ?? 0)
+  // A tick-zero kickoff may already exist before glue starts countdown.
   a.send('loaded', { matchId })
   await sleep(500)
-  for (const [i, p] of peers.entries()) {
-    assert.equal(p.state?.tick ?? 0, barrier[i], 'tick advanced before both clients loaded')
-    assert.ok(!p.phases.has('live') && !p.phases.has('kickoff') && !p.phases.has('countdown'), 'started with only one loaded')
+  for (const p of peers) {
+    assert.equal(p.state?.tick ?? 0, 0, 'tick advanced before both clients loaded')
+    assert.ok(!p.phases.has('live') && !p.phases.has('countdown'), 'started with only one loaded')
   }
   const started = performance.now()
   b.send('loaded', { matchId })
   await until(peers, 'countdown and kickoff', () =>
-    peers.every(p => p.phases.has('countdown') &&
-      ['kickoff', 'restart', 'live'].includes(p.state?.phase)), 12_000)
+    peers.every(p => p.state?.tick >= 180), 12_000)
   const elapsed = performance.now() - started
   assert.ok(elapsed >= 2850 && elapsed <= 4500, `countdown plus transport took ${elapsed}ms`)
-  const s = compare(peers)
+  const s = verifyCountdown(peers)
   assert.equal(s.seed, seed)
   assert.equal(s.matchId, matchId)
   assert.deepEqual(s.settings, room.settings)
@@ -144,6 +227,25 @@ async function load(peers) {
   for (const team of [0, 1]) assert.equal(s.players.filter(p => p.team === team).length, 11)
   assert.deepEqual(s.score, [0, 0])
   assert.ok(s.players.every(p => !p.yellow && !p.red))
+}
+
+// B05 replicates every third tick at 20 Hz. Check every shared sample,
+// including the transition, before gameplay can evict the opening frames.
+function verifyCountdown([home, away]) {
+  const opening = home.frames.get(3)
+  assert.equal(opening?.restart?.kind, 'kickoff', 'missing initial kickoff restart')
+  const positions = state => state.players.map(p => [p.id, p.pos.x, p.pos.z])
+  const lineup = positions(opening)
+  for (let tick = 3; tick <= 180; tick += 3) {
+    const s = home.frames.get(tick)
+    assert.ok(s, `missing countdown frame at tick ${tick}`)
+    assert.deepEqual(s, away.frames.get(tick), `countdown divergence at tick ${tick}`)
+    assert.equal(s.phase, tick === 180 ? 'kickoff' : 'countdown', `wrong phase at tick ${tick}`)
+    assert.equal(s.clock, 0, `clock advanced at tick ${tick}`)
+    assert.deepEqual(positions(s), lineup, `player moved at tick ${tick}`)
+    assert.deepEqual(s.restart, opening.restart, `restart changed at tick ${tick}`)
+  }
+  return home.frames.get(180)
 }
 
 /** Compare reconstructed authoritative states at the same tick, never two
@@ -200,8 +302,9 @@ export function testTimeout(options) {
     await reject(open, 'resume', { token: guest.token }, 'INVALID_TOKEN')
     home.send('forfeit')
     await until([home], 'survivor wins by forfeit', () => home.state.phase === 'fulltime')
-    assert.ok(home.state.score[0] > home.state.score[1], 'remaining team did not win')
-    return { graceMs: 45_000, score: home.state.score }
+    const result = home.state.events.find(e => e.type === 'fulltime' && e.reason === 'forfeit')
+    assert.equal(result?.team, home.seat, 'forfeit must award the connected seat')
+    return { graceMs: 45_000, winner: result.team, score: home.state.score }
   })
 }
 
@@ -229,7 +332,7 @@ async function rematch(peers, oldCommand) {
   assert.ok(!restarted.events.some(e => oldEvents.has(e.id)), 'old event replayed')
   const stale = { ...oldCommand, seq: 10000, tick: a.state.tick }
   a.send('input', { command: stale })
-  await sleep(350)
+  await until(peers, 'reject prior match input', () => a.errors.includes('STALE_MATCH'))
   const valid = a.command({ move: { x: 1, z: 0 } })
   await until(peers, 'fresh command after old match', () => a.ack >= valid.seq)
   assert.ok(a.ack < stale.seq, 'acknowledged input from prior match')

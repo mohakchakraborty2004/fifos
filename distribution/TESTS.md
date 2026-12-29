@@ -1,14 +1,30 @@
 # FIFOS release checks
 
+## Software rendering and kickoff input
+
+Integration reported these results for two SwiftShader clients on `328164b`.
+
+| Graphics quality | Drawing buffer | Result |
+| --- | --- | --- |
+| Automatic | 960 × 540 | All six release checks passed. |
+| Forced High · 3D | 1920 × 1080 | Rendering dropped below 1 fps and kickoff input was missed. |
+
+Use **Automatic** or **Overhead · 2D** on software renderers. The forced
+High input failure needs a retest after the input changes. Hardware GPU
+performance and sustained 60 fps rendering on a 60 Hz display are unverified.
+
+The [match server](../host/match.mjs) uses a fixed simulation step of
+1/60 second. Browser frame rates are measured separately.
+
 ## Replay coverage
 
 The [integration board](../docs/board.md#continuous-pitchside-playback)
 records Pitchside framing checks at 30, 60 and 120 Hz. At `328164b`,
 repeated seeks still needed corrections to joint poses and ball rotation.
-The multiplayer results below predate Pitchside and do not establish
+The earlier multiplayer results below predate Pitchside and do not establish
 end-to-end coverage of this angle.
 
-## Multiplayer and graphics rehearsal
+## Earlier multiplayer and graphics rehearsal
 
 Tested integration `00dc71d47a18c642e834e7ecbaedc23dd062c8ee` on one
 Linux machine with Node 22.24.0, npm 10.9.9 and Chromium 159.0.8154.112
@@ -29,7 +45,7 @@ with no skips. No public server was deployed.
 | LAN | Partial | Two browser processes on a virtual guest network joined the host at 192.168.1.23 on port 8080. Both agreed on phase, score, players and ball at tick 522. No physical devices tested. |
 | Replay, lineups and rematch | Partial | Checked rendering on replay seeks, a changed lineup and a rematch. No complete end-to-end journey for these features. |
 | Gamepads, sound, recovery, full time, AI, keepers, rules and restarts | Implemented but unverified | Outside the scope of this release rehearsal. |
-| Internet hosting | Missing | Requires a reachable HTTPS/WSS endpoint or relay. No WAN, TLS or hardware GPU performance test. |
+| Internet hosting | Missing | Requires a reachable HTTPS/WSS endpoint or relay. No WAN or TLS test. |
 | Career, card collecting, shops and public matchmaking | Missing | Deferred. |
 
 ## Input timing

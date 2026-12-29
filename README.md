@@ -51,6 +51,11 @@ terminal to restore the defaults after setting PowerShell variables.
 
 ## 2. Create and join
 
+**Using software rendering?** Before kickoff, open **Settings → Graphics
+quality** and leave it on **Automatic**. If controls feel delayed, switch
+to **Overhead · 2D**. Forcing **High · 3D** at 1080p caused missed
+kickoff input in a two-player SwiftShader test.
+
 1. **Host** · Keep the terminal running. Open the game URL, click **Create
    Room**, enter a nickname and click **Create Room** again.
 2. **Host** · Read the six characters under **Room code** at the top of
@@ -118,9 +123,8 @@ Each player chooses their own **Graphics quality**.
   Otherwise it requests High.
 - **High · 3D** requests stadium reflections, floodlight glow and richer
   shadows even in a small window. Effects depend on hardware support.
-  High can be slow on software renderers.
 - **Low · 3D** keeps the stadium, moving nets and animated players while
-  reducing graphics work. Try this first if the game feels slow.
+  reducing graphics work.
 - **Overhead · 2D** shows the pitch from above. Camera height, zoom and
   tracking speed apply only in 3D.
 
@@ -177,9 +181,13 @@ No internet server or relay comes with this download.
 ## Limits
 
 Multiplayer checks used one machine with separate browser processes and
-a virtual LAN. Physical devices, internet play, TLS hosting and hardware
-GPU performance remain unverified. Career mode, card collecting, shops
-and public matchmaking are outside this release.
+a virtual LAN. Physical devices, internet play and TLS hosting remain
+unverified. Career mode, card collecting, shops and public matchmaking
+are outside this release.
+
+The server simulates the match in 60 fixed steps per game second.
+Each browser draws frames at its own rate. Hardware GPU performance
+and sustained 60 fps rendering on a 60 Hz display remain unverified.
 
 ## What's included
 

@@ -1620,7 +1620,7 @@ test('distance-driven jockey, sprint arm opposition and staggered braking in pra
       const player = s=>s.players.find(q=>q.id===id)
       const m = modelFor(player(frames[0]))
       const at = name=>m.joints[name].getWorldPosition(vector())
-      const arms = []
+      const arms = [], sprint=[]
       let grounded=0, air=0, peak=0, compressed=0, spread=0
       for (const s of frames) {
         if (hz===30 && s.tick%2!==phase) continue
@@ -1639,6 +1639,14 @@ test('distance-driven jockey, sprint arm opposition and staggered braking in pra
         }
         if (!jockey && s.tick>=174 && s.tick<=205) {
           arms.push(m.joints.leftArm.rotation.x-m.joints.rightArm.rotation.x)
+        }
+        if (!jockey && s.tick>=199 && s.tick<=214) {
+          const reach=left.clone().sub(right).dot(m.root.getWorldDirection(vector()))
+          assert.ok(Math.abs(reach)<.87,'late sprint leg split at '+s.tick)
+          for (const [tick,h] of sprint) {
+            if (s.tick-tick<=4) assert.ok(h-at('hips').y<.085,'late sprint dip at '+s.tick)
+          }
+          sprint.push([s.tick,at('hips').y])
         }
         if (!jockey && s.tick>=260) spread=Math.max(spread,left.distanceTo(right))
       }

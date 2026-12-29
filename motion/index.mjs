@@ -444,7 +444,11 @@ function createSolver(THREE, { root, joints }) {
     if (strike && !contact.braced) {
       // A small weight shift extends reachable passes without moving the root.
       const reach = target.distanceTo(root.position)
-      const shift = clamp(reach - .46 - leanIn, 0, .125 - leanIn) * envelope * attack
+      // Once a running player has travelled beyond the bracing step,
+      // the old impact point is behind the hips. Release that weight
+      // before loading the next stride.
+      const retained = contact.running ? 1-smooth(origin.distanceTo(root.position)/.53) : 1
+      const shift = clamp(reach - .46 - leanIn, 0, .125 - leanIn) * envelope * attack * retained
       const towards = atan2(target.x-root.position.x,target.z-root.position.z) - yaw
       hips.position.z += shift * cos(towards)
       hips.position.x += shift * sin(towards)
@@ -552,7 +556,12 @@ function createSolver(THREE, { root, joints }) {
     const cycle = Math.floor((travel-shift)/length)
     const phase = travel-shift-length*cycle
     const swing = smooth((phase-.56)/(length-.56))
-    const forwardStep = shift + .285 + length*(cycle+swing)
+    const mark = shift + .285 + length*(cycle+swing)
+    // Keep the planted interval exact. During flight let the recovering
+    // shin fold before the opposite heel comes forward under the pelvis.
+    const delta = mark-travel
+    const excess = Math.max(0, Math.abs(delta)-.32)
+    const forwardStep = mark - Math.sign(delta)*excess*excess/(excess+.19)
     const lift = sin(PI*swing)**.69
     const width = leg.sign*(.136+.035*lift)
     nextStep.set(start.x + width*cos(yaw)+forwardStep*sin(yaw),

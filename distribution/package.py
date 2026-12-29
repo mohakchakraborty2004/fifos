@@ -10,9 +10,10 @@ FILES = {
     'distribution/package.py', 'distribution/server.env.example',
     'distribution/CREDITS.md', 'distribution/TESTS.md', 'tests/D05.test.mjs',
     'host/index.mjs', 'contracts/index.mjs', 'integration/simulation.mjs',
+    'integration/main.mjs', 'integration/scene.mjs', 'stadium/index.mjs',
     'roster/index.mjs', 'roster/kits.mjs', 'roster/league.mjs',
     'roster/rivals.mjs', 'roster/squad.mjs', 'lobby/index.mjs', 'lobby/lobby.css',
-    'online-qa/README.md', 'perf/README.md', 'visual-qa/README.md',
+    'sim-qa/README.md', 'online-qa/README.md', 'perf/README.md', 'visual-qa/README.md',
     'match/laws.md', 'discipline/README.md', 'offside/README.md',
     'restarts/README.md', 'runtime/README.md', 'runtime/demo.html',
     # The A01 test reads the design notes. Keep the linked drawing with them.
@@ -21,7 +22,7 @@ FILES = {
 MODULES = """
 athlete ball camera contracts discipline dribble duels host hud identity input
 integration keeper lighting lineup lobby match motion movement offside online-qa
-perf pitch recovery referee replay restarts rooms roster runtime selection sound
+perf pitch recovery referee replay restarts rooms roster runtime selection sim-qa sound
 stadium strike sync tactics tests visual-qa
 """.split()
 

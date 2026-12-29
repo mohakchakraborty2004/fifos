@@ -3,10 +3,9 @@
 FIFOS puts two friends in a private football match. One computer runs the
 game server. Both players use a browser with WebGL 2 and a keyboard.
 
-**Build status** · The first server checkpoint lacks the game page. A 404
-at `/` on that checkpoint means the browser client is missing. The lobby
-steps below describe the integrated game. See [test results](distribution/TESTS.md)
-for what has been verified.
+**Release check pending** · On the tested build, both players could join
+and play, but repeated “Slow down and retry” messages indicated dropped
+inputs. See [test results](distribution/TESTS.md).
 
 ## 1. Host the game
 
@@ -64,8 +63,8 @@ terminal to restore the defaults after setting PowerShell variables.
    **Join Room**. An invite ending in `?room=…` fills in the code.
 4. **Both** · Pick different clubs under **Your club**. The creator
    can change match settings before each player clicks **Ready**.
-   Wait for both players to load and for kickoff. After a settings or
-   team change, check **Ready** again.
+   After a settings or team change, check **Ready** again. Wait for both
+   players to load. At kickoff, the team on the ball can tap J to pass.
 
 One `npm start` serves the browser files and runs the authoritative match
 server. Open the URL through that server. Opening a file from disk or
@@ -87,7 +86,7 @@ memory and disappear when the server stops. A disconnected seat has a
 | Q | Call for a run | Switch player |
 | Space | Cancel action | Cancel action |
 
-Hold a modifier before pressing an action. Try R + J for a driven pass,
+Hold to charge and release to pass or shoot. Hold a modifier before pressing an action. Try R + J for a driven pass,
 R + K for a placed shot, E + K for a chip or F + K for a volley.
 The standard gamepad mapping uses the sticks for movement and aim,
 the triggers for sprint and shield, and the bottom, right, left and top

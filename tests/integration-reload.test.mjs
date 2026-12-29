@@ -171,8 +171,10 @@ test('compact full time allows immediate rematch despite a late input', {
   t.after(() => browser.close())
   const pages = await Promise.all([browser.newPage(),browser.newPage()])
   const initial = new Map(), errors = []
+  const fulltime = [], matches = []
   let phase, period, finished
-  for (const page of pages) {
+  for (const [seat,page] of pages.entries()) {
+    let view, livePeriod, nextPress = 0, pressing = false
     // Loopback only. Exercise the real protocol with short halves and deliver
     // a final gameplay packet late to provoke an actual NOT_PLAYING response.
     await page.addInitScript(() => {
@@ -196,11 +198,34 @@ test('compact full time allows immediate rematch despite a late input', {
     page.on('websocket',socket => socket.on('framereceived',({payload}) => {
       const msg = JSON.parse(payload)
       if (msg.type === 'error') errors.push(msg.code)
-      if (page !== pages[0]) return
-      const state = msg.state ?? msg.patch
-      phase = state?.phase ?? phase
-      period = state?.period ?? period
-      if (msg.state && !initial.has(state.matchId)) initial.set(state.matchId,state.stats)
+      if (msg.state) {
+        if (view?.matchId !== msg.state.matchId) {
+          livePeriod = undefined
+          nextPress = 0
+        }
+        view = msg.state
+      } else if (msg.patch && view?.matchId === msg.matchId) {
+        Object.assign(view,msg.patch)
+      } else return
+      // Leave both opening kickoffs to the focus checks below. During play
+      // an incidental free kick can wait indefinitely for the human taker.
+      if (view.phase === 'live') livePeriod = view.period
+      const r = view.restart
+      if (livePeriod === view.period && ['restart','kickoff'].includes(view.phase) &&
+          r?.team === seat && r.kind !== 'drop' && r.takerId && view.selected[seat] === r.takerId &&
+          view.tick >= r.preparedTick + 30 && view.tick >= nextPress && !pressing) {
+        t.diagnostic(`Seed ${view.seed} tick ${view.tick} seat ${seat} taking ${r.kind} with ${r.takerId}`)
+        nextPress = view.tick + 60
+        pressing = true
+        page.keyboard.press('KeyJ',{delay:200}).catch(error => errors.push(error.message))
+          .finally(() => { pressing = false })
+      }
+      matches[seat] = view.matchId
+      if (view.phase === 'fulltime') fulltime[seat] = view.tick
+      if (seat !== 0) return
+      phase = view.phase
+      period = view.period
+      if (msg.state && !initial.has(view.matchId)) initial.set(view.matchId,view.stats)
       if (phase === 'fulltime') finished ??= performance.now()
     }))
   }
@@ -237,7 +262,9 @@ test('compact full time allows immediate rematch despite a late input', {
   t.diagnostic('Both compact rematch votes submitted within '+elapsed+' ms')
   assert.ok(elapsed < 3500)
   assert.ok(errors.every(code => code === 'NOT_PLAYING'))
-  await until(() => initial.size === 2)
+  assert.ok(fulltime[0] > 0)
+  assert.equal(fulltime[1],fulltime[0])
+  await until(() => initial.size === 2 && matches[0] === matches[1])
   for (const stats of initial.values()) {
     assert.ok(stats.every(team => Object.values(team).every(n => n === 0)))
   }

@@ -1,6 +1,6 @@
 # FIFOS 1.0 integration board
 
-**Release held for [motion and close visual review](#motion-review-after-the-mp4-pin).** The joint visual candidate is [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. [Current acceptance and limitations](#runtime-acceptance) are below the historical measurements.
+**Release held for review.** The [candidate runtime](#release-verification) is `41b4a8a`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
 
 The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix below. Each owner supplies the listed directory and `tests/ID.test.mjs`. Ready for integration means an owner revision is available for integrated checks, including those already in the tree. Verified applies only to the acceptance evidence listed. A module smoke alone does not qualify.
 
@@ -16,10 +16,10 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
 | B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 9e313a9 and e63939a tests 27/27, real 21 and 26 frame bursts, one through release and tackle press per seat |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
-| B07 | lighting | 53fb93e0 | B01 | verified | c4440c0 contact shadows and worn turf visible at 1080p High, six matched states |
-| B08 | stadium | c860cc09 | B01–02 | verified | 1ec1694 connected net, real goal tail seeks and kickoff reset |
+| B07 | lighting | 53fb93e0 | B01 | verified | 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
+| B08 | stadium | c860cc09 | B01–02 | verified | 6aa1582 supporter groups and reactions, connected nets, real goal tail seeks and kickoff reset |
 | B09 | identity | 93180a53 | A03 | verified | a6213a6 22 players shared fabric maps, one disposal per map |
-| B10 | athlete | f0f526a5 | A03 B09 | verified | 46f4e9d jersey, shorts and silhouettes, both LODs scanned, provenance packaged |
+| B10 | athlete | f0f526a5 | A03 B09 | verified | cc9bac9 close hair over 46f4e9d, 184 roster entries and near/far transitions checked |
 | B11 | camera | 09dac2c5 | A01 B01 B07 B08 | verified | ef1a13b live framing with c3559a2 Pitchside, control and strict tests |
 | B12 | match | b8591aa0 | A03 C11 | verified | d528248 D02, official passes, fresh rematch stats and control-share audit |
 | C01 | sync | a148b098 | B03 B05 | verified | 38ee6a4 predicted impacts and both seats confirmed |
@@ -27,7 +27,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | e4f0ae8 shared charge transfer and linear chip, both seats checked |
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
-| C06 | motion | 1057dae0 | B03 B10 | blocked | 51baf52 after ef81d7d. Orlen remains airborne too long. Sarlo tick-end overlap under review |
+| C06 | motion | 1057dae0 | B03 B10 | verified | 4a09a4a after 71f2ae8 and 9fa66c5. Live and replay support, through pass and slide checked. Tick 44 endpoint limitation below |
 | C07 | tactics | 9fc7342a | C13 B03 C12 | verified | 82be763 nominated keeper included, AI shootout complete |
 | C08 | keeper | 5089bfa9 | B02–03 | verified | 0285072 tests on 2ca5090 receding rebound and real penalty checks |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
@@ -41,9 +41,9 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C17 | lineup | 628d3d87 | A03 B12 B05 | verified | 639d1ae live substitution and reload at 0a6d17f, HT Escape and kickoff checked at 628540b |
 | D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 93114b9 evidence, all five open-play profiles passed at 4cb5116 |
 | D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | e405682 includes live and Pitchside support diagnostics, verified on both seeds and detail levels |
-| D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | ready for integration | 0d44373 matched capture driver, comparison pending |
+| D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | verified | 0d44373 matched capture driver, support comparison delivered at 1ed76f1 |
 | D04 | perf | cbdc3a77 | A02 B05 D01 | verified | 3cf6c51 profiling harness, paired High and Auto on software, hardware unverified |
-| D05 | distribution | 49601609 | D01–04 | verified | e453fab adds D04 results for fa4ade2 and retains the d4d9939 High fallback and missed releases |
+| D05 | distribution | 49601609 | D01–04 | verified | e453fab performance notes, deterministic 221-file unpack and both browser seats checked on 41b4a8a |
 
 ## Reproduce
 
@@ -51,7 +51,7 @@ On Node 22 run `npm ci`, then `npm start` and open http://127.0.0.1:8080 in two 
 
 Run `npm test` and `D02_STRICT=1 node --test tests/D02.test.mjs`. For D01 use `PORT=7315 FIFOS_TEST_MODE=1 npm start` on loopback. Run `env -u DISPLAY FIFOS_QA_URL=http://127.0.0.1:7315 FIFOS_QA_CHROMIUM=$(command -v chromium) node --test tests/D01.test.mjs` on headless Linux. The loopback test server accepts 15-second halves and exposes recent simulation durations in milliseconds at `/metrics`. See the QA directories for scenario limits.
 
-Use the same loopback environment with `node --test tests/integration-reload.test.mjs` to check focus, recovery after a stall, both kickoffs, compact full time and rematch. The compact test requests nine-second halves and delivers one late input per page to exercise the real host rejection.
+Use the same loopback environment with `node --test tests/integration-reload.test.mjs` to check focus, recovery after a stall, both kickoffs, compact full time and rematch. The compact test requests nine-second halves, takes any incidental free kick via the selected seat and delivers one late input per page to exercise the real host rejection.
 
 ## Verified baseline and realism upgrade
 
@@ -184,7 +184,7 @@ D02 bb7cbc3 adds `node sim-qa/slide-report.mjs` for the combined motion and athl
 
 ## Joint visual candidate
 
-Use `f2af6d0f42bd569e9e9c4e35251346fd193e32ce` for video and validation. Over `fa4ade2` this adds C06 ef81d7d in `motion/carry.mjs`, `motion/index.mjs` and `tests/C06.test.mjs`, plus D05 d4d9939 in the README and [distribution test notes](../distribution/TESTS.md). The host, simulation and authoritative rules remain at the 4cb5116 comparison version. No new wire fields or control changes were required.
+The earlier MP4 used `f2af6d0f42bd569e9e9c4e35251346fd193e32ce`. Over `fa4ade2` this adds C06 ef81d7d in `motion/carry.mjs`, `motion/index.mjs` and `tests/C06.test.mjs`, plus D05 d4d9939 in the README and [distribution test notes](../distribution/TESTS.md). The host, simulation and authoritative rules remain at the 4cb5116 comparison version. No new wire fields or control changes were required.
 
 **Matched images.** The six High frames at fa4ade2 and d57ee2b share identical game state hashes, clock, 22 models and 1920 × 1080 viewport. Median projected head-centre to root distance for shared visible players increased by 17.7–18.1% across frames. At midfield tick 336 the tighter lens included 14 projected heads versus 16 previously. Zoom 0.85 is available for wider coverage. Boot shadows, varied turf wear and the kit silhouettes are visible. Fabric and faces remain small. The ball was distinguishable in midfield, during the slide and at the pink keeper's gloves. No obvious shadow streaks or repeated wear patches appeared. No pixels in rows 330–879 exceeded 250 on all RGB channels in any of the twelve frames. These are still-frame observations before the carrier change. Motion review is separate.
 
@@ -198,22 +198,22 @@ Both seeds 42 and 20260054 had 13 confirmed dribble or cutback contacts and a go
 
 The checks below use the 3D client and shared simulation. Overhead draws a separate 2D view. The camera, lighting, animation and cloth leave the official result unchanged.
 
-| Area | Implementation and limits | Evidence on f2af6d0 |
+| Area | Implementation and limits | Evidence from f2af6d0 through 41b4a8a |
 |---|---|---|
-| PBR, normals and anatomy | [Body and kit materials](../athlete/index.mjs) share normal and roughness maps. [MakeHuman 1.3](../athlete/MAKEHUMAN.md) supplies adult head, arm and knee regions at two detail levels. Hair, clothing and kit markings are generated locally. | B09 and B10 checked 22 torsos, two levels and texture contrast. Close hair review remains open. |
+| PBR, normals and anatomy | [Body and kit materials](../athlete/index.mjs) share normal and roughness maps. [MakeHuman 1.3](../athlete/MAKEHUMAN.md) supplies adult head, arm and knee regions at two detail levels. Hair, clothing and kit markings are generated locally. | B09 and B10 checked 22 torsos, two levels and texture contrast. Close hair results follow under release verification. |
 | Turf and anisotropy | [Seeded value noise](../lighting/noise.mjs) drives wear. [Blades](../lighting/blades.mjs) are instanced near the camera and focus area. [Turf](../lighting/turf.mjs) approximates directional sheen with a view-dependent tint. High adds up to 8× texture filtering, normals and 7 mm displacement. Low uses flat mapped turf. | B07 checked relief below field markings and stable patches. A Pitchside replay showed 15,631 blades. |
-| HDR, indirect light and shadows | High uses a generated [HDR environment](../lighting/environment.mjs), Three prefiltering, [static one-bounce estimate](../lighting/bounce.mjs), turf lightmap and directional shadow map. Both tiers project [contact masks](../lighting/contacts.mjs) for boots, legs, torso and ball. | B07 checked terrace colour transfer, light removal, rain, falls and ball contrast. Close lighting review remains open. |
-| Stands and glass | [Crowd](../stadium/crowd.mjs), roof trusses and lamps use instances. Low culls more detail. High renders one clipped [planar reflection](../stadium/glass.mjs) for visible dugout glazing only. | B08 verified both tiers, the reflection pass and state restoration. Close crowd inspection is pending. |
+| HDR, indirect light and shadows | High uses a generated [HDR environment](../lighting/environment.mjs), Three prefiltering, [static one-bounce estimate](../lighting/bounce.mjs), turf lightmap and directional shadow map. Both tiers project [contact masks](../lighting/contacts.mjs) for boots, legs, torso and ball. | B07 checked terrace colour transfer, light removal, rain, falls and ball contrast. Close lighting results follow under release verification. |
+| Stands and glass | [Crowd](../stadium/crowd.mjs), roof trusses and lamps use instances. Low culls more detail. High renders one clipped [planar reflection](../stadium/glass.mjs) for visible dugout glazing only. | B08 verified both tiers, the reflection pass and state restoration. The 6aa1582 supporter rig adds distinct silhouettes and replayable reactions within the draw budget. |
 | Light shafts, bloom and grade | [High film](../camera/film.md) samples bank cones with depth, filters bright pixels and applies a single graded display transform. Occlusion has screen-space limits. Low or unavailable float targets bypass film. | B11 Chromium checked shader output, occlusion, paint and fallback. |
 | Off-ball boids | [Tactics](../tactics/index.mjs) biases AI commands with bounded separation, line alignment and cohesion while respecting tactical roles. | C07 checked closing speed, cover, offside limits and roster order. |
-| Motion matching and IK | [Generated movement profiles](../motion/matching.mjs), [stance locks and two-bone IK](../motion/legs.mjs), glove and [carrier warping](../motion/carry.mjs) guide the shared skeleton. | C06 and D02 checked support plants, mirrored strikes and parries. Sustained carrier grounding is blocked below. |
+| Motion matching and IK | [Generated movement profiles](../motion/matching.mjs), [stance locks and two-bone IK](../motion/legs.mjs), glove and [carrier warping](../motion/carry.mjs) guide the shared skeleton. | C06 and D02 checked support plants, mirrored strikes and parries. Carrier support improved on both playback paths. |
 | Pendulum, impacts and falls | [Damped trunk and arm pendulums](../motion/dynamics.mjs) respond to velocity changes. [Contact](../duels/impact.mjs) applies onset once. Movement controls recovery and [grounding](../motion/ground.mjs) reads both skinned levels. | B03 and C05 checked pressure through falls, C06 and D02 checked the slide and recovery. |
 | Impulses, Magnus and keeping | [Ball physics](../ball/index.mjs) applies bounded changes of momentum and spin with 240 Hz substeps and capped lift. [Keeper forecasts](../keeper/forecast.mjs) predict travel and bounces. Saves still require glove contact. | B02 checked spin sign, saturation and bounce. C08 and D02 checked mirrored saves, missed reaches and live rebounds. |
 | Cloth nets | [Net constraints](../stadium/cloth.mjs) animate a damped mesh from confirmed impacts on both tiers. The ball collides with fixed net geometry. | B08 checked repeated events, sparse frames, seeking and resets. |
 
 ## Motion review after the MP4 pin
 
-Keep `f2af6d0` for the MP4. `bd1ba45` adds C06 51baf52 and preserves a comparison point before the airborne-stride correction. D02 measured Orlen with both boots more than 20 mm up for 21 ticks in each of 175–195 and 206–226, compared with six previously. **Final motion signoff is blocked.** Close crowd, hair and lighting checks also remain open.
+Keep `f2af6d0` for the MP4. `bd1ba45` adds C06 51baf52 and preserves a comparison point before the airborne-stride correction. D02 measured Orlen with both boots more than 20 mm up for 21 ticks in each of 175–195 and 206–226, compared with six previously. These observations belong to the earlier motion baseline. See release verification for later work.
 
 On bd1ba45 the targeted C06, C16, strict D02, contacts, Pitchside and replay run passed 157 with one opt-in deferred replay check. The two scans still showed no slide crossings and 13 accepted boot contacts per seed. The C06 owner reported improved Rimel clearance at 334–336 and a cold 30 Hz slide entry. The separate Sarlo end-of-tick intersection at 44 persists. No change was made to the carrier outcome or the authoritative simulation.
 
@@ -225,10 +225,50 @@ The deferred replay check passed separately on the bd1ba45 runtime. Both browser
 
 ### Support diagnostic before the correction
 
-Run `node sim-qa/boot-report.mjs --carry --json` with D02 4bd04cd. The scan records the lowest boot vertices at 60 Hz for 171 consecutive ticks. On bd1ba45 motion, seeds 42 and 20260054 both reproduced 350 ms with both boots above 20 mm. At tick 255 the lower boot reached 95.66 mm on Close and 95.73 mm on Broadcast. Across the scan the left boot came within 1 mm of the turf for three ticks and the right for 38. The original contact report remained byte-identical, including 13 contacts and a goal at 415 for each seed. The scan measures geometry. The separate D03 30 fps Pitchside comparison and final build remain on hold for the C06 support correction.
+Run `node sim-qa/boot-report.mjs --carry --json` with D02 4bd04cd. The scan records the lowest boot vertices at 60 Hz for 171 consecutive ticks. On bd1ba45 motion, seeds 42 and 20260054 both reproduced 350 ms with both boots above 20 mm. At tick 255 the lower boot reached 95.66 mm on Close and 95.73 mm on Broadcast. Across the scan the left boot came within 1 mm of the turf for three ticks and the right for 38. The original contact report remained byte-identical, including 13 contacts and a goal at 415 for each seed. The scan measures geometry. The separate Pitchside measurements follow below.
 
 D05 e453fab adds [D04 paired and matched timings](../distribution/TESTS.md#performance-comparison-on-fa4ade2) for fa4ade2. These are historical SwiftShader measurements. Automatic rendered two live seats at 13.34 and 13.50 fps in the pooled runs. High showed different results for the corner and counterattack. The local D02 strict, D04 and D05 test run passed 109 checks with five production-host opt-ins skipped. Both Python packaging tests passed. This intake changed only QA tools and documentation.
 
 **Pitchside baseline only.** D02 e405682 adds a separate 30 fps replay probe to the same `--carry` command. On bd1ba45 motion, both seeds and both detail levels reproduced 88 replay samples from ticks 92–265. The whole mesh cleared 20 mm for 12 consecutive samples on 113–135. This spans 366.7 ms between the first and last samples and 400 ms of screen time. Peak clearance was 109.99 mm at 227. Left support occurred only at 96–106, six samples. Right support occurred on 16 samples. The original 60 Hz results and all contact rows were unchanged. The C06 and strict D02 suites passed 127/127 while this defect remained visible in the diagnostic.
 
-For motion signoff, repeat `node sim-qa/boot-report.mjs --carry --json` on the corrected runtime. Compare the `pitchside` samples and `carry` ticks separately against their respective baselines above. The corrected results and final visual comparison remain pending.
+## Release verification
+
+The delivered D03 comparison uses `1ed76f12697223037c6ef3394d09be01e908fcd0`. That pin combines C06 9fa66c5 with D02 e405682. The subsequent build `5a39092e3bbf56ff843b8dd6c0143098a9644913` adds B07 0458537, B10 cc9bac9 and C06 71f2ae8 then 4a09a4a in separate commits. Its motion tree matches the last C06 handoff. The candidate runtime `41b4a8a83b3e1efd1f498f0bfc3294cea89dcb8a` adds only B08 6aa1582 and its tests to that build. The simulation, practice rules and host are unchanged. The earlier video and comparison do not show these final changes.
+
+### Live and replay support
+
+Run `node sim-qa/boot-report.mjs --carry --json` and `node sim-qa/slide-report.mjs`. Seeds 42 and 20260054 agreed on the results below for both detail levels. Support counts are samples within 1 mm of the turf. Live measures both boots at 60 Hz. Pitchside measures the whole mesh for clearance and individual boots for support at D03's 30 fps cadence.
+
+| Runtime | Longest live clearance above 20 mm | Longest Pitchside clearance above 20 mm | Live support L / R | Pitchside support L / R |
+|---|---|---|---|---|
+| bd1ba45 baseline | 21 ticks, 350 ms | 12 samples, 400 ms | 3 / 38 | 6 / 16 |
+| 1ed76f1 comparison | 5 ticks, 83 ms | 3 samples, 100 ms | 31 / 38 | 16 / 22 |
+| 5a39092 candidate | 5 ticks, 83 ms | 3 samples, 100 ms | 31 / 38 | 16 / 22 |
+
+The candidate retained all 13 confirmed dribble and cutback events per seed, a goal at 415 and no detected slide crossings on 97–154. D02 independently reported 129/129 on the comparison tree plus 4a09a4a and less than 0.001 mm adjacent support drift. The joint candidate also includes close hair and lighting changes.
+
+**Contact measurements.** The worst measured gap between the sampled boot surface and the sphere at the confirmed impact centre was 8.30 mm. The largest distance to the recorded surface point was 8.42 mm. A separate estimate interpolates boot vertices linearly at the fractional impact time. At 158 the sampled gap was zero on both pins while the estimate changed from +115.03 mm on the comparison to +23.89 mm on the candidate. The largest absolute estimate on the candidate was 28.07 mm at 305.
+
+At 44 Sarlo's right boot met the recorded impact centre at exactly one radius. At the end of that tick the moving ball intersected the boot by 49.46 mm. The dribble carried no foot label. At 45 the through pass explicitly named the left boot and the sampled sphere gaps were 0 mm Close and 8.13 mm Broadcast. The tick-end overlap remains a visual limitation. D02 reported no remaining motion blocker.
+
+### Close view checks
+
+- The opening 22 near models increased from 138,368 to 146,448 triangles. Both builds used 44 athlete draw calls. Broadcast retained 44,036 triangles and 44 calls. The far meshes and the reindexed non-hair geometry matched the comparison on all 184 roster entries. A near-to-far and return sweep checked one active level at a time with hysteresis.
+- The close visual pass at `5a762b6` used 53 draws per tier across moving slide, carry and parry sequences including returns to Broadcast. At 141 and 236 the hair showed a clearer crown and swept ridges. Hair still reads as a shaped surface. The ball and boots stayed distinguishable, including at the keeper's gloves at 183. No obvious double shadows appeared. Each scene had a single ball mask and a single player mask batch. Low softened the turf and boot shadows. Crowd silhouettes still look repetitive in the closest angles.
+- For poses at 141, 158 and 236, moving the eye through 3.80–4.20 m in 1 cm steps changed summed player-mask opacity by at most 0.0058 per step. The steps touching 4 m changed it by less than 0.00002. Both tiers reproduced the previous transforms and opacity at eight sampled heights from 4 to 35 m. The existing five-projection browser assertion remains enabled.
+
+### Candidate checks and limitations
+
+**Strict suite.** The [broad command](#runtime-acceptance) passed 784 checks with zero failures and 26 opt-ins. These opt-ins comprise seven loopback browser checks, five production checks and 14 D01 network scenarios. The network results above remain scoped to `4cb5116`. The long profiles were not repeated for this presentation change. In the reset drill the measured player-to-ball separation at tick 60 was 0.305 m for an angled reception and 1.203 m when sprinting back to goal.
+
+**Separate browser run.** With the loopback server running, `node --test --test-concurrency=1 tests/integration-{reload,render,seek}.test.mjs` under the same Chromium and QA URL settings passed 8/8. This covers the seven opt-ins plus the seek check also in the broad run. The ordinary random-seed server accepted both compact votes within 1,715 ms. Reload resumed above the validated input floor. The deferred replay matched all 22 poses and panel rotation with zero measured error and only the target draw.
+
+**Crowd and nets.** All 16 B08 checks passed on the candidate. At most 16 instanced supporter blocks share the geometry and material. The per-supporter budget is 14 triangles on Low, 18 for High Broadcast and 26 for High close views. The Chromium check counted 87,800 changed pixels during the celebration and reproduced the same reaction after a seek. Both net meshes moved, with 22,025 and 20,721 changed pixels. The reflection pass restored the camera and renderer. A further 13 High draws covered the slide, carry, parry and return to Broadcast. Individual head and sleeve silhouettes were visible in the near stand behind the goal. The net remained distinct against the stands, and the ball was readable at the gloves. Crowd figures remain stylized and share poses.
+
+**Production unpack.** D05 independently verified a deterministic 221-file package of the exact candidate runtime. The package checks passed 2/2, roster 13/13, distribution 6/6 and stadium plus render 19/19. Manual and invite joins loaded all 47 browser modules on each WebGL client, including both new supporter modules. The fallback reached live play, movement and J/K were acknowledged and a virtual LAN pair reached tick 504. These checks cover Linux software graphics and virtual networking. Physical LAN, WAN and hardware GPU performance remain unverified.
+
+**Human restarts.** At a direct free kick, the connected human controlling the selected taker must deliver the ball, for example by pressing and releasing J. While the taker waits, the clock and added time advance together. Full time waits for play to resume. Rematch appears at full time.
+
+The compact test previously took only the two opening kickoffs. Its 30-second wait for the Rematch button expired on seed 788386522 after a direct award at tick 1428 and restart at 1458. Both clients were still waiting at 2700. The test now uses the awarded seat's keyboard only after that seat has control of the taker. It preserves the separate kickoff and focus checks, the 60-second test limit, the 2-second click timeout and the 3.5-second voting limit. No runtime rule or input changed.
+
+In isolated cold and warmed Chromium pairs the temporary loopback harness fixed only the seed to 788386522. Real key timings varied. The cold match awarded a direct free kick at 1620. Seat 0 controlled CBA-osk and pressed J at 1683. Release sequence 340 was acknowledged at 1703, with both clients identifying CBA-osk as the taker and last touch. Both reached full time at 1714 and voted within 974 ms. The warmed pair reached full time at 1634 without a foul and voted within 867 ms. Both pairs loaded a new match with fresh statistics.

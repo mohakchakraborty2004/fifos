@@ -146,27 +146,6 @@ export function createGloves(THREE, root, joints) {
   }
 
   function brace(leg) {
-    // The leg opposite the push must trail the keeper's lateral
-    // motion. A running gait can otherwise step across the launch foot.
-    if (support && !stepping && leg.sign!==support) {
-      const side = -goalSign*leg.sign
-      const lane = side*(leg.target.z-root.position.z)
-      const reach = Math.max(0,height*.132-lane)
-      leg.target.z += side*reach
-      leg.target.y = Math.max(leg.target.y,leg.sole+.055*smooth(reach/.15))
-      return
-    }
-    if (pose.recovering) {
-      // As the body turns back towards play the lanes rotate with
-      // the hips. Guide only the unloaded boot around its neighbour.
-      const yaw = root.rotation.y
-      const x = leg.sign*cos(yaw), z = -leg.sign*sin(yaw)
-      const width = (leg.target.x-root.position.x)*x+(leg.target.z-root.position.z)*z
-      const release = smooth((leg.target.y-leg.sole)/.025)*smooth(commitment/.3)
-      const shift = Math.max(0,.122-width)*release
-      leg.target.x += x*shift
-      leg.target.z += z*shift
-    }
     if (!push || leg.sign !== support) return
     if (stepping) {
       // The line shuffle moves the root before B03 starts striding.

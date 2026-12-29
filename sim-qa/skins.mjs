@@ -58,7 +58,7 @@ export function createViews() {
     return {root,joints,levels,height:player.height,draw,
       dispose() {controller.dispose(); athlete.dispose()}}
   }
-  return {model,update:(s,dt) => broadcast.update(s,dt,0),
+  return {model,camera,update:(s,dt) => broadcast.update(s,dt,0),
     dispose() {broadcast.dispose(); surface?.dispose()}}
 }
 

@@ -125,6 +125,15 @@ export function refreshFreeKickWall(s,previousKeeperId) {
   const standIn = defenders.find(p=>p.id===previousKeeperId)
   if (standIn) delete standIn.keeper
   if (keeper && changed) guardFreeKick(keeper,r,s.attack[r.team],standIn)
+  if (keeper && changed && standIn) {
+    // Substitution transfers the outgoing player's selection to the reserve.
+    // Follow the outfield spot instead, before a same-tick restore can see it.
+    for (const [pick,other] of [[s.selected,s.nextSelected],[s.nextSelected,s.selected]]) {
+      if (pick[team] !== keeper.id) continue
+      pick[team] = other[team] !== standIn.id ? standIn.id :
+        defenders.find(p=>p.id!==other[team])?.id ?? ''
+    }
+  }
   const wall = r.wall ?? []
   let repaired = false
   for (let i=wall.length-1;i>=0;i--) {

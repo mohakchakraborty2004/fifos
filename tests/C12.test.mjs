@@ -7,7 +7,11 @@ import { stepBall } from '../ball/index.mjs'
 import { evaluateFouls } from '../discipline/index.mjs'
 import { decide } from '../referee/index.mjs'
 import { createInput } from '../input/index.mjs'
-import { create, step } from '../integration/simulation.mjs'
+import { create, step, message } from '../integration/simulation.mjs'
+import { createMatch as createHostMatch } from '../host/match.mjs'
+import { createLoop } from '../runtime/index.mjs'
+import { encodeSnapshot } from '../sync/index.mjs'
+import { command } from '../sim-qa/support.mjs'
 import { prepareRestart, executeRestart, confirmRestart, refreshFreeKickWall, refreshPenaltyKeeper, signalDelay } from '../restarts/index.mjs'
 
 const zero = () => ({x:0,z:0})
@@ -357,6 +361,54 @@ for (const team of [0,1]) for (const kind of ['direct','indirect']) {
     }
   })
 
+  for (const field of ['selected','nextSelected']) {
+    test(kind+' wall restores '+field+' before tick 7 against team '+team,t=>{
+      const s = freeKick(team,kind)
+      const defending = 1-team, sign = s.attack[team]
+      const former = effectiveKeeper(s,defending)
+      const goal = {x:51*sign,z:0}
+      former.pos = {...goal}
+      const snapshots = []
+      let loop
+      const host = createHostMatch({
+        config:{},simulation:{create:()=>s,step,message},codec:{encodeSnapshot},
+        seats:[{socket:1},{socket:2}],createLoop(options){return loop=createLoop(options)},
+        send(socket,packet) {
+          if (packet.type==='snapshot') snapshots[socket-1] = structuredClone(packet.state)
+        },
+        changed(){},failed:assert.fail
+      })
+      t.after(()=>host.stop())
+      for (let tick=1;tick<=6;tick++) {
+        if (tick===4 || tick===5) host.input(team,command(s,team,{
+          action:'shot',edge:tick===4?'press':'hold',held:tick===4?0.05:4/60,
+          aim:{x:sign,z:0.1},move:{x:0,z:0.1}
+        }))
+        loop.advance(1/60)
+      }
+      const outId = s[field][defending]
+      const inId = team ? 'CBA-nor' : 'VGR-cor'
+      const expected = structuredClone(s.restart)
+      assert.equal(expected.charge.held,4/60)
+      const slot = expected.wall.find(w=>w.id===outId)
+      assert.ok(slot)
+      slot.id = former.id
+      const picks = {selected:[...s.selected],nextSelected:[...s.nextSelected]}
+      picks[field][defending] = former.id
+      assert.notEqual(picks.selected[defending],picks.nextSelected[defending])
+      assert.ok(host.message(defending,{v:1,type:'tactics',matchId:s.matchId,seq:1,outId,inId}).ok)
+      for (const seat of [0,1]) host.restore(seat)
+      for (const view of [snapshots[0],snapshots[1],s]) {
+        assert.equal(view.tick,6)
+        assert.deepEqual(view.selected,picks.selected)
+        assert.deepEqual(view.nextSelected,picks.nextSelected)
+        assert.deepEqual(view.restart,expected)
+        assert.deepEqual(view.players.find(p=>p.id===former.id).pos,slot.pos)
+        assert.deepEqual(view.players.find(p=>p.id===inId).pos,goal)
+      }
+    })
+  }
+
   test(kind+' reserve entry preserves the prepared wall and charge against team '+team,()=>{
     for (const change of ['wall','field','keeper']) {
       const s = freeKick(team,kind)
@@ -384,9 +436,11 @@ for (const team of [0,1]) for (const kind of ['direct','indirect']) {
       const outId = change==='wall' ? r.wall[0].id : change==='field' ? field.id : old.id
       const slot = {...s.players.find(p=>p.id===outId).pos}
       const reserve = team ? 'CBA-nor' : 'VGR-cor'
+      const picks = [s.selected[defending],s.nextSelected[defending]]
       assert.equal(substitute(s,defending,outId,reserve,{clubs,dt:1/60,emit(){}}).ok,true)
       const events = s.events.length
       assert.equal(refreshFreeKickWall(s,old.id),true)
+      assert.deepEqual([s.selected[defending],s.nextSelected[defending]],picks)
       if (change==='wall') expected.wall[0].id = old.id
       assert.equal(s.tick,6)
       assert.equal(s.events.length,events)

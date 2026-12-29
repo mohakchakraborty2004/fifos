@@ -984,3 +984,36 @@ test('offline goalkeeper can choose a side before the AI shoots',options,async t
   })
   assert.deepEqual(result,{dive:-1,team:1,dives:[-1]})
 })
+
+test('trusted KeyL after a confirmed turnover starts the new action before the next practice poll',options,async t=>{
+  const {page,advance} = await localGame(t)
+  await button(page,'Practice').click()
+  await button(page,'Start Practice').click()
+  const edges = from => page.evaluate(tick=>window.commands.filter(c=>c.tick>=tick && c.edge!=='hold')
+    .map(c=>[c.action,c.edge]),from)
+  // Sprint straight ahead on the Overhead drill. The block at the first
+  // turnover and the dribble at the second give both directions of the flip.
+  for (const [tick,team,action] of [[69,1,'slide'],[90,0,'cross']]) {
+    for (const windup of [false,true]) {
+      await button(page,'Reset').click()
+      await page.locator('#field:focus').waitFor()
+      await page.keyboard.down('KeyD')
+      await page.keyboard.down('ShiftLeft')
+      await advance(tick-1)
+      if (windup) await page.keyboard.down('KeyL')
+      await advance(1)
+      assert.deepEqual(await page.evaluate(()=>[window.state.tick,
+        window.state.possession ?? window.state.lastTouch?.team]),[tick,team])
+      if (windup) await page.keyboard.up('KeyL')
+      await page.keyboard.press('KeyL')
+      await advance(4)
+      await page.keyboard.up('KeyD')
+      await page.keyboard.up('ShiftLeft')
+      const previous = team ? 'cross' : 'slide'
+      assert.deepEqual(await edges(tick),[
+        ...(windup ? [[previous,'press'],['cancel','press']] : []),
+        [action,'press'],[action,'release']
+      ])
+    }
+  }
+})

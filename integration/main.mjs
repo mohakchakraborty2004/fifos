@@ -235,6 +235,7 @@ function enableInput() {
   if (input || !latest || element('tools').hidden || panelOpen()) return
   if (!local && (probe != null || frameAt == null || performance.now()-frameAt > maxFrameGap)) return
   input = createInput()
+  input.confirmContext(attacking)
   if (!local) {
     // Read B04 after its own listeners, within the same budget as timer polls.
     addEventListener('keydown',networkInput)
@@ -261,6 +262,7 @@ function confirm(state) {
   if (state.phase === 'fulltime' && noticeCode === 'NOT_PLAYING') notice('')
   const side = state.restart?.team ?? state.possession ?? state.lastTouch?.team
   if (side != null) attacking = side === seat
+  input?.confirmContext(attacking)
   replay.record(state)
   playSound(state)
   editor.update(state)

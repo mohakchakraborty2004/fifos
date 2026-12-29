@@ -277,8 +277,188 @@ function timedSeat() {
     now = time
     return s.frame(attacking, { dt: 0.1, ...options })
   }
-  return { ...s, key, sample }
+  function confirm(time, attacking) {
+    now = time
+    s.input.confirmContext(attacking)
+  }
+  return { ...s, key, sample, confirm }
 }
+
+for (const before of [true, false]) {
+  const after = !before
+  const old = before ? 'cross' : 'slide'
+  const fresh = before ? 'slide' : 'cross'
+
+  test(`confirmed ${old} to ${fresh} turnover accepts only fresh KeyL taps`, () => {
+    for (const active of [false, true]) for (const released of [false, true]) {
+      const s = timedSeat()
+      s.confirm(10, before)
+      s.key('KeyL', true, 12)
+      if (active) assert.equal(s.sample(16, before).action, old)
+      if (released) s.key('KeyL', false, 18)
+      s.confirm(20, after)
+      if (!released) s.key('KeyL', false, 21)
+      s.key('KeyL', true, 22)
+      s.key('KeyL', false, 28)
+      const commands = [32, 48, 64, 80].map(time => s.sample(time, after))
+      const expected = active ? [['cancel', 'press']] : []
+      expected.push([fresh, 'press'], [fresh, 'release'])
+      while (expected.length < 4) expected.push(['none', 'hold'])
+      assert.deepEqual(commands.map(c => [c.action, c.edge]), expected)
+      assert.equal(commands.find(c => c.edge === 'release').held, 0.006)
+    }
+  })
+
+  test(`two confirmations between polls discard the intermediate ${fresh} tap`, () => {
+    const s = timedSeat()
+    s.key('KeyL', true, 10)
+    assert.equal(s.sample(12, before).action, old)
+    s.confirm(14, after)
+    s.key('KeyL', false, 15)
+    s.key('KeyL', true, 16)
+    s.key('KeyL', false, 17)
+    s.confirm(18, before)
+    s.key('KeyL', true, 20)
+    s.key('KeyL', false, 24)
+    assert.deepEqual([26, 42, 58, 74].map(t => s.sample(t, before).action), ['cancel', old, old, 'none'])
+  })
+
+  test(`stable ${old} context preserves held keyboard and pad actions and movement`, () => {
+    for (const pad of [true, false]) {
+      const s = timedSeat()
+      s.confirm(1, before)
+      if (pad) {
+        s.pad.axes = [1, 0, 0, -1]
+        s.button(6)
+        s.button(7)
+      } else {
+        for (const code of ['KeyD', 'ArrowUp', 'ControlLeft', 'ShiftLeft']) s.key(code, true, 2)
+      }
+      const state = c => [c.move, c.aim, c.sprint, c.shield]
+      const initial = state(s.sample(3, before))
+      assert.deepEqual(initial, [{ x: 0, z: 1 }, { x: 1, z: 0 }, true, true])
+      if (pad) s.button(2)
+      else s.key('KeyL', true, 4)
+      for (const [t, edge] of [[5, 'press'], [21, 'hold'], [37, 'hold']]) {
+        s.confirm(t, before)
+        const c = s.sample(t, before)
+        assert.deepEqual([c.action, c.edge], [old, edge])
+      }
+      s.confirm(40, after)
+      for (const [t, action] of [[42, 'cancel'], [58, 'none']]) {
+        const c = s.sample(t, after)
+        assert.equal(c.action, action)
+        assert.deepEqual(state(c), initial)
+      }
+      if (pad) s.button(2, false)
+      else s.key('KeyL', false, 59)
+      assert.equal(s.sample(60, after).action, 'none')
+    }
+  })
+}
+
+test('a same-side resume preserves a published charge but a confirmed flip retires it', () => {
+  for (const flip of [false, true]) {
+    const s = timedSeat()
+    s.confirm(1, true)
+    s.key('KeyK', true, 10)
+    assert.equal(s.sample(16).action, 'shot')
+    s.input.suspend()
+    s.input.resume({ continuous: !flip, freshAt: 2000 })
+    s.confirm(2000, !flip)
+    s.key('KeyK', false, 2001)
+    if (flip) s.key('KeyK', true, 2002)
+    const next = s.sample(2003, !flip)
+    assert.deepEqual([next.action, next.edge], flip ? ['cancel', 'press'] : ['shot', 'release'])
+    assert.equal(s.sample(2019, !flip).action, flip ? 'tackle' : 'none')
+  }
+})
+
+test('a fresh tap after confirmation survives the first poll without changing legacy sampling', () => {
+  for (const hook of [false, true]) {
+    const s = timedSeat()
+    s.sample(1550)
+    if (hook) s.confirm(1551, false)
+    s.key('KeyL', true, 1553)
+    s.key('KeyL', false, 1560)
+    const edges = [1567, 1583, 1600].map(t => s.sample(t, false))
+    assert.deepEqual(edges.map(c => c.action), hook ? ['slide', 'slide', 'none'] : ['none', 'none', 'none'])
+    if (hook) assert.deepEqual(edges.map(c => c.edge), ['press', 'release', 'hold'])
+  }
+})
+
+test('ambiguous turnover inputs wait for up, including the first pad poll', () => {
+  for (const stamp of [19, 20, NaN, 1_800_000_000_000, undefined]) {
+    const s = timedSeat()
+    s.sample(10)
+    s.confirm(20, false)
+    if (stamp === undefined) s.target.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyL' }))
+    else s.key('KeyL', true, 22, stamp)
+    s.button(2)
+    assert.equal(s.sample(25, false).action, 'none')
+    assert.equal(s.sample(41, false).action, 'none')
+    s.button(2, false)
+    s.key('KeyL', false, 42)
+    assert.equal(s.sample(43, false).action, 'none')
+    s.button(2)
+    assert.equal(s.sample(44, false).action, 'slide')
+  }
+  const s = seat()
+  s.frame()
+  s.input.confirmContext(false)
+  s.key('KeyK')
+  assert.equal(s.frame(false).action, 'none')
+  s.key('KeyK', false)
+  s.key('KeyK')
+  assert.equal(s.frame(false).action, 'tackle')
+})
+
+test('delayed turnover events cannot start a challenge or release a fresh press', () => {
+  const s = timedSeat()
+  s.sample(10)
+  s.confirm(20, false)
+  s.sample(25, false)
+  s.key('KeyK', true, 30, 18)
+  s.key('KeyK', false, 31, 19)
+  assert.equal(s.sample(32, false).action, 'none')
+  s.key('KeyK', true, 33)
+  s.key('KeyK', false, 34, 20)
+  assert.equal(s.sample(35, false).edge, 'press')
+  assert.equal(s.sample(51, false).edge, 'hold')
+  s.key('KeyK', false, 52)
+  assert.equal(s.sample(53, false).edge, 'release')
+})
+
+test('focus, visibility and reconnect retire older taps even when the side stays unchanged', () => {
+  for (const interruption of ['focus', 'visibility', 'reconnect']) {
+    const s = timedSeat()
+    s.confirm(1, true)
+    s.sample(10)
+    s.key('KeyL', true, 12)
+    s.key('KeyL', false, 13)
+    let input = s.input
+    if (interruption === 'reconnect') {
+      input.dispose()
+      input = createInput({ target: s.target })
+      input.confirmContext(true)
+    } else if (interruption === 'focus') {
+      s.target.dispatchEvent(new Event('blur'))
+      s.target.dispatchEvent(new Event('focus'))
+    } else {
+      for (const hidden of [true, false]) {
+        s.target.document.hidden = hidden
+        s.target.document.dispatchEvent(new Event('visibilitychange'))
+      }
+    }
+    const sample = tick => input.sample({ tick, matchId: 'friendly', attacking: true })
+    s.key('KeyL', true, 16, 11)
+    assert.equal(sample(2).action, 'none')
+    s.key('KeyL', false, 17)
+    s.key('KeyL', true, 18)
+    assert.equal(sample(3).action, 'cross')
+    input.dispose()
+  }
+})
 
 test('150ms J then 250ms K between slow wakes retain their own edges and durations', () => {
   for (const attacking of [true, false]) {

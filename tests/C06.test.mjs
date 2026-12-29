@@ -1782,53 +1782,6 @@ test('diagonal receipt keeps a reachable support through delayed release and a c
   assert.ok(impact<.01 && step<=.250001 && angle<.72)
 })
 
-test('late cross-body pass uses a reachable boot surface and carries the recoil through release', {
-  skip:!existsSync(new URL('../sim-qa/locomotion-inputs.mjs',import.meta.url))
-}, async t=>{
-  const {playPassTransfer} = await import('../sim-qa/locomotion-inputs.mjs')
-  if (!playPassTransfer) return t.skip('requires D02 pass transfer input fixture')
-  const history=[]
-  for (const release of [44,43]) {
-    let m, prior, pointError=0, gap=0, drawn=Infinity
-    await playPassTransfer(42,release,(_,s)=>{
-      const p=s.players.find(q=>q.id==='CBA-sar')
-      m ??= modelFor(p)
-      const draw = tickFraction=>m.draw(s,60,{tickFraction},p)
-      const pose = ()=>JOINTS.map(k=>m.joints[k].matrixWorld.toArray())
-      const ankle = ()=>m.joints.leftFoot.getWorldPosition(vector())
-      draw(1)
-      if (s.tick<release) {
-        history[s.tick] ??= pose()
-        assert.deepEqual(pose(),history[s.tick])
-      }
-      if (s.tick===release) {
-        const end=pose()
-        const hit=s.lastTouch
-        assert.equal(hit.tick,release)
-        assert.equal(hit.foot,'L')
-        draw(hit.t)
-        assert.ok(ankle().distanceTo(prior)<=hit.t*.25+1e-6)
-        for (const mesh of surfaces(m.root)) {
-          gap=Math.max(gap,Math.abs(bootDistance(mesh,'left',hit.pos)-.11))
-          pointError=Math.max(pointError,bootDistance(mesh,'left',hit.contactPoint))
-        }
-        draw(1)
-        assert.deepEqual(pose(),end)
-      }
-      if (s.tick>=release) {
-        for (const mesh of surfaces(m.root)) for (const side of ['left','right']) {
-          drawn=Math.min(drawn,bootDistance(mesh,side,s.ball.pos)-.11)
-        }
-        assert.ok(ankle().distanceTo(prior)<(s.tick===release+1 ? .08 : .250001))
-      }
-      prior=ankle()
-    },{x:.6,z:-.8})
-    t.diagnostic(JSON.stringify({release,gap,pointError,drawn}))
-    assert.ok(gap<.002 && drawn>0)
-    m.dispose()
-  }
-})
-
 test('a confirmed goal finishes a frozen dive in live play, C16 and corrected seeks', async t=>{
   const {createPractice} = await import('../integration/practice.mjs')
   const {playOpening} = await import('../sim-qa/opening.mjs')

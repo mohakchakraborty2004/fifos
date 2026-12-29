@@ -274,10 +274,6 @@ export function createLeg(THREE, joints, side, sign) {
       out.sub(prior).setY(0).clampLength(0,distance).add(prior)
       out.y = y
     },
-    previous(out) {
-      out.copy(prior)
-      return priorYaw
-    },
     anchor(out) {
       if (!locked) return
       out.copy(lockedAt)

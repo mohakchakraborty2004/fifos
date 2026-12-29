@@ -186,3 +186,38 @@ export function createDuel(joints, legs) {
   }
   return {sample,body,arm}
 }
+
+// Retain the upper chain's incoming angular velocity for the first part of
+// the weight transfer. Ground bends and hand bracing are applied afterwards,
+// so the challenge still starts at the authoritative tick.
+export function createRelease(THREE,joints) {
+  const links = ['spine','chest','neck','head']
+  for (const side of ['left','right']) {
+    for (const bone of ['Shoulder','Arm','ForeArm','Hand']) links.push(side+bone)
+  }
+  const chain = links.map(name=>({
+    pose:joints[name].quaternion, last:new THREE.Quaternion(), delta:new THREE.Quaternion()
+  }))
+  const q = new THREE.Quaternion()
+  let armed = false
+  return function release(impact,tick,reset) {
+    if (reset) armed = false
+    const down = impact?.kind==='slide' || impact?.kind==='fall'
+    if (!down) {
+      for (const {pose,last,delta} of chain) {
+        if (armed) delta.copy(last).invert().multiply(pose)
+        else delta.identity()
+        last.copy(pose)
+      }
+      armed = true
+    } else if (armed) {
+      const elapsed = tick-impact.tick+1
+      const u = clamp(elapsed/7,0,1)
+      if (u===1) { armed = false; return }
+      for (const {pose,last,delta} of chain) {
+        q.identity().slerp(delta,elapsed/(1+2*u)).premultiply(last)
+        pose.slerp(q,1-smooth(u))
+      }
+    }
+  }
+}

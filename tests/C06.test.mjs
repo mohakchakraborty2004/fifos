@@ -1226,3 +1226,57 @@ test('mirrored receipt, planted cut, missed challenge and release use both shoul
     }
   }
 })
+
+test('slide and fall preserve arm momentum on entry, seek and restart', {
+  skip:!existsSync(new URL('../sim-qa/duel-inputs.mjs',import.meta.url))
+},async t => {
+  const {playDuel} = await import('../sim-qa/duel-inputs.mjs')
+  const {playPracticeSlide} = await import('../sim-qa/opening.mjs')
+  for (const [kind,id,onset] of [['slide','CBA-sar',97],['fall','CBA-orl',120]]) {
+    const frames = []
+    const record = (_,s)=>{if (s.tick<=onset+60) frames.push(structuredClone(s))}
+    if (kind==='slide') await playPracticeSlide(42,record)
+    else await playDuel(42,'fall',record)
+    const actor = s=>s.players.find(p=>p.id===id)
+    const names = ['leftArm','leftForeArm','leftHand','rightArm','rightForeArm','rightHand']
+    for (const rate of [30,60,120]) {
+      const m = modelFor(actor(frames[0]))
+      t.after(()=>m.dispose())
+      const pose = ()=>names.map(k=>m.joints[k].getWorldPosition(vector()))
+      const cache = []
+      let step=0, angle=0
+      for (const s of frames) {
+        const elapsed = rate===30 ? 2 : 1
+        if ((s.tick-onset)%elapsed) continue
+        const old = pose()
+        const previous = names.map(k=>m.joints[k].quaternion.clone())
+        m.draw(s,rate,{replay:true},actor(s))
+        close(m.root.position.x,actor(s).pos.x)
+        close(m.root.position.z,actor(s).pos.z)
+        if (s.tick<onset || s.tick>onset+7) continue
+        const positions = pose()
+        cache.push({s,positions})
+        for (const [i,k] of names.entries()) {
+          if (s.tick===onset) assert.ok(positions[i].distanceTo(old[i])/elapsed < .15)
+          step = Math.max(step,positions[i].distanceTo(old[i])/elapsed)
+          angle = Math.max(angle,previous[i].angleTo(m.joints[k].quaternion)/elapsed)
+        }
+      }
+      t.diagnostic(kind+' '+rate+' Hz arm step '+step.toFixed(3)+' m / '+angle.toFixed(3)+' rad')
+      assert.ok(step<.26 && angle<.5)
+      for (const {s,positions} of cache.reverse()) {
+        m.draw(s,rate,{replay:true},actor(s))
+        pose().forEach((v,i)=>close(v.distanceTo(positions[i]),0))
+      }
+      const restart = frames.find(s=>s.events.some(e=>e.tick===s.tick && e.type==='restart' && e.reason==='ready'))
+      if (restart) {
+        const fresh = modelFor(actor(restart))
+        t.after(()=>fresh.dispose())
+        fresh.draw(restart,rate,{},actor(restart))
+        m.draw(frames[restart.tick-2],rate,{},actor(frames[restart.tick-2]))
+        m.draw(restart,rate,{},actor(restart))
+        close(angularStep(anglesOf(m.joints),anglesOf(fresh.joints)),0)
+      }
+    }
+  }
+})

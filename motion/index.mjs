@@ -3,7 +3,7 @@ import { createCarry } from './carry.mjs'
 import { createReception } from './reception.mjs'
 import { createStrike } from './strike.mjs'
 import { createMatcher } from './matching.mjs'
-import { createDuel } from './duel.mjs'
+import { createDuel, createRelease } from './duel.mjs'
 import { createDynamics } from './dynamics.mjs'
 import { createGround } from './ground.mjs'
 import { createGloves } from './gloves.mjs'
@@ -45,6 +45,7 @@ function createSolver(THREE, { root, joints }) {
   const legs = [createLeg(THREE, joints, 'left', 1), createLeg(THREE, joints, 'right', -1)]
   const dynamics = createDynamics()
   const duel = createDuel(joints,legs)
+  const releaseUpper = createRelease(THREE,joints)
   let duelActive = false
   const boot = createStrike(THREE,root)
   const matchPose = createMatcher()
@@ -117,8 +118,12 @@ function createSolver(THREE, { root, joints }) {
   function update(p, s, dt) {
     if (disposed) return
     const distance = hypot(p.pos.x - root.position.x, p.pos.z - root.position.z)
-    const placed = previous.phase !== s.phase &&
-      ['restart', 'kickoff', 'setup', 'countdown', 'halftime'].includes(s.phase)
+    // A restart is awarded before C12 places its taker. Discard old
+    // anchors on the explicit placement, even within the same phase.
+    const placed = (previous.phase !== s.phase &&
+      ['restart', 'kickoff', 'setup', 'countdown', 'halftime'].includes(s.phase)) ||
+      (s.phase==='restart' && distance>.2 && s.events.some(e=>e.type==='restart' &&
+        e.playerId===p.id && e.reason==='ready' && e.tick>tick && e.tick<=s.tick))
     const reset = placed || match !== s.matchId || player !== p.id || tick === undefined ||
       s.tick < tick || s.tick - tick > 12 || distance > 1.8
     if (reset) contactFloor = placed ? s.tick : -Infinity
@@ -439,6 +444,7 @@ function createSolver(THREE, { root, joints }) {
         elbow.quaternion.copy(previousElbow.rotateTowards(elbow.quaternion, 30 * dt))
       }
     }
+    releaseUpper(p.impact,s.tick,reset)
     ground(response, speed, p, s.players, yaw, contact?.tick === p.impact?.tick ? kicking?.sign : 0, reset)
     tick = s.tick
     match = s.matchId

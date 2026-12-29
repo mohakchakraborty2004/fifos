@@ -14,6 +14,7 @@ const { ballRadius: R, ballMass: MASS, gravity: G, colliders } = pitch
 const floor = R - colliders.ground.constant
 const mesh = pitch.net
 const SHELL = 2 / 3 // I / (mass * radius²)
+const TANGENTIAL_MASS = SHELL / (1 + SHELL) // contact effective mass / ball mass
 const DRAG = 0.5 * 1.225 * Math.PI * R * R / MASS
 const MAGNUS = 0.003
 const MAX_LIFT = 0.28
@@ -21,8 +22,12 @@ const MAX_DELTA_V = 60 // m/s, including reversals of incoming shots
 const MAX_SPIN = MAX_DELTA_V / R // rad/s, above the fastest calibrated rolling pass
 const footStrikes = new Set(['kick', 'pass', 'driven', 'through', 'loft', 'cross', 'cutback',
   'oneTwo', 'shot', 'placed', 'power', 'chip', 'volley', 'dribble'])
-const DRY = { bounce: 0.58, friction: 0.45, rolling: 1.12 }
-const WET = { bounce: 0.46, friction: 0.25, rolling: 0.82 }
+// Normal restitution falls with compression speed. The 2 m underside drop
+// targets ~0.77 / 0.61 m on dry / rain-softened turf, within the Premier
+// League Pitch Standards Framework (2025, pp.136–137) 0.60–1.00 m band.
+// Loss coefficients (s²/m²) retain the harder 10 m/s impact calibration.
+const DRY = { bounce: 0.68, loss: 0.0037, friction: 0.45, rolling: 1.12 }
+const WET = { bounce: 0.66, loss: 0.0096, friction: 0.25, rolling: 0.82 }
 const surface = (weather = 'dry') => weather === 'wet' || weather === 'rain' ? WET : DRY
 const EPS = 1e-9
 /** @type {(keyof V3)[]} */
@@ -50,13 +55,12 @@ function friction(v, w, maxChange) {
   const x = v.x + R * w.z, z = v.z - R * w.x
   const slip = Math.hypot(x, z)
   if (slip <= EPS) return true
-  const stop = SHELL / (1 + SHELL)
-  const k = Math.min(stop, maxChange / slip)
+  const k = Math.min(TANGENTIAL_MASS, maxChange / slip)
   v.x -= k * x
   v.z -= k * z
   w.x += k * z / (SHELL * R)
   w.z -= k * x / (SHELL * R)
-  return k === stop
+  return k === TANGENTIAL_MASS
 }
 
 // Integrate a = k (omega x velocity) by rotating the velocity around omega.
@@ -197,7 +201,15 @@ function firstHit(ball, velocity, elapsed, duration, world) {
   const p = ball.pos
   let hit
   if (velocity.y < 0 && p.y + velocity.y * duration <= floor) {
-    hit = { time: Math.max(0, (floor - p.y) / velocity.y), ground: true }
+    // Solve the falling root of y(t) = gap + vy*t + a*t²/2 using
+    // the same mean acceleration as this slice's trapezoidal drift.
+    // The chord alone would report t=0 for a short arc off the turf.
+    const gap = Math.max(0, p.y - floor)
+    const vy = ball.vel.y
+    const a = 2 * (velocity.y - vy) / duration
+    const down = Math.sqrt(Math.max(0, vy * vy - 2 * a * gap))
+    const time = vy > 0 ? (vy + down) / -a : 2 * gap / (down - vy)
+    hit = { time: Math.min(duration, time), ground: true }
   }
   if (!world) return hit
   const { ctx, used } = world
@@ -220,9 +232,29 @@ function firstHit(ball, velocity, elapsed, duration, world) {
 function groundImpact(b, turf) {
   b.pos.y = floor
   const speed = Math.max(0, -b.vel.y)
-  const rebound = turf.bounce * speed
-  b.vel.y = rebound < 0.42 ? 0 : rebound
+  // Sliding stretches the turf during compression. Model half of the
+  // available shear energy as additional loading, using the contact
+  // point's effective tangential mass (2/5 m). True roll has zero slip.
+  const slipX = b.vel.x + R * b.spin.z
+  const slipZ = b.vel.z - R * b.spin.x
+  const load = speed * speed + 0.5 * TANGENTIAL_MASS * (slipX * slipX + slipZ * slipZ)
+  const rebound = turf.bounce * speed / Math.sqrt(1 + turf.loss * load)
+  // Below a few millimetres of free rise, settle into continuous support.
+  b.vel.y = rebound < 0.32 ? 0 : rebound
   friction(b.vel, b.spin, turf.friction * (speed + b.vel.y))
+}
+
+// A rigid surface grips the moving point of the shell. Only the tangential
+// impulse changes spin, and the Coulomb cap can stop slip but never reverse it.
+/** @param {V3} tangent @param {V3} spin @param {V3} normal @param {number} maxChange */
+function grip(tangent, spin, normal, maxChange) {
+  const slip = add(tangent, cross(normal, spin), R)
+  return limit(scale(slip, -TANGENTIAL_MASS), maxChange)
+}
+
+/** @param {V3} spin @param {V3} normal @param {V3} delta */
+function angularImpulse(spin, normal, delta) {
+  return limit(add(spin, cross(normal, delta), -1 / (SHELL * R)), MAX_SPIN)
 }
 
 /** @param {Ball} b @param {{normal:V3, box:Surface}} hit @param {number} t @param {Context} ctx */
@@ -233,10 +265,19 @@ function goalImpact(b, hit, t, ctx) {
   const speed = Math.max(0, -dot(b.vel, normal))
   const net = type === 'net'
   const tangent = add(b.vel, normal, speed)
-  const rebound = net ? 0.022 : 0.72
-  b.vel = add(scale(tangent, net ? 0.32 : 0.96), normal, speed * rebound)
+  if (net) {
+    b.vel = add(scale(tangent, 0.32), normal, speed * 0.022)
+    b.spin = scale(b.spin, 0.08)
+  } else {
+    const rebound = speed * 0.72
+    // A smooth painted frame only takes up a tenth of full grip. With
+    // zero spin this recovers the calibrated 4% tangential speed loss.
+    const spin = scale(b.spin, 0.92)
+    const drag = scale(grip(tangent, spin, normal, 0.2 * (speed + rebound)), 0.1)
+    b.vel = add(add(tangent, drag), normal, rebound)
+    b.spin = angularImpulse(spin, normal, drag)
+  }
   if (normal.y > 1 - EPS && b.vel.y < 0.15) b.vel.y = 0
-  b.spin = scale(b.spin, net ? 0.08 : 0.92)
   ctx.emit(type, { part, pos: add(b.pos, normal, -R), normal, speed, t })
   // Separate by roundoff tolerance so tangential gravity cannot retrigger
   // a zero-time impact at a curved edge.
@@ -288,10 +329,7 @@ function transfer(b, c, normal) {
     if (approach >= 0) return false
     const rebound = -1.42 * approach
     const tangent = add(relative, normal, -approach)
-    const slip = add(tangent, cross(normal, b.spin), R)
-    // Friction can cancel slip but cannot reverse it or create energy.
-    const grip = limit(scale(slip, -SHELL / (1 + SHELL)), 0.2 * rebound)
-    delta = add(grip, normal, rebound)
+    delta = add(grip(tangent, b.spin, normal, 0.2 * rebound), normal, rebound)
   }
   b.vel = add(b.vel, delta)
   // An explicit world-space target includes the strike's spin already.
@@ -300,7 +338,7 @@ function transfer(b, c, normal) {
   if (c.spin) b.spin = limit(c.spin, MAX_SPIN)
   else if (!c.impulse || footStrikes.has(c.kind)) {
     // Angular impulse is (-R n) x J, with I = SHELL m R².
-    b.spin = limit(add(b.spin, cross(normal, delta), -1 / (SHELL * R)), MAX_SPIN)
+    b.spin = angularImpulse(b.spin, normal, delta)
   }
   return true
 }
@@ -415,7 +453,8 @@ function advance(b, dt, turf, world) {
     const hit = firstHit(b, velocity, elapsed, duration, world)
     const h = hit ? hit.time : duration
     const next = hit ? forces(b, h, turf, support) : end
-    b.pos = add(b.pos, velocity, h)
+    const drift = hit && 'ground' in hit ? scale(add(b.vel, next.vel), 0.5) : velocity
+    b.pos = add(b.pos, drift, h)
     b.vel = next.vel
     b.spin = next.spin
     elapsed += h

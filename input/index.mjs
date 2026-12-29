@@ -1,0 +1,344 @@
+/** @typedef {import('../contracts/index.mjs').V2} V2 */
+/** @typedef {import('../contracts/index.mjs').Command} Command */
+/** @typedef {Command['action']} Action */
+/** @typedef {string|number} Code */
+/** @typedef {{code:Code, age:number, held:number, finesse:boolean, lob:boolean, aerial:boolean}} Tap */
+/** @typedef {{key:string,button?:number,axis?:number}} Binding */
+
+// Signed axes are one-based so that both halves of axis zero can be bound.
+/** @type {Record<string, Binding>} */
+const defaults = {
+  forward:  { key: 'KeyW', axis: -2 },
+  backward: { key: 'KeyS', axis: 2 },
+  left:     { key: 'KeyA', axis: -1 },
+  right:    { key: 'KeyD', axis: 1 },
+  aimUp:    { key: 'ArrowUp', axis: -4 },
+  aimDown:  { key: 'ArrowDown', axis: 4 },
+  aimLeft:  { key: 'ArrowLeft', axis: -3 },
+  aimRight: { key: 'ArrowRight', axis: 3 },
+  sprint:   { key: 'ShiftLeft', button: 7 },
+  shield:   { key: 'ControlLeft', button: 6 },
+  pass:     { key: 'KeyJ', button: 0 },
+  contain:  { key: 'KeyJ', button: 0 },
+  shot:     { key: 'KeyK', button: 1 },
+  tackle:   { key: 'KeyK', button: 1 },
+  cross:    { key: 'KeyL', button: 2 },
+  slide:    { key: 'KeyL', button: 2 },
+  through:  { key: 'KeyI', button: 3 },
+  rush:     { key: 'KeyI', button: 3 },
+  run:      { key: 'KeyQ', button: 4 },
+  switch:   { key: 'KeyQ', button: 4 },
+  finesse:  { key: 'KeyR', button: 5 },
+  lob:      { key: 'KeyE', button: 12 },
+  aerial:   { key: 'KeyF', button: 13 },
+  cancel:   { key: 'Space', button: 11 },
+}
+
+/** @type {Action[]} */
+const attack = ['pass', 'shot', 'cross', 'through', 'run']
+/** @type {Action[]} */
+const defence = ['contain', 'tackle', 'slide', 'rush', 'switch']
+const bufferSeconds = 0.15
+const deadZone = 0.15
+
+/** @param {string} name */
+function contextOf(name) {
+  if (attack.some(action => action === name)) return 'attack'
+  if (defence.some(action => action === name)) return 'defence'
+  return 'both'
+}
+
+/** @param {Action} action @param {Tap} tap @returns {Action} */
+function modified(action, { finesse, lob, aerial }) {
+  if (action === 'shot') {
+    if (aerial) return finesse ? 'header' : 'volley'
+    if (lob) return finesse ? 'power' : 'chip'
+    if (finesse) return 'placed'
+  }
+  if (action === 'pass' && lob) return 'oneTwo'
+  if (action === 'pass' && finesse) return 'driven'
+  if (action === 'through' && lob) return 'loft'
+  if (action === 'cross' && finesse) return 'cutback'
+  if (action === 'tackle' && finesse) return 'shoulder'
+  return action
+}
+
+/** @param {EventTarget|null|undefined} target */
+function editing(target) {
+  const node = /** @type {HTMLElement|null} */ (target)
+  return !!node && (node.isContentEditable ||
+    /^(INPUT|TEXTAREA|SELECT|BUTTON)$/i.test(node.tagName) ||
+    !!node.closest?.('form, [contenteditable]:not([contenteditable="false"]), [role="textbox"]'))
+}
+
+/** Rotate screen coordinates into the current camera basis, preserving analog speed.
+ * @param {number} right @param {number} up @param {V2} forward @param {boolean} unit
+ */
+function world(right, up, forward, unit) {
+  const magnitude = Math.hypot(right, up)
+  if (magnitude <= deadZone) return { x: 0, z: 0 }
+  const length = Math.hypot(forward.x, forward.z)
+  const fx = length ? forward.x / length : 0
+  const fz = length ? forward.z / length : -1
+  const speed = unit ? 1 : Math.min(1, (magnitude - deadZone) / (1 - deadZone))
+  const scale = magnitude / speed
+  return {
+    x: (up * fx - right * fz) / scale || 0,
+    z: (up * fz + right * fx) / scale || 0,
+  }
+}
+
+/**
+ * One local seat. Sample once per sim step, including while idle. Pass the
+ * taker's attacking context on restarts. Arrows/right stick aim independently
+ * of movement. Zero aim leaves target choice to the contextual planner.
+ *
+ * getBindings() returns a snapshot by control name. Attack and defence keys
+ * can be changed independently. rebind('shot', 'KeyH') replaces the keyboard
+ * code, rebind('shot', 10) replaces the standard Gamepad button. Occupied
+ * codes swap in the affected context (both for shared controls). Supply the
+ * snapshot as bindings to restore it. Modifiers are latched at button down.
+ *
+ * @param {{target?:Window,bindings?:Record<string,string|number|Binding>}} [options]
+ */
+export function createInput({ target = globalThis.window, bindings = {} } = {}) {
+  /** @type {Record<string, Binding>} */
+  const controls = structuredClone(defaults)
+  let restoring = Object.keys(defaults).every(name => Object.hasOwn(bindings, name))
+  /** @type {Map<Code, Tap|null>} */
+  const down = new Map()
+  /** @type {Tap[]} */
+  const pending = []
+  /** @type {{tap:Tap,action:Action}|undefined} */
+  let active
+  /** @type {boolean|undefined} */
+  let context
+  /** @type {string|undefined} */
+  let match
+  let seq = 0
+  let blurred = false
+  let disposed = false
+  let cancelling = false
+
+  /** @param {string} name @param {Code} code */
+  const matches = (name, code) => controls[name].key === code || controls[name].button === code
+  /** @param {string} name */
+  function pressed(name) {
+    const { key, button } = controls[name]
+    return down.has(key) || (button !== undefined && down.has(button))
+  }
+
+  // Each press has a unique identity, even for two taps between samples.
+  /** @param {Code} code */
+  function press(code) {
+    down.set(code, null)
+    if (matches('cancel', code)) {
+      cancel()
+      cancelling = true
+    } else if (attack.some(name => matches(name, code)) || defence.some(name => matches(name, code))) {
+      const token = {
+        code, age: 0, held: 0,
+        finesse: pressed('finesse'), lob: pressed('lob'), aerial: pressed('aerial'),
+      }
+      down.set(code, token)
+      if (pending.length === 8) pending.shift()
+      pending.push(token)
+    }
+  }
+
+  function cancel() {
+    if (active) cancelling = true
+    active = undefined
+    pending.length = 0
+  }
+
+  function clearKeys() {
+    cancel()
+    for (const code of down.keys()) if (typeof code === 'string') down.delete(code)
+  }
+
+  // Swap occupied controls so a new binding can never mask an existing one.
+  /** @param {string} action @param {'button'|'key'|'axis'} field @param {Code} value */
+  function swap(action, field, value) {
+    const previous = controls[action][field]
+    if (restoring || previous === value) return
+    const group = contextOf(action)
+    const names = Object.keys(controls)
+    const shared = group === 'both' ||
+      names.some(name => controls[name][field] === value && contextOf(name) === 'both')
+    for (const name of names) {
+      if (!shared && contextOf(name) !== group) continue
+      const current = controls[name][field]
+      if (current === value) {
+        if (previous === undefined) throw new RangeError('Bind to an unused button first')
+        controls[name] = { ...controls[name], [field]: previous }
+      } else if (shared && previous !== undefined && current === previous) {
+        controls[name] = { ...controls[name], [field]: value }
+      }
+    }
+  }
+
+  /** @param {string} action @param {Code|Binding} key */
+  function rebind(action, key) {
+    if (!Object.hasOwn(controls, action)) throw new RangeError('Unknown control')
+    const old = controls[action]
+    const next = typeof key === 'string' ? { ...old, key }
+      : typeof key === 'number' ? { key: old.key, button: key } : key
+    if (!next || typeof next.key !== 'string' || !next.key) throw new TypeError('Expected a key code')
+    const { button, axis } = next
+    if (button !== undefined && Number.isInteger(button) && button >= 0) {
+      swap(action, 'button', button)
+      swap(action, 'key', next.key)
+      controls[action] = { key: next.key, button }
+    } else if (axis && Number.isInteger(axis) && Object.hasOwn(defaults[action], 'axis')) {
+      swap(action, 'axis', axis)
+      swap(action, 'key', next.key)
+      controls[action] = { key: next.key, axis }
+    } else throw new TypeError('Expected a button index or signed axis')
+    clearKeys()
+  }
+  // A full snapshot already includes every displaced binding. Replaying
+  // intermediate swaps while restoring it can change an earlier entry.
+  for (const [action, key] of Object.entries(bindings)) rebind(action, key)
+  restoring = false
+
+  /** @param {KeyboardEvent} event */
+  function keydown(event) {
+    if (blurred || event.isComposing || event.defaultPrevented || event.metaKey ||
+        event.altKey || editing(event.target) || editing(target?.document?.activeElement)) return
+    const code = event.code
+    if (!Object.values(controls).some(binding => binding.key === code)) return
+    event.preventDefault?.()
+    if (!event.repeat && !down.has(code)) press(code)
+  }
+
+  const handlers = {
+    keydown,
+    /** @param {KeyboardEvent} event */
+    keyup: event => down.delete(event.code),
+    /** @param {FocusEvent} event */
+    focusin: event => { if (editing(event.target)) clearKeys() },
+    blur: () => { blurred = true; clearKeys() },
+    focus: () => { blurred = false },
+  }
+  const listeners = /** @type {[string, EventListener][]} */ (Object.entries(handlers))
+  for (const [type, handler] of listeners) target?.addEventListener(type, handler)
+
+  /** @param {boolean} muted */
+  function pollPad(muted) {
+    const nav = target?.navigator ?? globalThis.navigator
+    let pad
+    try {
+      pad = Array.from(nav?.getGamepads?.() ?? []).find(p => p && p.connected !== false)
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== 'SecurityError') throw error
+    }
+    const buttons = pad?.buttons ?? []
+    for (const code of down.keys()) {
+      if (typeof code !== 'number') continue
+      const b = buttons[code]
+      if (!b?.pressed && !(b?.value >= 0.5)) down.delete(code)
+    }
+    // Read modifiers before face buttons even when both change on this tick.
+    const fresh = []
+    for (let i = 0; i < buttons.length; i++) {
+      if (!down.has(i) && (buttons[i]?.pressed || buttons[i]?.value >= 0.5)) {
+        down.set(i, null)
+        fresh.push(i)
+      }
+    }
+    if (!muted) for (const code of fresh) press(code)
+    if (!pad) {
+      if (typeof active?.tap.code === 'number') cancel()
+      for (let i = pending.length - 1; i >= 0; i--) {
+        if (typeof pending[i].code === 'number') pending.splice(i, 1)
+      }
+    }
+    return pad?.axes ?? []
+  }
+
+  /**
+   * @param {boolean} attacking @param {number} dt
+   * @returns {Pick<Command, 'action'|'edge'|'held'>}
+   */
+  function actionEdge(attacking, dt) {
+    if (cancelling) {
+      cancelling = false
+      return { action: 'cancel', edge: 'press', held: 0 }
+    }
+    for (const tap of pending) tap.age += dt
+    while (pending[0]?.age > bufferSeconds) pending.shift()
+
+    /** @type {Command['edge']} */
+    let edge = 'hold'
+    while (!active && pending.length) {
+      const tap = pending[0]
+      pending.shift()
+      const name = (attacking ? attack : defence).find(name => matches(name, tap.code))
+      if (name) {
+        active = { tap, action: modified(name, tap) }
+        edge = 'press'
+      }
+    }
+    if (!active) return { action: 'none', edge, held: 0 }
+    const { tap, action } = active
+    if (edge === 'hold' && down.get(tap.code) !== tap) {
+      edge = 'release'
+      active = undefined
+    } else {
+      tap.held += dt
+    }
+    return { action, edge, held: tap.held }
+  }
+
+  /**
+   * @param {{tick:number,matchId:string,attacking:boolean,forward:V2,dt:number}} frame
+   * @returns {Command}
+   */
+  function sample({ tick, matchId, attacking, forward = { x: 0, z: -1 }, dt = 1 / 60 }) {
+    const muted = disposed || blurred || editing(target?.document?.activeElement)
+    const axes = disposed ? [] : pollPad(muted)
+    // Invalidate queued presses BEFORE resolving their contextual meaning.
+    // Keep down identities until physical release, including on a second flip.
+    if (muted || (context !== undefined && context !== attacking)) cancel()
+    if (match !== undefined && match !== matchId) {
+      clearKeys()
+      cancelling = false
+    }
+    match = matchId
+    context = attacking
+
+    /** @param {string} name */
+    function amount(name) {
+      if (muted) return 0
+      if (pressed(name)) return 1
+      const { axis } = controls[name]
+      if (!axis) return 0
+      const value = (axes[Math.abs(axis) - 1] ?? 0) * Math.sign(axis)
+      return Math.max(0, value)
+    }
+
+    const right = amount('right') - amount('left')
+    const up = amount('forward') - amount('backward')
+    const aimX = amount('aimRight') - amount('aimLeft')
+    const aimY = amount('aimUp') - amount('aimDown')
+    return {
+      tick, seq: ++seq, matchId,
+      move: world(right, up, forward, false),
+      aim: Math.hypot(aimX, aimY) > deadZone
+        ? world(aimX, aimY, forward, true) : world(right, up, forward, true),
+      ...actionEdge(attacking, dt),
+      sprint: !!amount('sprint'), shield: !!amount('shield'), assist: 0.5,
+    }
+  }
+
+  function dispose() {
+    for (const [type, handler] of listeners) target?.removeEventListener(type, handler)
+    disposed = true
+    cancel()
+    cancelling = false
+    down.clear()
+  }
+
+  return { sample, getBindings: () => structuredClone(controls), rebind, dispose }
+}

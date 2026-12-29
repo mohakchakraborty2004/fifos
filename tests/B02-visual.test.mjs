@@ -311,6 +311,72 @@ test('C01 fractional time advances once and waits for the displayed strike', t =
   sameOrientation(q, expected)
 })
 
+test('C16 panels ignore the live render cadence when a missing packet lets C01 catch up', async () => {
+  const { samples } = await import('../contracts/samples.mjs')
+  const { stepBall } = await import('../ball/index.mjs')
+  const { createSync, encodeSnapshot } = await import('../sync/index.mjs')
+  const { createReplay } = await import('../replay/index.mjs')
+
+  function play(frames, fps) {
+    let now = 0
+    const options = { seat: 0, send: assert.fail, now: () => now }
+    const sync = createSync(options)
+    const replay = createReplay(options)
+    const visual = createBallVisual(T, { quality: 'low' })
+    try {
+      let render = 0, shown
+      const timing = {}
+      for (const s of frames) {
+        const arrival = (s.tick - 600) * 1000 / 60
+        while (fps && render * 1000 / fps < arrival && render * 60 / fps <= 9) {
+          now = render++ * 1000 / fps
+          shown = sync.sample(now, timing)
+          visual.update(shown, 1 / fps, timing)
+        }
+        now = arrival
+        replay.record(s)
+        if (s.phase === 'live') assert.ok(sync.receive(encodeSnapshot(s, null, 0, now)))
+      }
+      const live = visual.root.quaternion.clone()
+      const poses = [0, 50, 150, 50].map(ms => {
+        const s = replay.sample(ms)
+        visual.update(s, DT, { replay: true, ballTick: s.tick })
+        return visual.root.quaternion.clone()
+      })
+      assert.deepEqual(poses[1], poses[3])
+      if (shown) {
+        visual.update(shown, 0, timing)
+        assert.ok(visual.root.quaternion.equals(live))
+      }
+      return poses
+    } finally {
+      visual.dispose()
+      replay.dispose()
+      sync.dispose()
+    }
+  }
+
+  for (const [pos, vel] of [[vec(0, 0.21), vec(17, -4)], [vec(0, 1.3), vec(24, -1)],
+    [vec(51.53, 1, 3.72), vec(20, 1)], [vec(53.6, 1), vec(20, 1)]]) {
+    const { live: s } = samples()
+    s.ball = { pos, vel, spin: vec(0, 0, 40), heldBy: null }
+    const frames = [structuredClone(s)]
+    while (s.tick < 612) {
+      s.tick++
+      stepBall(s, { dt: DT, contacts: [], touches: [], emit(type, data) {
+        s.events.push({ id: s.matchId + ':' + s.tick, tick: s.tick, type, ...data })
+      } })
+      // No 606 packet. Live samples reach 603 before 609 arrives.
+      if (s.tick === 603 || s.tick === 609) frames.push(structuredClone(s))
+    }
+    frames.push({ ...s, phase: 'goal', score: [1, 0] })
+    const expected = play(frames, 0) // Confirmed C16 snapshots only.
+    for (const fps of [30, 60, 120]) {
+      play(frames, fps).forEach((q, i) => sameOrientation(q, expected[i]))
+    }
+  }
+})
+
 test('panels switch from incoming backspin to forward rotation at the swept turf impact', async t => {
   const { stepBall, predictFlight } = await import('../ball/index.mjs')
   const s = frame(0, vec(0, 0, 20), vec(0, 0.21))

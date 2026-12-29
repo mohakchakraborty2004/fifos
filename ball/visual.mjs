@@ -21,8 +21,9 @@ function matches(track, s) {
   return track.match === s.matchId && track.period === s.period
 }
 
-function preceding(history, tick, nearest) {
+function preceding(history, tick, nearest, confirmedOnly = false) {
   for (const sample of history.values()) {
+    if (confirmedOnly && sample.interpolated) continue
     if (sample.tick < tick && (!nearest || sample.tick > nearest.tick)) nearest = sample
   }
   return nearest
@@ -98,7 +99,9 @@ export function createBallVisual(THREE, { quality = 'high' } = {}) {
     }
     const { history } = track
     const source = replay && matches(live, s) ? live.history : undefined
-    const saved = track.last?.tick === tick ? track.last : history.get(tick) ?? source?.get(tick)
+    const shared = source?.get(tick)
+    const saved = track.last?.tick === tick ? track.last
+      : history.get(tick) ?? (shared?.interpolated ? undefined : shared)
     if (saved) {
       root.quaternion.copy(saved.rotation)
       track.last = saved
@@ -110,16 +113,20 @@ export function createBallVisual(THREE, { quality = 'high' } = {}) {
     let last = track.last
     if (replay || last?.tick > tick) {
       last = preceding(history, tick)
-      if (source) last = preceding(source, tick, last)
+      if (source) last = preceding(source, tick, last, true)
     }
     const touch = s.lastTouch
     const impact = touch && Number.isFinite(touch.t) ? touch.tick - 1 + touch.t : -Infinity
     // A newer authoritative frame may already describe a strike that the
     // delayed ball has yet to reach. Keep the pre-contact spin until then.
     const shownSpin = impact > tick ? last?.spin ?? still : stopped ? still : spin
+    // Catching up to the latest packet confirms the centre, but a rotation
+    // integrated through delayed samples still depends on the live draw rate.
+    let interpolated = tick !== s.tick
     if (!last || tick - last.tick > capacity || last.position.distanceTo(pos) > 18) {
       root.quaternion.identity()
     } else {
+      interpolated ||= last.interpolated
       root.quaternion.copy(last.rotation)
       const seconds = (tick - last.tick) * DT
       const split = impact > last.tick && impact <= tick
@@ -128,7 +135,7 @@ export function createBallVisual(THREE, { quality = 'high' } = {}) {
       if (split !== undefined) rotate(last.spin, split)
       rotate(shownSpin, seconds - (split ?? 0))
     }
-    track.last = { tick, rotation: root.quaternion.clone(), position: root.position.clone(),
+    track.last = { tick, interpolated, rotation: root.quaternion.clone(), position: root.position.clone(),
       vy: s.ball.vel?.y, spin: new THREE.Vector3().copy(shownSpin) }
     // A delayed sample is only a live cursor. Do not let it replace a
     // confirmed replay pose or shorten the history on high-refresh screens.

@@ -1,4 +1,5 @@
-import { vertex, bright, reduce, scatter, composite } from './film-shaders.mjs'
+import { vertex, bright, reduce, composite, lowOutput } from './film-shaders.mjs'
+import { createVolume } from './volume.mjs'
 
 /** @typedef {{x:number,y:number,z:number}} XYZ */
 /** @typedef {{position:XYZ,direction:XYZ,color?:{r:number,g:number,b:number},intensity?:number}} Bank */
@@ -15,7 +16,9 @@ export function createFilm(T, renderer, {
 } = {}) {
   const banks = floodlights ?? emitters ?? []
   let pipeline, disposed = false
-  let direct = quality === 'low' || quality === 0 || !renderer.capabilities?.isWebGL2 ||
+  const low = quality === 'low' || quality === 0
+  let direct = (low && (!volume || !banks.length)) || quality === 'overhead' ||
+    !renderer.capabilities?.isWebGL2 ||
     !renderer.extensions.has('EXT_color_buffer_float') || renderer.capabilities.logarithmicDepthBuffer ||
     renderer.capabilities.reversedDepthBuffer
 
@@ -36,11 +39,9 @@ export function createFilm(T, renderer, {
     const autoReset = renderer.info.autoReset
     let drawingScene = false
     try {
-      pipeline ??= createPipeline(T, renderer, banks, bloom, volume, grade)
+      pipeline ??= createPipeline(T, renderer, banks, bloom && !low, volume, grade && !low, low)
       pipeline.resize()
       renderer.setRenderTarget(pipeline.hdr)
-      // r180 disables tone mapping and uses linear output for a non-XR
-      // render target, including transparent paint blended by WebGL.
       drawingScene = true
       renderer.render(scene, camera)
       drawingScene = false
@@ -52,8 +53,8 @@ export function createFilm(T, renderer, {
           gl.getShaderInfoLog(fs)].join('\n'))
         onError?.(gl, program, vs, fs)
       }
-      renderer.toneMapping = T.NeutralToneMapping
-      pipeline.finish(camera)
+      if (!low) renderer.toneMapping = T.NeutralToneMapping
+      pipeline.finish(camera, scene.userData?.weather === 'rain')
       if (failure) throw failure
     } catch (error) {
       if (drawingScene) throw error
@@ -81,25 +82,10 @@ export function createFilm(T, renderer, {
 
 export default createFilm
 
-function createPipeline(T, renderer, emitters, bloom, volume, grade) {
+function createPipeline(T, renderer, emitters, bloom, volume, grade, low) {
   const gl = renderer.getContext()
   const size = new T.Vector2()
   const planes = new T.Vector2()
-  const worldToClip = new T.Matrix4()
-  const frustum = new T.Frustum()
-  // Apex and base disk support against each plane of the camera frustum.
-  // The disk at 46 m has a conservative radius of 21 m for cos(theta)=0.915.
-  function intersectsCone(apex, axis) {
-    for (const plane of frustum.planes) {
-      const along = plane.normal.dot(axis)
-      const reach = 46 * along + 21 * Math.sqrt(Math.max(0, 1 - along * along))
-      if (plane.distanceToPoint(apex) + Math.max(0, reach) < 0) return false
-    }
-    return true
-  }
-
-  const vectors = () => Array.from({ length: 16 }, () => new T.Vector3())
-  const lamps = vectors(), axes = vectors(), power = vectors()
   const targets = []
   function target(scale, name, extra = {}) {
     const rt = new T.WebGLRenderTarget(1, 1, {
@@ -110,15 +96,25 @@ function createPipeline(T, renderer, emitters, bloom, volume, grade) {
     return rt
   }
 
-  const aa = gl.getContextAttributes()?.antialias &&
+  const aa = !low && gl.getContextAttributes()?.antialias &&
     gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES).includes(4)
-  const hdr = target(1, 'HDR', {
+  const hdr = target(1, low ? 'Low' : 'HDR', {
     depthBuffer: true, depthTexture: new T.DepthTexture(1, 1)
   })
+  // In r180 this local target flag enables per-material tone mapping
+  // offscreen. Low turf opts out, while kits and ball use the host curve.
+  // Store the host's encoded output verbatim in RGBA8, without an
+  // automatic sRGB transfer on write or decode on read.
+  if (low) {
+    hdr.isXRRenderTarget = true
+    hdr.texture.type = T.UnsignedByteType
+    hdr.texture.colorSpace = renderer.outputColorSpace
+    hdr.texture.internalFormat = 'RGBA8'
+  }
   const seed = bloom ? target(2, 'bright') : null
   const core = bloom ? target(4, 'core') : null
   const halo = bloom ? target(8, 'halo') : null
-  const mist = volume && emitters.length ? target(4, 'air') : null
+  const mist = volume && emitters.length ? target(low ? 8 : 4, 'air') : null
 
   const geometry = new T.BufferGeometry()
   geometry.setAttribute('position', new T.Float32BufferAttribute([-1,-1,0, 3,-1,0, -1,3,0], 3))
@@ -139,14 +135,11 @@ function createPipeline(T, renderer, emitters, bloom, volume, grade) {
   const input = { source: hdr.texture, zBuffer: hdr.depthTexture }
   const extract = bloom && pass('FilmBright', bright, input)
   const down = bloom && pass('FilmReduce', reduce, { source: seed.texture })
-  const fog = mist && pass('FilmAir', scatter, {
-    zBuffer: hdr.depthTexture, planes, worldToClip, invProjection: null,
-    eyeToWorld: null, lamps, axes, power, count: 0
-  })
-  const output = pass('FilmOutput', composite, {
+  const fog = mist && createVolume(T, pass, emitters, hdr.depthTexture, planes, low)
+  const output = pass('FilmOutput', low ? lowOutput : composite, {
     ...input, planes, bloom, grade, volume: false,
     core: core?.texture ?? null, halo: halo?.texture ?? null, mist: mist?.texture ?? null
-  }, true)
+  }, !low)
 
   let width, height
   function resize() {
@@ -166,31 +159,12 @@ function createPipeline(T, renderer, emitters, bloom, volume, grade) {
     }
   }
 
-  function banks(camera) {
-    worldToClip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
-    frustum.setFromProjectionMatrix(worldToClip)
-    let count = 0
-    for (const bank of emitters) {
-      if (count === lamps.length) break
-      const { position, direction, color, intensity = 1 } = bank
-      if (!(intensity > 0) || !position || !direction) continue
-      axes[count].copy(direction).normalize()
-      if (!axes[count].lengthSq()) continue
-      // Include offscreen sources wherever the beam can still be visible.
-      lamps[count].copy(position)
-      if (!intersectsCone(lamps[count], axes[count])) continue
-      power[count].set(color?.r ?? 1, color?.g ?? 1, color?.b ?? 1).multiplyScalar(intensity)
-      count++
-    }
-    return count
-  }
-
   function draw(mesh, target) {
     renderer.setRenderTarget(target)
     renderer.render(mesh, screen)
   }
 
-  function finish(camera) {
+  function finish(camera, rain) {
     planes.set(camera.near, camera.far)
     if (bloom) {
       draw(extract, seed)
@@ -199,15 +173,9 @@ function createPipeline(T, renderer, emitters, bloom, volume, grade) {
       down.material.uniforms.source.value = core.texture
       draw(down, halo)
     }
-    const count = mist ? banks(camera) : 0
-    if (count) {
-      const u = fog.material.uniforms
-      u.count.value = count
-      u.invProjection.value = camera.projectionMatrixInverse
-      u.eyeToWorld.value = camera.matrixWorld
-      draw(fog, mist)
-    }
-    output.material.uniforms.volume.value = count > 0
+    const visible = fog && fog.update(camera, rain)
+    if (visible) draw(fog.mesh, mist)
+    output.material.uniforms.volume.value = !!visible
     draw(output, null)
   }
 

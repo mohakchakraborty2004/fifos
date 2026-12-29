@@ -6,7 +6,7 @@ void main() {
   gl_Position = vec4(position.xy, 0.0, 1.0);
 }`
 
-const depth = /* glsl */`
+export const depth = /* glsl */`
 varying vec2 st;
 uniform sampler2D zBuffer;
 uniform vec2 planes;
@@ -50,80 +50,6 @@ uniform sampler2D source;
 ${tent}
 void main() {
   gl_FragColor = vec4(0.5 * texture2D(source, st).rgb + 0.5 * tent(source, 1.5), 1.0);
-}`
-
-export const scatter = /* glsl */`
-${depth}
-uniform mat4 invProjection, eyeToWorld, worldToClip;
-uniform vec3 lamps[16], axes[16], power[16];
-uniform int count;
-
-// One screen-space shadow probe along the light path. Offscreen samples
-// have unknown visibility. Fade out only the occlusion at the viewport edge.
-float visibility(vec3 probe) {
-  vec4 q = worldToClip * vec4(probe, 1.0);
-  if (q.w <= planes.x) return 1.0;
-  vec2 uv = q.xy * (0.5 / q.w) + 0.5;
-  vec2 border = min(uv, 1.0 - uv);
-  float confidence = smoothstep(0.0, 0.035, min(border.x, border.y));
-  float blocker = distanceZ(texture2D(zBuffer, uv).r);
-  return 1.0 - confidence * smoothstep(0.3, 1.4, q.w - blocker);
-}
-
-void main() {
-  float z = distanceZ(texture2D(zBuffer, st).r);
-  vec3 eye = eyeToWorld[3].xyz;
-  vec3 dir = normalize((invProjection * vec4(st * 2.0 - 1.0, 1.0, 1.0)).xyz);
-  float stopAt = -z / dir.z;
-  vec3 ray = mat3(eyeToWorld) * dir;
-  vec3 sum = vec3(0.0);
-  for (int i = 0; i < 16; ++i) {
-    if (i >= count) break;
-    // Restrict integration to the intersection of this ray with the
-    // conservative sphere enclosing the finite cone and the opaque scene.
-    vec3 origin = lamps[i];
-    vec3 axis = axes[i];
-    vec3 delta = origin + 26.0 * axis - eye;
-    float mid = dot(delta, ray);
-    float h2 = 676.0 - dot(delta, delta) + mid * mid;
-    if (h2 <= 0.0) continue;
-    float h = sqrt(h2);
-    float first = max(0.0, mid - h);
-    float last = min(stopAt, mid + h);
-    if (last <= first) continue;
-    // A broad sphere can overlap many pixels outside its narrow cone.
-    // Reject a segment whose quadratic cone inequality is never positive.
-    vec3 a = eye + first * ray - origin;
-    float span = last - first;
-    float d = dot(axis, ray);
-    float v = dot(axis, a);
-    if (max(v, v + span * d) <= 0.0) continue;
-    const float cos2 = 0.915 * 0.915;
-    float A = d * d - cos2;
-    float B = v * d - cos2 * dot(a, ray);
-    float C = v * v - cos2 * dot(a, a);
-    float peak = A < -0.00001 ? clamp(-B / A, 0.0, span) : span;
-    if (max(0.0, peak * (A * peak + 2.0 * B)) + C < -0.01) continue;
-    float stride = span / 16.0;
-    float energy = 0.0;
-    for (int j = 0; j < 16; ++j) {
-      float t = first + (float(j) + 0.5) * stride;
-      vec3 p = eye + ray * t;
-      vec3 path = p - origin;
-      float r2 = max(dot(path, path), 0.001);
-      vec3 lightDir = path * inversesqrt(r2);
-      float cone = smoothstep(0.915, 0.988, dot(lightDir, axis));
-      if (cone <= 0.0 || r2 >= 2116.0) continue;
-      float falloff = (1.0 - smoothstep(900.0, 2116.0, r2)) / (36.0 + r2);
-      // Henyey-Greenstein phase, g = 0.45. Flux includes 1/(4 pi).
-      float k = 1.2025 + 0.9 * dot(lightDir, ray);
-      float phase = 0.7975 * inversesqrt(k * k * k);
-      float transmission = exp(-0.003 * (t + sqrt(r2)));
-      energy += cone * falloff * phase * transmission * visibility(mix(origin, p, 0.55));
-    }
-    sum += power[i] * (energy * stride);
-  }
-  gl_FragColor = vec4(sum * 0.09, z);
 }`
 
 export const composite = /* glsl */`
@@ -185,4 +111,23 @@ void main() {
   #include <tonemapping_fragment>
   if (grade) gl_FragColor.rgb = finish(gl_FragColor.rgb);
   #include <colorspace_fragment>
+}`
+
+// Low's colour buffer already has the host display transform. A gamma-2
+// approximation adds air in proportion to radiance and leaves unlit
+// pixels unchanged, including blended paint and small contact shadows.
+export const lowOutput = /* glsl */`
+${depth}
+uniform sampler2D source, mist;
+uniform bool volume;
+void main() {
+  ivec2 pixel = ivec2(gl_FragCoord.xy);
+  vec4 scene = texelFetch(source, pixel, 0);
+  if (volume) {
+    float z = distanceZ(texelFetch(zBuffer, pixel, 0).r);
+    vec4 air = texture2D(mist, st);
+    float weight = 1.0 - smoothstep(1.0, 5.0, air.a - z);
+    scene.rgb = sqrt(scene.rgb * scene.rgb + air.rgb * weight);
+  }
+  gl_FragColor = scene;
 }`

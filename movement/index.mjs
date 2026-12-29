@@ -57,6 +57,29 @@ function turn(facing, target, limit) {
 }
 
 /**
+ * Lead a running turn with the hips, opening up the pivot as momentum falls.
+ * The current facing resolves which shoulder leads a near-180 degree cut.
+ * @param {import('../contracts/index.mjs').V2} facing
+ * @param {import('../contracts/index.mjs').V2} velocity
+ * @param {import('../contracts/index.mjs').V2} move
+ * @param {number} speed
+ */
+function runningHeading(facing, velocity, move, speed) {
+  const lead = 0.8 + 0.75 * smooth(clamp01((7.5 - speed) / 4.5)) +
+    1.6 * smooth(clamp01(1 - speed / 3.0))
+  const cross = velocity.x * move.z - velocity.z * move.x
+  const dot = velocity.x * move.x + velocity.z * move.z
+  const error = Math.atan2(cross || 0, dot)
+  if (Math.abs(error) <= lead) return move
+
+  const side = velocity.x * facing.z - velocity.z * facing.x
+  const sign = Math.abs(error) > 2.8 && Math.abs(side) > 0.02 * speed
+    ? Math.sign(side) : Math.sign(error)
+  const heading = Math.atan2(velocity.z, velocity.x) + sign * lead
+  return { x: Math.cos(heading), z: Math.sin(heading) }
+}
+
+/**
  * Advance only this player's ground motion by one simulation tick.
  * Missing input means coast under braking. Distances are metres, times seconds.
  * @param {import('../contracts/index.mjs').Player & {impact?:Impact}} p
@@ -96,7 +119,8 @@ export function movePlayer(p, c, ctx) {
   const footing = (0.55 + 0.45 * p.balance) * fitness * grip
 
   // A planted stance decouples torso and travel. No aim holds the current facing.
-  const look = shuffle ? c?.aim : move
+  const look = shuffle ? c?.aim : move && magnitude && speed
+    ? runningHeading(p.facing, incoming, move, speed) : move
   if (!recovering && look) {
     const turnRate = 10 / (1 + 0.18 * speed)
     p.facing = turn(p.facing, look, turnRate * footing * support * dt)

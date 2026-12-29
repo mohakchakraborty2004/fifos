@@ -336,3 +336,27 @@ test('fixed steps replay identically at 30/60/120 Hz with JSON restore and comma
   assert.deepEqual(replay(30, true), expected)
   assert.deepEqual(replay(120, true), expected)
 })
+
+const yawStep = (a, b) => Math.atan2(a.x * b.z - a.z * b.x, dot(a, b))
+
+test('running hips wait for the plant and stay continuous across the yaw wrap', () => {
+  for (const sign of [-1, 1]) for (const end of [-1, 1]) {
+    const p = player({ pace: 99, acceleration: 92, strength: 60 })
+    p.facing.x = end
+    advance(p, { ...sprint, move: { x: end, z: 0 } }, 120)
+    let plant = false
+    for (let t = 0; t < 140; t++) {
+      // Alternating tiny stick errors either side of an exact U-turn.
+      const move = { x: -end, z: sign * end * (t % 2 ? -0.001 : 0.001) }
+      const before = p.facing
+      advance(p, { ...sprint, move }, 1)
+      const yaw = yawStep(before, p.facing)
+      assert.ok(Math.abs(yaw) <= 10 * dt + 1e-10)
+      if (!t) assert.ok(yaw * sign > 0)
+      if (p.vel.x === 0) plant = true
+      if (!plant) assert.ok(yaw * sign >= -1e-10)
+      assert.ok(dot(p.facing, p.vel) > -1.5, 'running backwards during the pivot')
+    }
+    assert.ok(plant && p.vel.x * end < -8 && p.facing.x * end < -0.99)
+  }
+})

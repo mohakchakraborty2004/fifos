@@ -87,18 +87,18 @@ export async function kickOff(peers) {
 // Attempt a curling shot directly from the opening kickoff. The defending
 // client covers the flank and calls its keeper out. Keep the two inputs
 // independent, including while the ball is in flight.
-function openingShot(peers, bots, start, evidence) {
+function openingShot(peers, bots, start, evidence, power) {
   const [home, away] = peers
   const bot = bots[0]
   const held = (performance.now() - start) / 1000
   if (held > 4.5 || home.state.phase === 'goal') return false
   if (evidence.shot && home.state.tick > evidence.shot.eventTick + 200) return false
-  const move = { x: 0, z: 0.5 }
-  const aim = direction({ x: 0, z: 0 }, { x: 52.5, z: -4 })
+  const move = { x: 0, z: power ? 1 : 0.5 }
+  const aim = direction({ x: 0, z: 0 }, power ? { x: 1, z: 0.20800395216 } : { x: 52.5, z: -4 })
   away.command({ move: { x: 0, z: 1 }, action: 'rush', edge: away.seq ? 'hold' : 'press', held })
   if (!bot.attempts.length) {
-    const edge = !bot.press ? 'press' : held < 0.9 ? 'hold' : 'release'
-    const command = home.command({ move, aim, action: 'shot', edge, held })
+    const edge = !bot.press ? 'press' : held < (power ? 0.85 : 0.9) ? 'hold' : 'release'
+    const command = home.command({ move, aim, action: power ? 'power' : 'shot', shield: power, edge, held })
     if (edge === 'press') bot.press = command.seq
     if (edge === 'hold') bot.hold = command.seq
     if (edge === 'release') bot.attempts.push({
@@ -114,13 +114,14 @@ function observations(peer, bots, evidence) {
     for (const action of ['pass', 'shot', 'tackle']) {
       if (evidence[action] || event.type !== (action === 'tackle' ? 'tackle' : 'kick')) continue
       const kind = event.action ?? event.kind ?? event.kickType
-      if (action !== 'tackle' && kind && kind !== 'kick' && kind !== action) continue
+      const expected = action === 'shot' && kind === 'power' ? 'power' : action
+      if (action !== 'tackle' && kind !== expected) continue
       const attempt = bots.flatMap(bot => bot.attempts).find(({ command: c, peer, playerId }) =>
-        c.action === action && event.playerId === playerId && peer.ack >= c.seq &&
+        c.action === expected && event.playerId === playerId && peer.ack >= c.seq &&
         event.tick >= c.tick && event.tick - c.tick <= 45)
       if (attempt) {
         const { seq, tick } = attempt.command
-        evidence[action] = { team: event.team, press: attempt.press, hold: attempt.hold, seq, tick, eventTick: event.tick, id: event.id, playerId: event.playerId }
+        evidence[action] = { kind, team: event.team, press: attempt.press, hold: attempt.hold, seq, tick, eventTick: event.tick, id: event.id, playerId: event.playerId }
       }
     }
   }
@@ -156,7 +157,7 @@ function inspect(s, history, evidence) {
 
 /** Drive 30–60 Hz inputs while comparing authoritative ticks. A verdict requires
  * matching gameplay events, not merely sent commands or received acks. */
-export async function play(peers, compare, evidence, reconnect, skipReplay) {
+export async function play(peers, compare, evidence, reconnect, skipReplay, power = false) {
   const [home] = peers
   const bots = peers.map(() => ({ attempts: [], next: 0 }))
   const history = { events: home.events, positions: new Map() }
@@ -186,9 +187,9 @@ export async function play(peers, compare, evidence, reconnect, skipReplay) {
     }
     if (peers.every(p => p.state.phase === 'fulltime')) break
     if (peers.some(p => p.ended !== undefined)) throw new Error('socket closed during match')
-    if (opening) opening = openingShot(peers, bots, start, evidence)
+    if (opening) opening = openingShot(peers, bots, start, evidence, power)
     const shot = bots.flatMap(bot => bot.attempts).find(a =>
-      a.command.action === 'shot' && a.peer === peers[a.peer.seat] &&
+      a.command.action === evidence.shot?.kind && a.peer === peers[a.peer.seat] &&
       evidence.shot?.seq === a.command.seq && evidence.shot.playerId === a.playerId)
     if (!duplicate && shot && shot.peer.ack > shot.command.seq && s.tick > shot.command.tick + 30) {
       duplicate = shot
@@ -208,13 +209,15 @@ export async function play(peers, compare, evidence, reconnect, skipReplay) {
     }
     if (['live', 'kickoff', 'restart'].includes(s.phase)) {
       const previousDuel = evidence.simultaneous.at(-1)
-      const duel = s.phase === 'live' && !s.ball.heldBy && evidence.simultaneous.length < 4 &&
+      // A newer timestamp borrowed from the other seat can make a later
+      // hold regress. Keep sending normal controls until both see this tick.
+      const duel = s.phase === 'live' && !s.ball.heldBy && evidence.simultaneous.length < 8 &&
+        peers.every(p => p.state.tick === s.tick) &&
         (!previousDuel || s.tick - previousDuel.tick > 90) && bots.every(bot => !bot.pending) && s.selected.every(id => {
           const player = s.players.find(p => p.id === id)
           return player && !player.recovery && distance(player.pos, s.ball.pos) < 3
         })
-      // Neither seat may regress its command timestamp under asymmetric jitter.
-      const duelTick = duel ? Math.max(...peers.map(p => p.state.tick)) : null
+      const duelTick = duel ? s.tick : null
       const commands = peers.map((p, i) => drive(p, bots[i], evidence, duelTick))
       firstCommand ??= commands[0]
       if (duel && commands.every(c => c?.action === 'tackle' && c.tick === duelTick)) {
@@ -264,10 +267,10 @@ export async function play(peers, compare, evidence, reconnect, skipReplay) {
         next: next && [next.tick, next.type, next.kind ?? next.reason, next.playerId] }
     })
   const scored = goals.find(goal => bots[goal.team]?.attempts.some(({ command, peer, playerId }) =>
-    command.action === 'shot' && peer.ack >= command.seq && events.some(e =>
-      e.type === 'kick' && e.kind === 'shot' && e.playerId === playerId && e.tick >= command.tick &&
+    ['shot', 'power'].includes(command.action) && peer.ack >= command.seq && events.some(e =>
+      e.type === 'kick' && e.kind === command.action && e.playerId === playerId && e.tick >= command.tick &&
       e.tick - command.tick <= 45 && e.tick <= goal.tick && goal.tick - e.tick <= 240 &&
-      (!e.action || e.action === 'shot'))))
+      (!e.action || e.action === command.action))))
   // B12 sets restart during the goal hold. Only the subsequent restart
   // event proves the game actually left that phase for a new kickoff.
   const restart = scored && events.find(e => e.type === 'restart' && e.tick > scored.tick &&
@@ -278,10 +281,12 @@ export async function play(peers, compare, evidence, reconnect, skipReplay) {
   }
   const rejected = duplicate?.peer.errors.includes('STALE_SEQ')
   const acked = peers.every(p => p.ack > 0)
+  const staleTick = peers.some(p => p.errors.includes('STALE_TICK'))
   const verify = () => {
     assert.deepEqual(s.score, [0, 1].map(side => goals.filter(e => e.team === side).length),
       'score does not match distinct goal events')
     assert.ok(!reconnect || recovered, 'never disconnected in live play')
+    assert.ok(!staleTick, 'input tick rejected during play')
     assert.ok(acked && evidence.moved.every(Boolean), 'no two-sided movement')
     assert.ok(evidence.pass, 'missing acknowledged pass and resulting kick')
     assert.ok(evidence.simultaneous.some(pair => pair.outcomes.every(Boolean)),
@@ -305,6 +310,11 @@ export async function play(peers, compare, evidence, reconnect, skipReplay) {
       e.tick > at && e.tick <= at + 30), 'replayed kick after repeated shot')
     assert.ok(s.stats?.length === 2 && s.stats.every(team => team && Object.keys(team).length),
       'empty authoritative full-time statistics')
+    assert.deepEqual(s.stats.map(team => team.goals), s.score, 'stat goals disagree with score')
+    for (const action of ['pass', 'shot', 'tackle']) {
+      const field = action === 'pass' ? 'passes' : action + 's'
+      assert.ok(s.stats[evidence[action].team][field] > 0, 'missing official ' + field)
+    }
   }
   return { oldCommand: duplicate?.command ?? firstCommand, verify }
 }

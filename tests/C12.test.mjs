@@ -12,7 +12,7 @@ import { createMatch as createHostMatch } from '../host/match.mjs'
 import { createLoop } from '../runtime/index.mjs'
 import { encodeSnapshot } from '../sync/index.mjs'
 import { command } from '../sim-qa/support.mjs'
-import { prepareRestart, executeRestart, confirmRestart, refreshFreeKickWall, refreshPenaltyKeeper, signalDelay } from '../restarts/index.mjs'
+import { prepareRestart, executeRestart, confirmRestart, refreshDefendingRestart, refreshFreeKickWall, refreshPenaltyKeeper, signalDelay } from '../restarts/index.mjs'
 
 const zero = () => ({x:0,z:0})
 const copy = obj => JSON.parse(JSON.stringify(obj))
@@ -345,6 +345,115 @@ function freeKick(team,kind,dismissed=true) {
   return s
 }
 
+for (const team of [0,1]) {
+  const defending = 1-team
+  const reserve = team ? 'CBA-nor' : 'VGR-cor'
+  const outId = team ? 'CBA-orl' : 'VGR-ves'
+  const goal = {x:team ? -51 : 51,z:0}
+  for (const kind of ['corner','throw','kickoff','goalKick','drop']) {
+    test(kind+' keeper handover before and after preparation against team '+team,()=>{
+      for (const prepared of [false,true]) {
+        const s = freeKick(team,kind)
+        const former = effectiveKeeper(s,defending)
+        former.pos = {...goal}
+        s.restart.pos = {x:35*s.attack[team],z:kind==='drop'?0:34}
+        s.phase = prepared ? (kind==='kickoff'?'kickoff':'restart') :
+          (kind==='kickoff'?'goal':'stoppage')
+        if (prepared) {
+          const ctx = frame(s)
+          if (kind!=='drop') {
+            input(s,ctx,'pass',{edge:'hold',held:0.25})
+            executeRestart(s,ctx)
+            assert.equal(s.restart.charge.held,0.25)
+          }
+        }
+        const slot = {...s.players.find(p=>p.id===outId).pos}
+        former.keeper = {dive:true}
+        const field = prepared ? 'selected' : 'nextSelected'
+        const other = prepared ? 'nextSelected' : 'selected'
+        s[field][defending] = outId
+        s[other][defending] = team ? 'CBA-kav' : 'VGR-yel'
+        const before = structuredClone(s.restart)
+        assert.ok(substitute(s,defending,outId,reserve,{clubs,dt:1/60,emit(){}}).ok)
+        const otherSelection = [...s[other]]
+        assert.ok(refreshDefendingRestart(s,former.id))
+        assert.deepEqual(s.restart,before)
+        assert.deepEqual(s[other],otherSelection)
+        assert.equal(s[field][defending],former.id)
+        assert.equal(former.keeper,undefined)
+        assert.deepEqual(former.pos,slot)
+        assert.deepEqual(effectiveKeeper(s,defending).pos,goal)
+        const restored = structuredClone(s)
+        refreshDefendingRestart(s,former.id)
+        assert.deepEqual(s,restored)
+        s.phase = kind==='kickoff'?'kickoff':'restart'
+        frame(s)
+        assert.deepEqual(former.pos,slot)
+        assert.deepEqual(effectiveKeeper(s,defending).pos,goal)
+        if (prepared) assert.deepEqual(s.restart,before)
+        if (kind==='corner' || kind==='throw') {
+          for (let i=0;i<60;i++) step(s)
+          assert.equal(s.restart.kind,kind)
+          assert.deepEqual(effectiveKeeper(s,defending).pos,goal)
+          assert.deepEqual(s.restart.charge,before.charge)
+        }
+      }
+    })
+  }
+
+  for (const kind of ['corner','throw']) {
+    test(kind+' delayed keeper admitted at the next qualifying stoppage against team '+team,()=>{
+      const s = freeKick(team,kind)
+      const former = effectiveKeeper(s,defending)
+      former.pos = {...goal}
+      const slot = {...s.players.find(p=>p.id===outId).pos}
+      s.tick = 605
+      const ctx = frame(s)
+      ctx.substitutionSignal = {tick:1}
+      assert.ok(substitute(s,defending,outId,reserve,ctx).ok)
+      assert.equal(s.personnel[defending].waiting.length,1)
+      assert.equal(refreshDefendingRestart(s,former.id),false)
+      assert.equal(effectiveKeeper(s,defending).id,former.id)
+      s.phase = 'live'
+      s.restart = null
+      for (let i=0;i<3600;i++) stepMatch(s,null,frame(s))
+      assert.equal(s.personnel[defending].waiting.length,1)
+      const previous = effectiveKeeper(s,defending).id
+      const restart = {kind,team,pos:{x:35*s.attack[team],z:34}}
+      stepMatch(s,{type:'restart',reason:'out',team,restart},frame(s))
+      assert.equal(s.phase,'stoppage')
+      assert.equal(s.personnel[defending].waiting.length,0)
+      assert.equal(effectiveKeeper(s,defending).id,reserve)
+      assert.ok(refreshDefendingRestart(s,previous))
+      assert.deepEqual(s.restart,restart)
+      assert.deepEqual(former.pos,slot)
+      assert.deepEqual(effectiveKeeper(s,defending).pos,goal)
+      const snapshot = structuredClone(s)
+      refreshDefendingRestart(s,previous)
+      assert.deepEqual(s,snapshot)
+      for (let i=0;i<31;i++) step(s)
+      assert.equal(s.restart.preparedTick,s.tick)
+      assert.deepEqual(effectiveKeeper(s,defending).pos,goal)
+      assert.deepEqual(former.pos,slot)
+    })
+  }
+}
+
+test('a released or inactive restart cannot swap the keeper',()=>{
+  const s = freeKick(0,'throw')
+  const former = effectiveKeeper(s,1)
+  former.pos = {x:51,z:0}
+  frame(s)
+  assert.ok(substitute(s,1,'VGR-ves','VGR-cor',{clubs,dt:1/60,emit(){}}).ok)
+  for (const phase of ['live','fulltime','restart']) {
+    s.phase = phase
+    s.restart.released = phase==='restart'
+    const snapshot = structuredClone(s)
+    assert.equal(refreshDefendingRestart(s,former.id),false)
+    assert.deepEqual(s,snapshot)
+  }
+})
+
 for (const team of [0,1]) for (const kind of ['direct','indirect']) {
   test(kind+' wall leaves the active keeper guarding the goal against team '+team,()=>{
     for (const dismissed of [false,true]) {
@@ -439,7 +548,7 @@ for (const team of [0,1]) for (const kind of ['direct','indirect']) {
       const picks = [s.selected[defending],s.nextSelected[defending]]
       assert.equal(substitute(s,defending,outId,reserve,{clubs,dt:1/60,emit(){}}).ok,true)
       const events = s.events.length
-      assert.equal(refreshFreeKickWall(s,old.id),true)
+      assert.equal(refreshDefendingRestart(s,old.id),true)
       assert.deepEqual([s.selected[defending],s.nextSelected[defending]],picks)
       if (change==='wall') expected.wall[0].id = old.id
       assert.equal(s.tick,6)
@@ -667,7 +776,7 @@ test('a same-tick substitution refreshes only the defending keeper and displaced
     const outId = dismissed ? (team ? 'CBA-ban' : 'VGR-ves') : old
     assert.equal(substitute(s,1-team,outId,reserve,ctx).ok,true)
     const expected = structuredClone(s)
-    assert.equal(refreshPenaltyKeeper(s),true)
+    assert.equal(refreshDefendingRestart(s,old),true)
     expected.restart.keeperId = reserve
     expected.restart.keeperZ = 0
     delete expected.restart.dive

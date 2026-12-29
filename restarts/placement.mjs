@@ -81,15 +81,16 @@ function wallFor(r, opponents, sign, keeperId) {
     })
 }
 
-/** Keep a legal stance, or move an out-of-position keeper behind the wall.
+/** Keep a legal stance, or move an out-of-position keeper back into goal.
  * @param {Player} keeper @param {Restart} r @param {number} sign
  * @param {Player} [standIn] Former keeper still on the field after a substitution.
  */
-function guardFreeKick(keeper,r,sign,standIn) {
+function guardGoal(keeper,r,sign,standIn) {
   const line = pitch.halfLength*sign
+  const free = r.kind === 'direct' || r.kind === 'indirect'
   /** @param {V2} pos */
   const clear = pos => pos.x*sign>=pitch.goalArea.frontX && pos.x*sign<=pitch.halfLength &&
-    Math.abs(pos.z)<=pitch.goalWidth/2 && (pos.x===line || distance(pos,r.pos)>=9.15) &&
+    Math.abs(pos.z)<=pitch.goalWidth/2 && (!free || pos.x===line || distance(pos,r.pos)>=9.15) &&
     !r.wall?.some(w=>distance(pos,w.pos)<1)
   if (clear(keeper.pos)) return
   if (standIn && clear(standIn.pos)) {
@@ -98,7 +99,6 @@ function guardFreeKick(keeper,r,sign,standIn) {
     place(keeper,spot,r.pos)
     return
   }
-  if (!r.wall?.length) return
   const centre = {x:line-1.5*sign,z:0}
   // At close range the wall can occupy the middle of the goal line.
   const far = {x:line,z:-side(r.pos.z)*2}
@@ -117,6 +117,15 @@ export function refreshFreeKickWall(s,previousKeeperId) {
   const r = s.restart
   if (s.phase !== 'restart' || !r || (r.kind !== 'direct' && r.kind !== 'indirect') ||
       r.preparedTick == null || r.released) return false
+  return refreshDefenders(s,r,previousKeeperId)
+}
+
+/**
+ * @param {import('./index.mjs').State} s
+ * @param {Restart} r
+ * @param {string} [previousKeeperId]
+ */
+export function refreshDefenders(s,r,previousKeeperId) {
   const team = r.team === 0 ? 1 : 0
   const keeper = effectiveKeeper(s,team)
   const defenders = s.players.filter(p=>p.team===team && p.id!==keeper?.id &&
@@ -124,13 +133,13 @@ export function refreshFreeKickWall(s,previousKeeperId) {
   const changed = previousKeeperId != null && previousKeeperId !== keeper?.id
   const standIn = defenders.find(p=>p.id===previousKeeperId)
   if (standIn) delete standIn.keeper
-  if (keeper && changed) guardFreeKick(keeper,r,s.attack[r.team],standIn)
-  if (keeper && changed && standIn) {
+  if (keeper && changed) {
+    guardGoal(keeper,r,s.attack[r.team],standIn)
     // Substitution transfers the outgoing player's selection to the reserve.
     // Follow the outfield spot instead, before a same-tick restore can see it.
     for (const [pick,other] of [[s.selected,s.nextSelected],[s.nextSelected,s.selected]]) {
       if (pick[team] !== keeper.id) continue
-      pick[team] = other[team] !== standIn.id ? standIn.id :
+      pick[team] = standIn && other[team] !== standIn.id ? standIn.id :
         defenders.find(p=>p.id!==other[team])?.id ?? ''
     }
   }
@@ -214,7 +223,7 @@ export function arrange(s,r,sign,players=s.players) {
       continue
     }
     if (p.id === defendingKeeper?.id) {
-      guardFreeKick(p,r,sign)
+      guardGoal(p,r,sign)
       continue
     }
     const wall = r.wall?.find(w => w.id === p.id)

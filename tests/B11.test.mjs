@@ -36,8 +36,8 @@ function band(value, low, high) {
   assert.ok(value >= low && value <= high, `${value} outside [${low}, ${high}]`)
 }
 
-test('A01 midfield calibration and upright markers at 336×188', t => {
-  const { update, project, stature } = view(336, 188)
+test('A01 wide setting (0.85 zoom) and upright markers at 336×188', t => {
+  const { update, project, stature } = view(336, 188, { zoom: 0.85 })
   // Establish A01's reference aim just off centre for the frozen projection.
   update(scene(0.45, 0), dt)
   const [x, y] = project(0, 0)
@@ -83,8 +83,8 @@ test('A01 diagonal release from rest with tracking enabled', t => {
   band(delay * dt, 0.08, 0.18)
 })
 
-test('left box still, active 480×270 crop with the top 45 px excluded', t => {
-  const { update, project, stature } = view()
+test('A01 wide setting (0.85 zoom), left box active 480×270 crop', t => {
+  const { update, project, stature } = view(480, 270, { zoom: 0.85 })
   // Approximate ground positions inferred from the posts and penalty area.
   update(scene(-45.5, -5.5, [player('server', -41.5, -5.3), player('keeper', -47, -5, 1, 'GK')]), dt)
   const [x, y] = project(-45.5, -5.5, 0.11)
@@ -198,7 +198,7 @@ test('touch noise stays in the dead zone and a new match cuts immediately', () =
     s.ball.vel = { x: 6 * sign, z: -8 * sign, y: sign }
     update(s, dt)
     assert.deepEqual(project(0, 0), spot)
-    band(camera.fov, 15.999, 16.001)
+    band(camera.fov, 13.62, 13.63)
   }
   const restart = scene(12, 0)
   restart.matchId = 'rematch'
@@ -221,7 +221,7 @@ test('independent seats, read-only snapshots, live settings and disposal', () =>
   a.configure({ height: 31, zoom: 1.2, speed: 1.5 })
   for (let i = 0; i < 180; i++) a.update(s, dt)
   band(a.camera.position.y, 30.99, 31.01)
-  band(a.camera.fov, 13, 14)
+  band(a.camera.fov, 11.36, 11.38)
   assert.deepEqual(b.project(0, 0), second)
   assert.deepEqual(s, snapshot)
   const final = a.project(0, 0)
@@ -420,5 +420,131 @@ test('pitchside tracks the real tackle, shot, goal and rebound across replay rat
         t.diagnostic(`${route} ${nearest.toFixed(2)}–${farthest.toFixed(2)} m, ${samples.join(', ')}`)
       }
     }
+  }
+})
+
+test('default field width and player height against both A01 compositions', t => {
+  const mid = view(336, 188)
+  mid.update(scene(0.45, 0), dt)
+  const span = mid.project(9.15, 0)[0] - mid.project(-9.15, 0)[0]
+  band(span / 336, 0.44, 0.46)
+  band(336 * 18.3 / span, 40, 41)
+  band(mid.stature(-11.5, -15), 12, 13)
+  band(mid.stature(6.3, 22), 18, 19)
+  const box = view()
+  box.update(scene(-45.5, -5.5, [player('server', -41.5, -5.3), player('keeper', -47, -5, 1, 'GK')]), dt)
+  const [u, v] = box.project(-45.5, -5.5, 0.11)
+  band(u / 480, 0.35, 0.38)
+  band(v / 270, 0.4, 0.43)
+  band(box.stature(-34, -29), 19, 20)
+  band(box.stature(-35, 13), 27, 28)
+  t.diagnostic(`circle ${span.toFixed(1)} px, box ball ${(u / 4.8).toFixed(1)}%,${(v / 2.7).toFixed(1)}%`)
+})
+
+const simulation = { skip: !integrated && 'Requires the integrated practice simulation' }
+
+test('720p kickoff projects the posed broadcast mesh at about 57 px', simulation, async t => {
+  const { createPractice } = await import('../integration/practice.mjs')
+  const { createViews } = await import('../sim-qa/skins.mjs')
+  const game = createPractice({ seed: 42, mode: 'offline' })
+  const live = view(1280, 720)
+  const views = createViews()
+  const bando = game.getState().players.find(p => p.id === 'CBA-ban')
+  const model = views.model(bando)
+  t.after(() => { model.dispose(); views.dispose() })
+  const bounds = new THREE.Box3()
+  const point = new THREE.Vector3()
+  for (let i = 1; i <= 185; i++) {
+    const s = game.step(null)
+    live.update(s, dt)
+    views.update(s, dt)
+    model.draw(s, dt, (mesh, level) => {
+      if (i !== 185 || level !== 1) return
+      for (let j = 0; j < mesh.geometry.attributes.position.count; j++) {
+        mesh.getVertexPosition(j, point).applyMatrix4(mesh.matrixWorld).project(live.camera)
+        bounds.expandByPoint(point)
+      }
+    })
+  }
+  const size = bounds.getSize(point)
+  band(size.y * 360, 56, 59)
+  band(size.x * 640, 12, 16)
+  t.diagnostic(`Bando ${(size.x * 640).toFixed(1)} × ${(size.y * 360).toFixed(1)} px`)
+})
+
+test('720p live buildup, cross, header and cutback preserve short outlets and the goal', simulation, async t => {
+  const { create, step } = await import('../integration/simulation.mjs')
+  const { createPractice } = await import('../integration/practice.mjs')
+  const { playOpening } = await import('../sim-qa/opening.mjs')
+  for (const route of ['buildup', 'cross', 'cutback']) {
+    const { camera, update, stature, project } = view(1280, 720)
+    let frames = 0, visible = 0, height = 0, goalFrames = 0
+    let previous, velocity, maxAcceleration = 0
+    function measure(s) {
+      const fov = camera.fov
+      update(s, dt)
+      if (s.phase !== 'live' && s.phase !== 'goal') {
+        previous = velocity = undefined
+        return
+      }
+      if (frames++) band(Math.abs(camera.fov - fov), 0, 0.08)
+      const b = s.ball.pos
+      const team = s.possession ?? s.lastTouch?.team
+      const [x, y] = project(b.x, b.z, b.y)
+      band(x, 100, 1180)
+      band(y, 56, 664)
+      const nearby = []
+      for (const p of s.players) {
+        if (p.red) continue
+        const { x, z } = p.pos
+        const d = Math.hypot(x - b.x, z - b.z)
+        const inside = [0, 1.8].every(h => {
+          const [u, v] = project(x, z, h)
+          return u >= 0 && u <= 1280 && v >= 0 && v <= 720
+        })
+        if (inside) visible++
+        if (p.team === team && d < 15) assert.ok(inside, `${p.id} lost at ${s.tick}`)
+        nearby.push({ d, size: stature(x, z) })
+      }
+      nearby.sort((a, b) => a.d - b.d)
+      height += (nearby[0].size + nearby[1].size + nearby[2].size) / 3
+
+      // Measure motion on fixed turf, independently of player movement.
+      const spot = new THREE.Vector2(...project(0, 0))
+      if (previous) {
+        const step = spot.clone().sub(previous)
+        if (velocity) maxAcceleration = Math.max(maxAcceleration, step.distanceTo(velocity))
+        velocity = step
+      }
+      previous = spot
+      if (route === 'cross' ? s.tick >= 120 && s.tick <= 173 : route === 'cutback' && s.tick >= 305) {
+        goalFrames++
+        for (const z of [-3.66, 3.66]) for (const h of [0, 2.44]) {
+          const [u, v] = project(52.5, z, h)
+          band(u, 60, 1220)
+          band(v, 40, 680)
+        }
+        const keeper = s.players.find(p => p.team === 1 && p.position === 'GK')
+        const [u] = project(keeper.pos.x, keeper.pos.z)
+        band(u, 80, 1200)
+      }
+    }
+    if (route === 'buildup') {
+      const s = create({ matchId: 'ai', seed: 42, clubs: ['CBA', 'VGR'] })
+      for (let i = 0; i < 2000; i++) {
+        step(s, [null, null], [false, false])
+        measure(s)
+      }
+      assert.ok(frames > 1500)
+    } else {
+      const game = createPractice({ seed: route === 'cross' ? 20260055 : 20260054 })
+      await playOpening(game, route, (_, s) => measure(s))
+      assert.ok(goalFrames >= 54)
+      if (route === 'cutback') assert.equal(game.getState().phase, 'goal')
+    }
+    band(height / frames, route === 'cutback' ? 64 : 56, 72)
+    band(visible / frames, 14, 22)
+    band(maxAcceleration, 0, 1.5)
+    t.diagnostic(`${route} mean upright height ${(height / frames).toFixed(1)} px, ${(visible / frames).toFixed(1)} players, peak ${maxAcceleration.toFixed(2)} px/frame²`)
   }
 })

@@ -82,7 +82,8 @@ function composition(s, seat, x, z, vx, vz, steady) {
  */
 export function createCamera(THREE, camera, options = {}) {
   const point = new THREE.Vector3()
-  const pan = spring(), tilt = spring(), lift = spring(), rail = spring(), lens = spring()
+  const pan = spring(), tilt = spring(), lift = spring()
+  const rail = spring(), lens = spring(), truck = spring()
   let height = 25, zoom = 1, speed = 1, steady = false
   let matchId, tick, anchorX, anchorZ, lastX, lastZ
   let vx = 0, vz = 0, disposed = false
@@ -130,27 +131,47 @@ export function createCamera(THREE, camera, options = {}) {
     const x = pan(shot.aimX, rate, dt, cut)
     const z = tilt(shot.aimZ, rate, dt, cut)
     const y = lift(clamp(b.y - 1, 0, 12) * (steady ? 0.12 : 0.2), 6, dt, cut)
-    camera.position.set(x * 0.27, rail(height, 5, dt, cut), 92)
-    camera.lookAt(x, y, z)
+
+    // Show the goal before the cross. Slide eye and target together so
+    // framing changes leave the camera-relative input direction intact.
+    // The second spring follows more slowly to soften movement at high zoom.
+    const distance = Math.abs(mix(anchorX, shot.aimX, 0.4))
+    const zone = ramp(7, 29, distance) * (1 - ramp(30, 41, distance))
+    // When playing out from the back leave space for the outlet upfield.
+    const team = s.possession ?? s.lastTouch?.team
+    const retreat = team != null && s.attack[team] * anchorX < 0
+    const lead = Math.sign(anchorX) * 5.4 * zone * (retreat ? ramp(25, 36, distance) : 1)
+    // At kickoff the taker stands behind the centre spot. Leave a little
+    // room in front of the ball instead of centring on the taker's heels.
+    const focus = s.restart?.kind === 'kickoff' && (s.phase === 'kickoff' || s.phase === 'countdown')
+      ? b.x + 0.35 * s.attack[s.restart.team] : shot.aimX + lead
+    const offset = truck(steady ? shot.aimX : focus, steady ? rate : 6.4 * speed, dt, cut) - x
+    camera.position.set(x * 0.27 + offset, rail(height, 5, dt, cut), 92)
+    camera.lookAt(x + offset, y, z)
     camera.updateMatrixWorld()
 
-    // A01 centre-circle span at 25 m elevation and 92 m setback. Narrow
-    // toward goal, compensating for reduced distance on the near wing.
+    // Zoom 0.85 matches A01 at midfield. At 1, use 85% of that span
+    // (18% taller players). Ease back out on the wings for long switches.
     const degrees = steady ? 17 : mix(16, 13.4, shot.box) * (1 + 0.1 * shot.switchPlay)
     const aspectScale = Math.max(1, (16 / 9) / camera.aspect)
-    const base = Math.tan(degrees * Math.PI / 360) * aspectScale / zoom
+    const wide = ramp(17, 26, Math.abs(anchorZ))
+    const base = Math.tan(degrees * Math.PI / 360) * aspectScale *
+      (steady ? 1 : mix(0.85, 1, wide)) / zoom
     const ball = extent(b.x, b.y, b.z)
-    const ahead = extent(b.x + vx * 0.25, b.y, b.z + vz * 0.25)
+    // Do not pull back for the predicted path of a shot beyond the net.
+    const aheadX = b.x + vx * 0.25
+    const ahead = extent(steady ? aheadX : clamp(aheadX, -53, 53), b.y, b.z + vz * 0.25)
     const goal = Math.sign(x) * 52.5
-    const posts = Math.max(extent(goal, 2.44, -3.66), extent(goal, 0, 3.66))
+    const posts = Math.max(extent(goal, 2.44, -3.66), extent(goal, 0, 3.66), extent(goal, 2.44, 3.66))
+    const goalWidth = steady ? shot.box / 0.84 : ramp(24, 33, distance) / 0.86
     const width = 1 + Math.max(0, z - 5) / 135
     let target = Math.max(base * width,
-      shot.box * posts / 0.84, ahead / 0.72, ball / 0.75)
+      goalWidth * posts, ahead / 0.72, ball / 0.75)
     // Allow room beneath the boots of a possible switch outlet on the near flank.
     for (const p of s.players) {
       if (p.red || p.pos.z < 15) continue
       point.set(p.pos.x, 0, p.pos.z).applyMatrix4(camera.matrixWorldInverse)
-      const lane = 1 - ramp(16, 24, Math.abs(p.pos.x - x))
+      const lane = 1 - ramp(16, 24, Math.abs(p.pos.x - (x + offset)))
       target = Math.max(target, (1 - shot.box) * lane * point.y / point.z / 0.86)
     }
     // Keep an emergency margin even during slow tracking or a sudden deflection.

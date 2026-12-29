@@ -17,7 +17,7 @@ import { createOverview } from './overview.mjs'
 const element = id => document.getElementById(id)
 let socket, room, local, sync, latest, input, editor, hud, replay
 let seat = 0, attacking = true, power = 0, ping, sequence = 0
-let noticeTimer, lastFrame = 0
+let noticeTimer, noticeCode, lastFrame = 0
 let sound, audioMatch, endTimer, volume = .7
 function stopSound() {
   clearTimeout(endTimer)
@@ -39,7 +39,8 @@ function playSound(state) {
   sound.update(state,seat)
   if (state.phase === 'fulltime') endTimer = setTimeout(stopSound,1800)
 }
-function notice(text) {
+function notice(text,code) {
+  noticeCode = code
   clearTimeout(noticeTimer)
   element('notice').textContent = text
   noticeTimer = setTimeout(() => element('notice').textContent = '',3500)
@@ -111,7 +112,20 @@ function releaseInput() {
   input?.dispose()
   input = null
 }
+// The host accepts a two-second tick window. After a long gap, queued
+// frames can arrive in a burst. A pong on this ordered socket separates
+// the backlog from the next authoritative update generated after our ping.
+const maxFrameGap = 1300
+let frameAt, probe
+function waitForFrame() {
+  releaseInput()
+  power = 0
+  if (probe != null) return
+  probe = Date.now()+.5
+  transmit({v:1,type:'ping',time:probe})
+}
 function resetViews() {
+  frameAt = probe = null
   releaseInput()
   hud?.dispose()
   replay?.dispose()
@@ -141,8 +155,38 @@ function clearMatch() {
   backdrop()
 }
 
+function panelOpen() {
+  // The lineup dialog lives inside its own shadow root.
+  return document.querySelector('dialog[open]') ||
+    document.activeElement?.shadowRoot?.querySelector('dialog[open]')
+}
+
+function enableInput() {
+  if (input || !latest || probe != null || element('tools').hidden || panelOpen()) return
+  input = createInput()
+  if (!local) {
+    // Read B04 after its own listeners, within the same budget as timer polls.
+    addEventListener('keydown',networkInput)
+    addEventListener('keyup',networkInput)
+  }
+}
+
+function focusField() {
+  if (!element('tools').hidden && !panelOpen()) element('field').focus({preventScroll:true})
+}
+
+// Native dialogs restore their opener's focus. Use the pitch as that opener
+// so keyboard navigation stays native inside panels and gameplay resumes on exit.
+function openPanel(open) {
+  focusField()
+  releaseInput()
+  power = 0
+  open()
+}
+
 function confirm(state) {
   latest = state
+  if (state.phase === 'fulltime' && noticeCode === 'NOT_PLAYING') notice('')
   const side = state.restart?.team ?? state.possession ?? state.lastTouch?.team
   if (side != null) attacking = side === seat
   replay.record(state)
@@ -152,29 +196,30 @@ function confirm(state) {
     lobby.update({status:{phase:'countdown',countdown:Math.ceil(state.countdown)}})
   }
   const visible = !!local || !['countdown','fulltime'].includes(state.phase)
-  if (visible && !input) {
-    input = createInput()
-    if (!local) {
-      // Read B04 after its own listeners, within the same budget as timer polls.
-      addEventListener('keydown',networkInput)
-      addEventListener('keyup',networkInput)
-    }
-  }
+  const entering = visible && element('tools').hidden
   lobby.setVisible(!visible)
   element('tools').hidden = !visible
   element('reset').hidden = !local
   element('vote').hidden = !!local
+  if (entering) focusField()
+  if (visible) enableInput()
 }
 
 function receive(msg) {
   recovery.receive(msg)
   if (msg.type === 'pong') {
+    if (msg.time === probe) {
+      probe = null
+      frameAt = performance.now()
+      return
+    }
     ping = Date.now()-msg.time
     lobby.update({ping})
     return
   }
   if (msg.type === 'error') {
-    if (latest) notice(msg.message)
+    if (latest?.phase === 'fulltime' && msg.code === 'NOT_PLAYING') return
+    if (latest) notice(msg.message,msg.code)
     else lobby.update({error:msg})
     return
   }
@@ -185,6 +230,7 @@ function receive(msg) {
   if (msg.type === 'welcome') {
     local = null
     begin(msg.seat)
+    if (msg.room.matchId) waitForFrame()
   }
   if (msg.type === 'load') {
     if (msg.rosterVersion !== rosterVersion) {
@@ -209,6 +255,9 @@ function receive(msg) {
   }
   if (!sync?.receive(msg)) return
   if (msg.type === 'snapshot' || msg.type === 'delta') {
+    const now = performance.now()
+    if (frameAt != null && now-frameAt > maxFrameGap) waitForFrame()
+    frameAt = now
     sequence = Math.max(sequence,msg.ack)
     // Only accepted authoritative frames go to replay, tactics and audio.
     confirm(msg.type === 'snapshot' ? msg.state : {...latest,...msg.patch,tick:msg.tick})
@@ -225,7 +274,7 @@ function resetLocal() {
   unlockSound()
   begin(0)
   confirm(local.reset())
-  element('reset').blur()
+  focusField()
   render()
 }
 
@@ -238,7 +287,9 @@ function sample(dt) {
 
 // Catch up simulation time locally only. Network input samples never run in this loop.
 function step() {
-  if (!local || !input || latest.phase === 'fulltime' || document.querySelector('dialog[open]')) return
+  if (!local || latest.phase === 'fulltime' || panelOpen()) return
+  enableInput()
+  if (!input) return
   const next = local.step(sample(DT))
   if (next.tick % 3 === 0 || next.phase === 'fulltime') confirm(next)
 }
@@ -249,11 +300,12 @@ let lastSample = 0
 function networkInput() {
   if (local || !sync || !latest || !input || latest.phase === 'fulltime' ||
       room?.phase === 'paused' || room?.phase === 'forfeit' ||
-      socket.readyState !== WebSocket.OPEN || document.querySelector('dialog[open]')) {
+      socket.readyState !== WebSocket.OPEN || panelOpen()) {
     lastSample = 0
     return
   }
   const now = performance.now()
+  if (now-frameAt > maxFrameGap) return waitForFrame()
   if (now - lastSample < DT*1000 || socket.bufferedAmount > 8192) return
   lastSample = now
   const command = sample(DT)
@@ -266,6 +318,7 @@ function render() {
   const now = performance.now()
   const replayFrame = replay.sample(now)
   const frame = replayFrame ?? sync?.sample(now) ?? latest
+  if (!replayFrame && document.activeElement === element('skip')) focusField()
   element('skip').hidden = !replayFrame
   scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat)
   lastFrame = now
@@ -288,11 +341,20 @@ element('settings').oninput = ({target}) => {
   }
   else scene.configure({[target.name]:target.type === 'checkbox' ? target.checked : target.valueAsNumber})
 }
-element('menu').onclick = () => element('pause').showModal()
+document.addEventListener('focusin',event => {
+  if (event.target === element('field')) enableInput()
+})
+for (const dialog of document.querySelectorAll('dialog.panel')) {
+  dialog.addEventListener('close',focusField)
+}
+element('menu').onclick = () => openPanel(() => element('pause').showModal())
 element('options').onclick = () => element('settings').showModal()
 element('help').onclick = () => element('controls').showModal()
-element('team').onclick = () => editor.open()
-element('skip').onclick = () => replay.skip()
+element('team').onclick = () => openPanel(() => editor.open())
+element('skip').onclick = () => {
+  replay.skip()
+  focusField()
+}
 element('reset').onclick = resetLocal
 element('vote').onclick = () => send({v:1,type:'pause'})
 element('exit').onclick = () => local ? clearMatch() : send({v:1,type:'leave'})

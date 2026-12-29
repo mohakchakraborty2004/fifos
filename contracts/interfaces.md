@@ -1,6 +1,6 @@
 # FIFOS 1.0 module interfaces
 
-All runtime modules export named functions from `<directory>/index.mjs`. See [the types](index.mjs), [sample frames](samples.mjs) and [owners, paths and checks](../docs/board.md). A01 is documentation and a projection test. No reference media is shipped in the client.
+All runtime modules export named functions from `<directory>/index.mjs`. See [the types](index.mjs), [sample frames](samples.mjs), [practice controls](../sim-qa/README.md#opening-practice) and [owners, paths and checks](../docs/board.md). A01 is documentation and a projection test. No reference media is shipped in the client.
 
 ## Authority and time
 
@@ -34,7 +34,7 @@ B01 exposes `pitch` and `restartPosition(kind,point)`. The outside edges are x Â
 
 A04 `createDirectory({now,ttlMs,graceMs})` returns synchronous create(nickname), join(code,nickname), resume(token), get(code), disconnect(token), leave(token) and sweep(). The first three return {room,seat,token}. Errors have a code. B05 `createHost({wss,simulation,clubs,rosterVersion,createLoop,createDirectory,codec,recovery,options})` returns {rooms,close}. B05 owns rotation of client credentials. Only welcome and resume carry them.
 
-Use JSON v1 on /ws. The 20 Hz stream uses epoch milliseconds. C01 `encodeSnapshot(state,previousOrNull,ack,serverTime)` consumes an immutable baseline. A delta requires a matching matchId and baseTick and replaces top-level keys. A newer revision can supersede an equal tick for administrative changes. Reject old sequences and duplicate event IDs. `createSync({send,seat})` returns receive, input, sample(performance.now()) and dispose. C02 `createRecovery({send,connect,storage,onStatus})` receives current socket messages, onOpen, onClose, leave and dispose. Recovery lasts 45 seconds. Both clients must acknowledge load before stepping.
+Use JSON v1 on /ws. The 20 Hz stream uses epoch milliseconds. C01 `encodeSnapshot(state,previousOrNull,ack,serverTime)` consumes an immutable baseline. A delta requires a matching matchId and baseTick and replaces top-level keys. A newer revision can supersede an equal tick for administrative changes. Reject old sequences and duplicate event IDs. `createSync({send,seat})` returns receive, input, sample(performance.now()) and dispose. C02 `createRecovery({send,connect,storage,onStatus})` receives current socket messages, onOpen, onClose, leave and dispose. Recovery lasts 45 seconds. Both clients must acknowledge load before stepping. On live resume or a gap over 1.3 seconds the browser drops queued controls, sends a ping and waits for an accepted frame after the matching pong before sampling again.
 
 C17 `applyTactics(roomOrState,seat,msg,ctx)` validates lobby {matchId:null,seq,xi,formation,width} or match {matchId,seq,formation,width} or {matchId,seq,outId,inId}. `applyLineups(s,room,ctx)` runs at tick zero. Only B12 may change substitution counters. C16 `voteSkip(s,seat)` returns true once after both votes.
 

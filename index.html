@@ -18,12 +18,12 @@
     .panel h2 { margin-top:0; color:#ceff42 }
     .panel label {display:flex;justify-content:space-between;margin:1.5rem 0;accent-color:#ceff42}
     .panel::backdrop {background:#06102488}
-    #notice {position:fixed; bottom:14%; left:50%; transform:translateX(-50%); background:#0b1520ee; padding:.7em 1em; border-radius:.4em; text-align:center}
+    #notice {pointer-events:none; position:fixed; bottom:14%; left:50%; transform:translateX(-50%); background:#0b1520ee; padding:.7em 1em; border-radius:.4em; text-align:center}
     #notice:empty {display:none}
   </style>
 </head>
 <body>
-  <canvas id="field" aria-label="Harbour stadium"></canvas>
+  <canvas id="field" tabindex="-1" aria-label="Harbour stadium"></canvas>
   <div id="hud"></div>
   <div id="lobby"></div>
   <nav id="tools" hidden>

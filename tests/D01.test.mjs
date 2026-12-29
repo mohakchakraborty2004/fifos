@@ -1,7 +1,7 @@
 import test from 'node:test'
 import {
   testLobby, testRooms, testLoading, testQuit, testReload, testJourney,
-  testOpenPlay, testSave, testTimeout, playwrightTransport
+  testOpenPlay, testCooperativeGoal, testSave, testTimeout, playwrightTransport
 } from '../online-qa/index.mjs'
 
 const journey = process.env.FIFOS_QA_LEGACY === '1' ? testJourney : testOpenPlay
@@ -47,6 +47,11 @@ for (const rtt of [50, 100, 180]) {
     await journey({ url, power, skipReplay, createSync, rtt, log: result => log(t, result) })
   })
 }
+
+test('D01 cooperative keeper own goal • 180ms RTT, jitter and 2% loss', { skip }, async t => {
+  const { createSync } = await import('../sync/index.mjs')
+  await testCooperativeGoal({ url, createSync, log: result => log(t, result) })
+})
 
 async function launch(t) {
   const { chromium } = await import('playwright-core')

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient, until } from './client.mjs'
 import { play, kickOff, watchSave } from './play.mjs'
+import { cooperativeGoal } from './cooperative.mjs'
 export { testLobby } from './lobby.mjs'
 export { measureSimulation, playwrightTransport } from './client.mjs'
 
@@ -413,6 +414,25 @@ export function testSave(options) {
       await leave(peers)
       return evidence
     } finally {
+      options.log?.(evidence)
+    }
+  })
+}
+
+/** One scripted home shot, away catch and deliberate keeper own goal.
+ * @param {Options} options */
+export function testCooperativeGoal(options) {
+  return session({ ...options, rtt: 180 }, async open => {
+    const peers = await start(open, 30)
+    const { matchId, seed } = peers[0].load
+    const evidence = { scenario: 'cooperative keeper own goal', rttMs: 180, matchId, seed, controls: {} }
+    try {
+      await cooperativeGoal(peers, compare, evidence)
+      evidence.clients = peers.map(p => p.report())
+      await leave(peers)
+      return evidence
+    } finally {
+      evidence.clients ??= peers.map(p => p.report())
       options.log?.(evidence)
     }
   })

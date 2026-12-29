@@ -58,7 +58,8 @@ export function createGloves(THREE, root, joints) {
     direction.x += sign * .125 * Math.cos(yaw)
     direction.z -= sign * .125 * Math.sin(yaw)
     arm.parent.worldToLocal(direction).sub(arm.position)
-    const length = clamp(direction.length(), .12, (a + b) * .997)
+    // Keep at least a 40 degree included angle even on a chest catch.
+    const length = clamp(direction.length(), (a + b) * .345, (a + b) * .997)
     direction.normalize()
     const projection = (length * length + a * a - b * b) / (2 * length)
     elbow.set(sign * .55, -.65, -1)

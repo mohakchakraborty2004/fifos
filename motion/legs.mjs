@@ -21,6 +21,7 @@ export function createLeg(THREE, joints, side, sign) {
   const rotation = new THREE.Quaternion()
   const angles = new THREE.Euler()
   const target = new THREE.Vector3()
+  const prior = new THREE.Vector3()
   const plant = new THREE.Vector3()
   const correction = new THREE.Vector3()
   let planted = false
@@ -91,6 +92,16 @@ export function createLeg(THREE, joints, side, sign) {
     pitch += (angle - pitch) * weight
   }
 
+  // Unannounced contact may arrive after the wind-up. Bound the ankle's
+  // approach in world space instead of teleporting to an unreachable touch.
+  function constrain(dt, striking, reset) {
+    if (striking && !reset) {
+      target.y = clamp(target.y, prior.y - 9*dt, prior.y + 9*dt)
+      target.sub(prior).clampLength(0, 15*dt).add(prior)
+    }
+    prior.copy(target)
+  }
+
   // Lower the pelvis before solving, so a flat foot stays flat even at full extension.
   function dropNeeded(root, hips) {
     socket.copy(thigh.position).applyQuaternion(hips.quaternion).add(hips.position)
@@ -111,8 +122,8 @@ export function createLeg(THREE, joints, side, sign) {
     const length = clamp(hypot(x, dy, z), reach * .29, reach * .998)
     const flex = acos(clamp((upper ** 2 + length ** 2 - lower ** 2) / (2 * upper * length), -1, 1))
     const knee = acos(clamp((length ** 2 - upper ** 2 - lower ** 2) / (2 * upper * lower), -1, 1))
-    const roll = atan2(x, Math.max(.05, dy))
-    const bend = -atan2(z, hypot(x, dy)) - flex
+    const roll = clamp(atan2(x, Math.max(.05, dy)), -.95, .95)
+    const bend = clamp(-atan2(z, hypot(x, dy)) - flex, -2.18, .86)
     rotation.setFromEuler(angles.set(bend, yaw, roll, 'YZX'))
     thigh.quaternion.copy(hips.quaternion).invert().multiply(rotation)
     shin.rotation.set(knee, 0, 0)
@@ -125,6 +136,6 @@ export function createLeg(THREE, joints, side, sign) {
   return {
     sign, side, target, sole, reach, toeLength: toe.position.z, toeHeight: toe.position.y,
     get yaw() { return heading },
-    gait, pose, dropNeeded, solve
+    gait, pose, constrain, dropNeeded, solve
   }
 }

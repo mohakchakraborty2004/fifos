@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { DT, JOINTS } from '../contracts/index.mjs'
@@ -24,7 +25,7 @@ function scene(t, index = 9) {
   t.after(() => { motion.dispose(); athlete.dispose() })
   const at = name => joints[name].getWorldPosition(vector())
   function frame(c) {
-    if (c) movePlayer(p, c, { dt: DT })
+    if (c) movePlayer(p, c, { dt: DT, tick: s.tick + 1 })
     s.tick++
     motion.update(p, s, DT)
     root.updateMatrixWorld()
@@ -48,6 +49,10 @@ test('B03 acceleration, sprint, hard reversal and braking on the B10 skeleton', 
       assert.ok(at(side + 'Toe').y > 0)
       close(foot.distanceTo(at(side + 'Leg')), .235 * height)
       close(at(side + 'Leg').distanceTo(at(side + 'UpLeg')), .24 * height)
+      const thigh = joints.hips.quaternion.clone().multiply(joints[side + 'UpLeg'].quaternion)
+      const plane = new THREE.Euler().setFromQuaternion(thigh, 'YZX')
+      assert.ok(plane.x >= -2.181 && plane.x <= .861)
+      assert.ok(Math.abs(plane.y) <= .851 && Math.abs(plane.z) <= .951)
       const flex = joints[side + 'Leg'].rotation.x
       assert.ok(flex > 0 && flex < 2.65)
       return foot
@@ -199,13 +204,21 @@ test('upper-body touches do not start a strike and return to the bind height aft
   const head = at('head').y
   s.lastTouch = { playerId: p.id, tick: s.tick + 1, t: .8, kind: 'header',
     pos: { x: .25, y: height + .25, z: 0 } }
-  frame()
+  for (let i = 0; i < 9; i++) {
+    const y = at('hips').y
+    frame()
+    assert.ok(Math.abs(at('hips').y - y) < .065)
+  }
   assert.ok(at('head').y > head + .18)
   close(at('leftFoot').x, at('rightFoot').x)
   for (let i = 0; i < 30; i++) frame()
   close(at('leftFoot').y, ground)
   s.events.push({ type: 'save', tick: s.tick + 1, playerId: p.id, pos: { x: .45, y: 1, z: .2 } })
-  frame()
+  for (let i = 0; i < 4; i++) {
+    const old = anglesOf(joints)
+    frame()
+    assert.ok(angularStep(old, anglesOf(joints)) < .55)
+  }
   assert.ok(at('rightHand').x > .2)
   close(at('rightFoot').y, ground)
   for (let i = 0; i < 30; i++) frame()
@@ -213,7 +226,7 @@ test('upper-body touches do not start a strike and return to the bind height aft
 })
 
 test('held ball overrides stale glove offsets and follows keeper heading through release', t => {
-  const { p, s, frame, at } = scene(t, 0)
+  const { p, s, frame, at, joints } = scene(t, 0)
   p.keeper = { mode: 'recover', hand: { x: .45, y: .4, z: .3 } }
   s.ball.heldBy = p.id
   for (let i = 0; i < 50; i++) {
@@ -228,7 +241,11 @@ test('held ball overrides stale glove offsets and follows keeper heading through
   s.ball.heldBy = null
   s.lastTouch = { playerId: p.id, tick: s.tick + 1, t: 0, pos: { ...s.ball.pos }, kind: 'throw' }
   s.ball.pos.x = 5
-  frame()
+  for (let i = 0; i < 3; i++) {
+    const old = anglesOf(joints)
+    frame()
+    assert.ok(angularStep(old, anglesOf(joints)) < .55)
+  }
   const hand = at('leftHand')
   assert.ok(hand.x * p.facing.x + hand.z * p.facing.z > .43)
   for (let i = 0; i < 30; i++) frame()
@@ -256,4 +273,221 @@ test('read-only input, seek reset and idempotent disposal without destroying B10
   assert.ok(bind.equals(joints.hips.position))
   close(root.position.length(), 0)
   for (const name of JOINTS) close(joints[name].quaternion.w, 1)
+})
+
+function surfaceHeight(root) {
+  const mesh = root.children.find(child => child.isSkinnedMesh)
+  const v = vector()
+  let low = Infinity
+  for (let i = 0; i < mesh.geometry.attributes.position.count; i++) {
+    mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld)
+    low = Math.min(low, v.y)
+  }
+  return low
+}
+
+function anglesOf(joints) {
+  return JOINTS.map(name => joints[name].quaternion.clone())
+}
+
+function angularStep(a, b) {
+  return Math.max(...a.map((q, i) => q.angleTo(b[i])))
+}
+
+test('C05 pushes load the planted leg and accelerate the free arms, then expire', t => {
+  for (const kind of ['pressure', 'stumble']) {
+    const { frame, at, s, p, joints } = scene(t)
+    frame()
+    const foot = at('leftFoot')
+    const arm = joints.leftArm.rotation.z
+    const base = at('hips').y
+    p.impact = { tick:s.tick + 1, dx:0, dz:1, kind, strength:.9, durationTicks:26 }
+    frame()
+    close(at('hips').y, base)
+    for (let i = 0; i < 10; i++) {
+      frame()
+      close(foot.distanceTo(at('leftFoot')), 0)
+    }
+    assert.ok(at('hips').y < base - .02)
+    assert.ok(at('head').z > .04)
+    assert.ok(Math.abs(joints.leftArm.rotation.z - arm) > .14)
+    for (let i = 0; i < 24; i++) frame()
+    close(at('hips').y, base)
+    close(joints.leftArm.rotation.z, arm)
+  }
+})
+
+test('fall, slide and get-up stay on the skinned surface without knee or hip pops', t => {
+  let peak = 0, rotation = 0, clearance = 0
+  for (const [kind, dx, dz] of [['fall',1,0], ['fall',0,1], ['fall',-1,0], ['slide',1,0]]) {
+    const { frame, at, s, p, root, joints, height } = scene(t)
+    frame()
+    const stand = at('hips').y
+    const durationTicks = kind === 'slide' ? 57 : 48
+    p.impact = { tick:s.tick + 1, dx, dz, kind, strength:.95, durationTicks }
+    p.balance = .46
+    p.vel.x = kind === 'slide' ? 4 : 0
+    p.recovery = durationTicks * DT
+    for (let i = 0; i <= durationTicks; i++) {
+      const old = anglesOf(joints)
+      const y = at('hips').y
+      frame({ move:{x:0,z:0} })
+      const low = surfaceHeight(root)
+      clearance = Math.max(clearance, Math.abs(low))
+      peak = Math.max(peak, Math.abs(y - at('hips').y))
+      rotation = Math.max(rotation, angularStep(old, anglesOf(joints)))
+      for (const side of ['left','right']) {
+        const knee = joints[side + 'Leg'].rotation.x
+        assert.ok(knee >= 0 && knee <= 2.6)
+        close(at(side + 'Foot').distanceTo(at(side + 'Leg')), .235 * height)
+      }
+      if (i === Math.floor(durationTicks * .46)) {
+        const hip = at('hips')
+        assert.ok(hip.y < .28 && at('head').y < .65)
+        if (kind === 'slide') {
+          assert.ok(Math.max(at('rightFoot').x, at('leftFoot').x) > hip.x + .68)
+        } else {
+          const direction = at('head').sub(hip)
+          assert.ok(direction.x * dx + direction.z * dz > .4)
+        }
+      }
+    }
+    p.balance = 1
+    for (let i = 0; i < 36; i++) frame()
+    close(at('hips').y, stand, .002)
+  }
+  t.diagnostic(`max turf error ${clearance.toFixed(6)} m, hip step ${peak.toFixed(3)} m, joint step ${rotation.toFixed(3)} rad`)
+  assert.ok(clearance < .001)
+  assert.ok(peak < .125 && rotation < .55)
+})
+
+test('bounded contacts and follow-through on both sides, including late reaches', t => {
+  let peak = 0, rotation = 0
+  for (const [kind,x,y,z] of [['shot',.93,.11,-.1],['tackle',.9,.11,.26],['volley',.55,.62,.14]]) {
+    const { s, frame, p, at, joints } = scene(t)
+    s.ball.pos = { x,y,z }
+    for (let i = 0; i < 20; i++) frame()
+    const boot = z > 0 ? 'rightFoot' : 'leftFoot'
+    s.lastTouch = {tick:s.tick+1, t:.4, pos:s.ball.pos, playerId:p.id, kind}
+    s.ball.pos = {x:4,y:.11,z:0}
+    for (let i = 0; i < 30; i++) {
+      const before = at(boot)
+      const old = anglesOf(joints)
+      frame()
+      peak = Math.max(peak, at(boot).distanceTo(before))
+      rotation = Math.max(rotation, angularStep(old, anglesOf(joints)))
+    }
+  }
+  t.diagnostic(`max ankle step ${peak.toFixed(3)} m, joint step ${rotation.toFixed(3)} rad`)
+  assert.ok(peak < .26 && rotation < .56)
+})
+
+test('30/60/120 Hz replay, repeated snapshots, mirror and a backwards seek', t => {
+  function replay(hz, flip = 1) {
+    const { s, p, motion, joints, at } = scene(t)
+    p.facing.x = flip
+    s.ball.pos.x *= flip
+    p.impact = {tick:612, dx:.6*flip, dz:.8*flip, kind:'fall', strength:.86, durationTicks:60}
+    const result = []
+    for (let i = 0; i <= hz * 2; i++) {
+      const age = Math.floor(i * 60 / hz)
+      s.tick = 600 + age
+      p.vel.x = flip * Math.max(0, 1.2 - .05 * age)
+      p.pos.x = flip * Math.min(age,24) * .01
+      p.stride = Math.min(age,24) * .006
+      const copy = structuredClone(p)
+      motion.update(p, s, 1/hz)
+      assert.deepEqual(p, copy)
+      if (i % (hz / 30) === 0) {
+        const h = at('head')
+        result.push({ pose:anglesOf(joints), head:[h.x*flip,h.y,h.z*flip] })
+      }
+    }
+    s.tick = 639
+    motion.update(p, s, DT)
+    const fresh = scene(t)
+    fresh.motion.update(p, s, DT)
+    close(angularStep(anglesOf(joints), anglesOf(fresh.joints)), 0)
+    close(at('hips').distanceTo(fresh.at('hips')), 0)
+    // C12 can re-place a player before the original reaction expires.
+    s.phase = 'restart'
+    delete p.impact
+    motion.update(p, s, DT)
+    assert.ok(at('hips').y > .8)
+    return result
+  }
+  const baseline = replay(60)
+  for (const run of [replay(30), replay(120), replay(60,-1)]) {
+    run.forEach(({ pose, head }, i) => {
+      close(angularStep(pose, baseline[i].pose), 0, 1e-6)
+      head.forEach((v,k) => close(v, baseline[i].head[k], 1e-6))
+    })
+  }
+})
+
+// The initial v1 tree predates the optional C05 impact extension.
+test('B03 and C05 drive pressure, stumble, fall, and paired slide recovery', {
+  skip: !existsSync(new URL('../duels/impact.mjs', import.meta.url))
+}, async t => {
+  const { planDuels } = await import('../duels/index.mjs')
+  const { stepBall } = await import('../ball/index.mjs')
+  for (const [speed, kind] of [[1,'pressure'], [4,'stumble'], [8,'fall'], [8,'slide']]) {
+    const home = scene(t), away = scene(t, 19)
+    const { p, s } = home, q = away.p
+    s.players = [p,q]
+    const slide = kind === 'slide'
+    if (slide) {
+      p.pos.x = -speed * DT
+      p.vel.x = speed
+      q.pos.x = 1.4
+      q.facing.x = 1
+    } else {
+      q.pos.z = .57
+      q.vel.z = -speed
+      q.facing = {x:0,z:-1}
+    }
+    s.possession = slide ? 1 : 0
+    s.ball.pos = {x:slide ? 1.14 : .7, y:.11, z:0}
+    s.ball.vel = {x:0,y:0,z:0}
+    s.ball.spin = {x:0,y:0,z:0}
+    const challenger = slide ? p : q
+    const command = { action:slide ? 'slide' : 'shoulder', edge:'press',
+      move:challenger.facing, aim:challenger.facing, sprint:true }
+    for (const model of [home,away]) model.motion.update(model.p, s, DT)
+    let duration, low = Infinity, peak = 0, separation = Infinity
+    for (let age = 0; age === 0 || age <= duration + 35; age++) {
+      s.tick++
+      const commands = age ? {} : { [challenger.id]:command }
+      const ctx = { dt:DT, tick:s.tick, commands, clubs, contacts:[], touches:[],
+        evidence:[], path:[], prevBall:{...s.ball.pos},
+        emit(type,data) { s.events.push({id:'m'+s.tick, type, tick:s.tick, ...data}) } }
+      for (const player of s.players) movePlayer(player, commands[player.id], ctx)
+      planDuels(s, ctx)
+      stepBall(s, ctx)
+      if (!age) {
+        assert.equal(p.impact.kind, kind)
+        if (slide) assert.equal(q.impact.kind, 'fall')
+        duration = Math.max(p.impact.durationTicks, q.impact?.durationTicks ?? 0)
+      }
+      const snapshot = structuredClone(s)
+      for (const model of [home,away]) {
+        const old = anglesOf(model.joints)
+        model.motion.update(model.p, s, DT)
+        peak = Math.max(peak, angularStep(old, anglesOf(model.joints)))
+      }
+      assert.deepEqual(s, snapshot)
+      low = Math.min(low, home.at('hips').y)
+      if (slide && age >= 24 && age <= 30) {
+        for (const side of ['left','right']) {
+          separation = Math.min(separation, home.at(side+'Foot').distanceTo(away.at('hips')))
+        }
+      }
+    }
+    t.diagnostic(`${kind} minimum pelvis height ${low.toFixed(3)} m, peak rotation ${peak.toFixed(3)} rad`)
+    assert.ok(peak < .65)
+    assert.ok(kind === 'fall' || slide ? low < .28 : low > .55)
+    if (slide) assert.ok(separation > .33)
+    assert.equal(p.impact, undefined)
+    assert.ok(home.at('hips').y > .79)
+  }
 })

@@ -36,9 +36,21 @@ function vergeMaterial(T, random) {
   return new T.MeshStandardMaterial({color: 0x488b43, roughness: 1, map})
 }
 
+// Round off silhouettes at the dugout without adding a mesh per staff member.
+function roundedPart(T) {
+  const shape = new T.SphereGeometry(.5, 5, 3)
+  const p = shape.attributes.position
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i)
+    p.setXYZ(i, 1.15 * p.getX(i), Math.abs(y) < .4 ? 1.54 * y : y, 1.15 * p.getZ(i))
+  }
+  shape.computeVertexNormals()
+  return shape
+}
+
 /** Paved concourse, grass run-off, dugouts, substitutes and match officials.
  * B01 supplies the four flagpoles and cloth together with the field. */
-export function touchline(T, root, materials, random) {
+export function touchline(T, root, materials, random, compact) {
   concourse(T, root, materials)
   const technical = new T.Group()
   technical.name = 'Technical areas'
@@ -66,11 +78,13 @@ export function touchline(T, root, materials, random) {
   function part(x, y, z, width, height, depth, colour, tilt = 0) {
     pieces.push({x, y, z, width, height, depth, colour, tilt})
   }
+  const staff = [], coaches = []
   function person(x, z, seated, shirt, skin) {
+    const start = pieces.length
     const h = seated ? 1.28 : 1.77
-    part(x, h - .15, z, .18, .24, .21, skin)
+    part(x, h - .15, z, .19, .25, .21, skin)
     part(x, h - .05, z - .02, .19, .12, .21, 0x241e22)
-    part(x, h - .56, z, .4, .62, .24, shirt)
+    part(x, h - .56, z, .4, .65, .25, shirt)
     part(x, h - .85, z, .36, .21, .29, 0x142232)
     for (const d of [-1, 1]) {
       part(x + d*.23, h - .46, z, .105, .33, .13, shirt)
@@ -81,6 +95,13 @@ export function touchline(T, root, materials, random) {
       part(x + d*.11, .26, footZ, .11, .44, .13, 0x213040)
       part(x + d*.11, .055, footZ + .05, .13, .09, .24, 0x0d1521)
     }
+    if (!compact) {
+      part(x, h - .258, z, .125, .13, .14, skin)
+      part(x, h - .15, z + .099, .038, .06, .048, skin)
+      part(x, h - .32, z, .20, .06, .24, 0x253444)
+      const group = z > -38 ? coaches : staff
+      group.push(...pieces.splice(start))
+    }
   }
   for (const side of [-1, 1]) {
     const x = 10.8 * side, l = x - 5, r = x + 5
@@ -89,6 +110,16 @@ export function touchline(T, root, materials, random) {
     for (let i = 1; i < roof.length; i++) {
       const a = roof[i - 1], b = roof[i]
       quad([l,...a], [r,...a], [r,...b], [l,...b], [0,0x112430,0x234459,0x366077,0x567282][i])
+    }
+    if (!compact) for (const d of [-1, 1]) {
+      part(x + d*1.2, 1.12, -38, .065, 2.22, .09, 0x93a7ae)
+      part(x + d*3.1, .1, -38, 3.8, .075, .12, 0x7293a0)
+      for (let i = 1; i < roof.length; i++) {
+        const [y, z] = roof[i - 1], [top, back] = roof[i]
+        part(x + d * 5, (y + top) / 2, (z + back) / 2, .085, Math.hypot(top - y, back - z),
+          .085, 0x78949d, Math.atan2(back - z, top - y))
+      }
+      for (const y of [.23, 2.04]) part(x + d*1.32, y, -37.94, .17, .08, .045, 0xb5c6cf)
     }
     part(x, 2.24, -38, 10.1, .16, .15, trim)
     part(x, .38, -39.27, 9.9, .13, .52, 0x183143)
@@ -111,17 +142,26 @@ export function touchline(T, root, materials, random) {
   part(0, .56, -38.55, 3.8, 1.1, 1.2, 0x142838)
   part(0, 1.13, -38.55, 3.9, .08, 1.2, 0x738a92)
   finish()
-  const props = new T.InstancedMesh(new T.BoxGeometry(), new T.MeshStandardMaterial(), pieces.length)
-  const model = new T.Object3D()
-  pieces.forEach(({x, y, z, width, height, depth, colour, tilt}, i) => {
-    model.position.set(x, y, z)
-    model.scale.set(width, height, depth)
-    model.rotation.x = tilt
-    model.updateMatrix()
-    props.setMatrixAt(i, model.matrix)
-    props.setColorAt(i, new T.Color(colour))
-  })
-  props.castShadow = true
-  technical.add(props)
+  function batch(name, geometry, material, parts) {
+    const props = new T.InstancedMesh(geometry, material, parts.length)
+    props.name = name
+    const model = new T.Object3D()
+    parts.forEach(({x, y, z, width, height, depth, colour, tilt}, i) => {
+      model.position.set(x, y, z)
+      model.scale.set(width, height, depth)
+      model.rotation.x = tilt
+      model.updateMatrix()
+      props.setMatrixAt(i, model.matrix)
+      props.setColorAt(i, new T.Color(colour))
+    })
+    props.castShadow = true
+    technical.add(props)
+  }
+  batch('Dugout fittings', new T.BoxGeometry(), new T.MeshStandardMaterial({roughness: .55}), pieces)
+  if (!compact) {
+    const shape = roundedPart(T), cloth = new T.MeshStandardMaterial()
+    batch('Technical staff', shape, cloth, staff)
+    batch('Touchline coaches', shape, cloth, coaches)
+  }
   return technical
 }

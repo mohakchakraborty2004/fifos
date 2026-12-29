@@ -3,12 +3,14 @@
  * instanced draw. Reject a run only when its whole animated envelope is
  * outside the camera frustum. The static seat data also restores panned rows.
  */
-function rowCuller(T, mesh, seats) {
+function rowCuller(T, mesh, seats, compact) {
   const matrices = mesh.instanceMatrix.array.slice()
   const colours = mesh.instanceColor.array.slice()
   const runs = []
   const point = new T.Vector3()
-  const padding = new T.Vector3(.65, 0, .65)
+  // The detailed silhouette also has outstretched arms.
+  const extent = compact ? .65 : .85
+  const padding = new T.Vector3(extent, 0, extent)
   for (let start = 0; start < seats.length;) {
     const bounds = new T.Box3()
     let end = start
@@ -17,7 +19,7 @@ function rowCuller(T, mesh, seats) {
     }
     // Local to the bank. Include shoulder width, sway, scale and jump height.
     bounds.expandByVector(padding)
-    bounds.max.y += 2.3
+    bounds.max.y += compact ? 2.3 : 2.5
     runs.push({
       bounds, visible: true, count: end - start,
       matrices: matrices.subarray(start * 16, end * 16),
@@ -162,12 +164,7 @@ export function supporters(T, compact, random) {
     }
   }
   const cullers = []
-  const frustum = new T.Frustum()
-  const projection = new T.Matrix4()
-  function cull(camera) {
-    if (!compact || !camera) return
-    projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
-    frustum.setFromProjectionMatrix(projection)
+  function cull(frustum) {
     for (const update of cullers) update(frustum)
   }
   function fill(parent, seats) {
@@ -185,7 +182,7 @@ export function supporters(T, compact, random) {
       mesh.setColorAt(i, new T.Color(palette[Math.floor(random() * palette.length)]).multiplyScalar(group.shade))
     })
     parent.add(mesh)
-    if (compact) cullers.push(rowCuller(T, mesh, seats))
+    cullers.push(rowCuller(T, mesh, seats, compact))
   }
   function react(s, goal, gasp) {
     uniforms.seconds.value = s.tick / 60

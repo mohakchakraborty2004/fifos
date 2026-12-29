@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import * as T from 'three'
 import {stepBall} from '../ball/index.mjs'
 import {createPitch, pitch} from '../pitch/index.mjs'
-import {createStadium} from '../stadium/index.mjs'
+import {createStadium, floodlights} from '../stadium/index.mjs'
 
 const dt = 1 / 60
 const state = (tick, events = []) => ({
@@ -223,12 +223,11 @@ test('both tiers seed irregular supporter groups within the existing draw budget
     assert.ok(spacing.filter(d => d > .78).length > .05 * block.count)
     draw(state(45, [{type: 'goal', tick: 0, id: 'cheer', team: 0}]))
     assert.equal(block.material.uniforms.goalAge.value, .75)
-    if (quality === 'high') assert.deepEqual(block.instanceMatrix.array, copy.instanceMatrix.array)
   }
 })
 
-test('low tier culls off-screen rows without losing fans or changing colours during a pan', t => {
-  const {root, camera, draw} = fixture(t, 'low')
+for (const quality of ['low', 'high']) test(`${quality} tier keeps visible fans when culling rows`, t => {
+  const {root, camera, draw} = fixture(t, quality)
   const banks = root.getObjectsByProperty('name', 'Supporters')
   const plans = banks.map(mesh => ({
     mesh, count: mesh.count, matrices: mesh.instanceMatrix.array.slice(),
@@ -275,4 +274,168 @@ test('low tier culls off-screen rows without losing fans or changing colours dur
     draw(state(tick + 45, [event]))
     assert.deepEqual(banks.map(mesh => mesh.instanceMatrix.version), versions)
   }
+})
+
+test('all HDR lens centres and axes coincide with the exported beam layout', t => {
+  assert.equal(floodlights.length, 16)
+  assert.deepEqual(JSON.parse(JSON.stringify(floodlights)), floodlights)
+  const {root} = fixture(t, 'high')
+  const banks = root.getObjectsByProperty('name', 'Floodlight lenses')
+  assert.equal(banks.length, 4)
+  const at = new T.Matrix4(), found = new Set()
+  for (const lamps of banks) {
+    assert.ok(lamps.isInstancedMesh && lamps.material.emissiveIntensity > 2)
+    assert.ok(lamps.parent.getObjectByName('Roof truss and floodlight housings').isInstancedMesh)
+    for (let i = 0; i < lamps.count; i += 16) {
+      const centre = new T.Vector3()
+      for (let j = 0; j < 16; j++) {
+        lamps.getMatrixAt(i + j, at)
+        centre.add(new T.Vector3().setFromMatrixPosition(at))
+      }
+      centre.divideScalar(16)
+      const bank = floodlights.find(b => centre.distanceTo(b.position) < 1e-5)
+      assert.ok(bank)
+      const axis = new T.Vector3(0, 0, 1).transformDirection(at)
+      assert.ok(axis.distanceTo(bank.direction) < 1e-5)
+      assert.ok(axis.y < 0 && Math.abs(axis.length() - 1) < 1e-6)
+      found.add(bank)
+    }
+  }
+  assert.equal(found.size, 16)
+})
+
+test('one clipped HDR pass for visible windscreens restores renderer and scene, even on failure', t => {
+  const scene = new T.Scene()
+  const camera = new T.PerspectiveCamera(20, 16/9, .2, 300)
+  const original = {}, shadowMap = {enabled: true}, xr = {enabled: true}
+  let active = original, calls = 0, disposed = 0, fail = false
+  const renderer = {
+    shadowMap, xr, autoClear: false,
+    getRenderTarget: () => active, getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
+    setRenderTarget(target) { active = target },
+    render(world, mirror) {
+      assert.equal(world, scene)
+      assert.equal(shadowMap.enabled || xr.enabled, false)
+      assert.equal(active.texture.type, T.HalfFloatType)
+      assert.ok(active.width * active.height < 20000)
+      if (!calls++) active.addEventListener('dispose', () => disposed++)
+      const pane = world.getObjectByName('Dugout glazing')
+      assert.equal(pane.visible, false)
+      assert.equal(pane.material.emissiveMap, active.texture)
+      const z = pane.geometry.attributes.position.getZ(0)
+      assert.ok(Math.abs((mirror.position.z + camera.position.z)/2 - z) < 1e-5)
+      assert.ok(new T.Vector3(8, 1, z - .02).project(mirror).z < -1)
+      assert.ok(new T.Vector3(8, 1, z + .02).project(mirror).z > -1)
+      if (fail) throw new Error('test interruption')
+    }
+  }
+  const pitchView = createPitch(T, scene)
+  const stadium = createStadium(T, scene, {quality:'high', renderer})
+  t.after(() => {stadium.dispose(); pitchView.dispose()})
+  function checkRestored() {
+    assert.equal(active, original)
+    assert.ok(shadowMap.enabled && xr.enabled && !renderer.autoClear)
+    assert.ok(scene.getObjectByName('Dugout glazing').visible && pitchView.goals.visible)
+  }
+  function aim(x, z, targetX, targetZ) {
+    camera.position.set(x, 2, z)
+    camera.lookAt(targetX, 1, targetZ)
+    stadium.update(state(0), dt, camera)
+  }
+  aim(0, -50, 0, 0)
+  aim(35, 18, 53, 0)
+  assert.equal(calls, 0)
+  aim(6, -20, 9, -38)
+  checkRestored()
+  aim(6, -20, 11, -38)
+  assert.equal(calls, 1)
+  fail = true
+  assert.throws(() => aim(-7, -22, -9, -38), /test interruption/)
+  checkRestored()
+  stadium.dispose()
+  assert.equal(disposed, 1)
+  const low = createStadium(T, scene, {quality:'low', renderer})
+  low.update(state(0), dt, camera)
+  assert.equal(calls, 2)
+  low.dispose()
+})
+
+// Run on the integration overlay with B08_CHROMIUM pointing to Chromium.
+// All imports are served from disk. No game server or network is required.
+test('WebGL shows HDR lamps and the reflected scene on the dugout glass', {
+  skip: !process.env.B08_CHROMIUM
+}, async t => {
+  const {chromium} = await import('playwright')
+  const {fileURLToPath} = await import('node:url')
+  const browser = await chromium.launch({
+    executablePath: process.env.B08_CHROMIUM,
+    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
+  await page.route('http://harbour.test/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/') return route.fulfill({contentType:'text/html', body:'<!doctype html>'})
+    if (!/^\/(three\.(module|core)\.js|(stadium|ball|pitch|lighting)\/\w+\.mjs)$/.test(path)) {
+      return route.abort()
+    }
+    const url = path.startsWith('/three.') ? new URL(path.slice(1), import.meta.resolve('three')) :
+      new URL('..' + path, import.meta.url)
+    return route.fulfill({path:fileURLToPath(url), contentType:'text/javascript'})
+  })
+  await page.goto('http://harbour.test/')
+  const result = await page.evaluate(async () => {
+    const T = await import('/three.module.js')
+    const {createStadium} = await import('/stadium/index.mjs')
+    const {createPitch} = await import('/pitch/index.mjs')
+    const {createLighting} = await import('/lighting/index.mjs')
+    const renderer = new T.WebGLRenderer()
+    const scene = new T.Scene(), camera = new T.PerspectiveCamera(16, 16/9, .2, 300)
+    const field = createPitch(T, scene)
+    const stadium = createStadium(T, scene, {renderer, quality:'high'})
+    const lights = createLighting(T, scene, {renderer, grass:field.grass, quality:'high'})
+    const state = {matchId:'glass', tick:1, phase:'live', events:[], players:[],
+      ball:{pos:{x:0, y:.11, z:0}}}
+    const target = new T.WebGLRenderTarget(640, 360, {type:T.HalfFloatType})
+    renderer.setRenderTarget(target)
+    function sample() {
+      stadium.update(state, 1/60, camera)
+      lights.update(state, 1/60, camera)
+      renderer.render(scene, camera)
+      const pixels = new Uint16Array(640 * 360 * 4)
+      renderer.readRenderTargetPixels(target, 0, 0, 640, 360, pixels)
+      return pixels
+    }
+    camera.position.set(5, 4, 0)
+    camera.lookAt(0, 8, -44)
+    camera.fov = 24
+    camera.updateProjectionMatrix()
+    const wide = sample()
+    let bright = 0, changed = 0
+    for (let i = 0; i < wide.length; i += 4) if (T.DataUtils.fromHalfFloat(wide[i]) > 2) bright++
+    camera.position.set(5, 1.15, -29)
+    camera.lookAt(8, 1.04, -38)
+    camera.fov = 13
+    camera.updateProjectionMatrix()
+    const reflected = sample()
+    scene.getObjectByName('Dugout glazing').material.emissiveIntensity = 0
+    const plain = sample()
+    for (let i = 1; i < reflected.length; i += 4) {
+      if (T.DataUtils.fromHalfFloat(reflected[i]) - T.DataUtils.fromHalfFloat(plain[i]) > .01) changed++
+    }
+    renderer.setRenderTarget(null)
+    target.dispose()
+    stadium.dispose()
+    lights.dispose()
+    field.dispose()
+    renderer.dispose()
+    return {bright, changed}
+  })
+  assert.deepEqual(errors, [])
+  t.diagnostic(JSON.stringify(result))
+  assert.ok(result.bright > 100)
+  assert.ok(result.changed > 5000)
 })

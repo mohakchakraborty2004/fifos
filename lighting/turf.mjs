@@ -169,6 +169,31 @@ export function createTurf(THREE, low, anisotropy, banks) {
         diffuseColor.rgb *= 1.0 + vec3(1.05, 0.77, 0.6) * blade;
       #endif
     `)
+    // Three r180 packs all rough PMREM levels as neighbouring equal-size
+    // tiles. Address the face just once for both samples of the specular
+    // blend. Diffuse uses the last tile without a second texture read.
+    if (!low) shader.fragmentShader = shader.fragmentShader.replace('#include <envmap_physical_pars_fragment>', `
+      #if defined(USE_ENVMAP) && defined(ENVMAP_TYPE_CUBE_UV)
+        vec4 turfCubeUV(sampler2D atlas, vec3 ray, float roughness) {
+          float face = getFace(ray);
+          vec2 tile = vec2(mod(face, 3.0), step(3.0, face));
+          float mip = roughnessToMip(roughness);
+          float stride = 3.0 * cubeUV_minTileSize;
+          vec2 uv = getUV(ray, face) * (cubeUV_minTileSize - 2.0) + 1.0;
+          uv += tile * cubeUV_minTileSize;
+          uv.x += stride * (cubeUV_minMipLevel - floor(mip));
+          uv.y += 4.0 * (exp2(CUBEUV_MAX_MIP) - cubeUV_minTileSize);
+          vec2 texel = vec2(CUBEUV_TEXEL_WIDTH, CUBEUV_TEXEL_HEIGHT);
+          vec4 a = textureLod(atlas, uv * texel, 0.0);
+          if (roughness == 1.0) return a;
+          vec4 b = textureLod(atlas, (uv - vec2(stride, 0.0)) * texel, 0.0);
+          return mix(a, b, fract(mip));
+        }
+      #endif
+      #define textureCubeUV turfCubeUV
+      #include <envmap_physical_pars_fragment>
+      #undef textureCubeUV
+    `)
   }
   return material
 }

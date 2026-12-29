@@ -172,6 +172,9 @@ test('relief stays under the paint, rain changes finish without rebuilding maps'
   const ball = { pos: { x: 0, y: 0.11, z: 0 } }
   update({ ball, settings: { weather: 'rain' } }, 0)
   assert.ok(m.roughness < 0.8 && m.color.g < dry.g)
+  // Even the glossiest wet blade stays on r180's equal-size PMREM tiles.
+  // Filtering averages these texels and geometry roughness only adds to it.
+  assert.ok(m.roughness * min / 255 > 0.21)
   update({ ball, settings: { weather: 'dry' } }, 0)
   assert.ok(m.color.equals(dry) && m.roughness === 1)
   assert.equal(scene.environment, probe)
@@ -608,6 +611,32 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
       camera.fov = 16
       camera.updateProjectionMatrix()
       if (quality === 'high') {
+        // A/B against stock Three on the same roughness, normal, camera and
+        // lighting. Bypass only the turf PMREM lookup in the control.
+        const material = grass.material
+        const compile = material.onBeforeCompile
+        const control = shader => {
+          compile(shader)
+          shader.fragmentShader = shader.fragmentShader.replace('#define textureCubeUV turfCubeUV', '')
+        }
+        function sample(hook) {
+          material.onBeforeCompile = hook
+          material.needsUpdate = true
+          renderer.render(scene, camera)
+          const data = new Uint8Array(4 * 320 * 128)
+          gl.readPixels(480, 128, 320, 128, gl.RGBA, gl.UNSIGNED_BYTE, data)
+          return data
+        }
+        for (const [weather, height, distance] of [['dry', 25, 92], ['rain', 1.44, 5.5]]) {
+          camera.position.set(0, height, distance)
+          camera.lookAt(0, 0, 0)
+          rig.update({ settings: { weather }, ball: { pos: ball.position } }, 0, camera)
+          const base = sample(control), optimized = sample(compile)
+          if (optimized.some((n, k) => Math.abs(n - base[k]) > 1)) {
+            throw new Error('Turf reflection mismatch in ' + weather)
+          }
+        }
+        rig.update({ ball: { pos: ball.position } }, 0, camera)
         // B11 composites offscreen. Verify that radiance above display
         // white reaches a linear target before the one final tone map.
         const target = new T.WebGLRenderTarget(33, 33, { type: T.HalfFloatType })

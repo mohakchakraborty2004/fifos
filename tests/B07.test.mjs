@@ -30,7 +30,8 @@ test('mipmapped grass has gentle bands and local wear at both ends on both tiers
     assert.equal(texture.anisotropy, 4)
   }
   assert.equal(map.colorSpace, THREE.SRGBColorSpace)
-  assert.equal(low.grass.material.normalMap, null)
+  assert.ok(low.grass.material.isMeshBasicMaterial)
+  assert.equal(low.grass.material.map.minFilter, THREE.LinearMipmapLinearFilter)
   assert.deepEqual(low.grass.material.map.image.data, map.image.data)
   const { data, width, height } = map.image
   function average(x, z, channel) {
@@ -46,9 +47,45 @@ test('mipmapped grass has gentle bands and local wear at both ends on both tiers
     assert.ok(contrast > 5 && contrast < 24)
     assert.ok(average(sign * 51, 0, 0) > average(sign * 51, 10, 0) + 10)
   }
-  assert.ok(low.key.shadow.mapSize.x < high.key.shadow.mapSize.x)
+  assert.equal(high.key.shadow.mapSize.x, 2048)
+  assert.equal(low.renderer.shadowMap.enabled, false)
+  assert.equal(low.key, undefined)
   high.dispose()
   low.dispose()
+})
+
+test('low batches the on-field players and airborne ball, drops stale shadows on seeks', () => {
+  const { scene, update, contact, dispose, grass } = rig('low')
+  const shadows = scene.getObjectByName('Ground shadows')
+  assert.ok(shadows.isInstancedMesh)
+  assert.equal(shadows.count, 0)
+  const players = Array.from({ length: 22 }, (_, x) => ({ pos: { x, z: 2 } }))
+  update({ players, ball: { pos: { x: 4, y: 3, z: 0 } } }, 0)
+  assert.equal(shadows.count, 23)
+  assert.equal(contact.visible, false)
+  const matrix = new THREE.Matrix4()
+  shadows.getMatrixAt(0, matrix)
+  const centre = new THREE.Vector3().setFromMatrixPosition(matrix)
+  assert.ok(centre.x > 4 && centre.z < 0 && centre.y < 0.02)
+
+  players[0].red = true
+  const ball = { pos: { x: -12, y: 0.11, z: 8 } }
+  update({ players, ball }, 0)
+  assert.equal(shadows.count, 21)
+  assert.ok(contact.visible)
+  shadows.getMatrixAt(0, matrix)
+  centre.setFromMatrixPosition(matrix)
+  assert.ok(centre.x > 1 && centre.x < 2 && centre.z < 2)
+  update({ players: [], ball }, 0)
+  assert.equal(shadows.count, 0)
+  const released = []
+  for (const resource of [shadows, shadows.material, contact.material.map]) {
+    resource.addEventListener('dispose', () => released.push(resource))
+  }
+  dispose()
+  assert.equal(new Set(released).size, 3)
+  assert.equal(released.length, 3)
+  assert.deepEqual(scene.children, [grass])
 })
 
 test('fixed shadow map covers both boxes and contact follows the presented ball on cuts', () => {
@@ -168,14 +205,14 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
           camera.position.set(x, 25, 92)
           camera.lookAt(x, 0, -4.5)
           ball.position.set(x, pitch.ballRadius, -6 + frame * 1.5)
-          rig.update({ ball: { pos: ball.position } }, 1 / 60, camera)
+          rig.update({ players: [{ pos: player.position }], ball: { pos: ball.position } }, 1 / 60, camera)
           renderer.render(scene, camera)
           const turf = patch(end * 38, 0, -14)
           const lit = patch(x, pitch.ballRadius, ball.position.z)
           const cast = patch(player.position.x + 0.44, 0, 7.4)
           // Same pixels without the foreground objects or their shadows.
           ball.visible = player.visible = false
-          rig.update({ ball: { pos: { x, y: 3, z: ball.position.z } } }, 0, camera)
+          rig.update({ players: [], ball: { pos: { x, y: 3, z: ball.position.z } } }, 0, camera)
           renderer.render(scene, camera)
           const ground = patch(x, pitch.ballRadius, ball.position.z)
           const bare = patch(player.position.x + 0.44, 0, 7.4)
@@ -192,7 +229,12 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
   for (const quality of ['high', 'low']) {
     for (const end of [-1, 1]) {
       const group = samples.filter(s => s.end === end && s.quality === quality)
+      assert.equal(group.length, 8)
       const means = group.map(s => s.turf)
+      if (quality === 'low') {
+        const high = samples.filter(s => s.end === end && s.quality === 'high')
+        assert.ok(means.every((mean, i) => Math.abs(mean - high[i].turf) < 6))
+      }
       const drift = Math.max(...means) - Math.min(...means)
       const highlight = Math.min(...group.map(s => s.highlight))
       const contact = Math.min(...group.map(s => s.contact))

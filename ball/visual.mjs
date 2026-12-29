@@ -3,6 +3,29 @@ import { shell, finish } from './panels.mjs'
 
 const frozen = new Set(['setup', 'countdown', 'stoppage', 'halftime', 'fulltime'])
 const still = { x: 0, y: 0, z: 0 }
+const capacity = 360 // C16's 150-tick lookback plus the live goal hold.
+
+function timeline() {
+  return { match: undefined, period: undefined, history: new Map(), last: undefined, preview: undefined }
+}
+
+function reset(track, state) {
+  track.match = state?.matchId
+  track.period = state?.period
+  track.history.clear()
+  track.last = track.preview = undefined
+}
+
+function matches(track, s) {
+  return track.match === s.matchId && track.period === s.period
+}
+
+function preceding(history, tick, nearest) {
+  for (const sample of history.values()) {
+    if (sample.tick < tick && (!nearest || sample.tick > nearest.tick)) nearest = sample
+  }
+  return nearest
+}
 
 /**
  * Read-only presentation. The scene's contact shadow, landing cue and HUD
@@ -17,12 +40,13 @@ export function createBallVisual(THREE, { quality = 'high' } = {}) {
   root.castShadow = true
   root.receiveShadow = true
 
-  // Keep the 150-tick goal replay plus room for the live goal hold.
-  // Cache only presentation values, never references to mutable snapshots.
-  const history = new Map()
+  // A replay can read live poses. Its seeks and extra samples must never
+  // advance the live cursor or evict the pose we'll resume from.
+  const live = timeline()
+  const playback = timeline()
   const axis = new THREE.Vector3()
   const turn = new THREE.Quaternion()
-  let match, period, last, disposed = false
+  let disposed = false
 
   function rotate(spin, seconds) {
     axis.copy(spin)
@@ -36,41 +60,46 @@ export function createBallVisual(THREE, { quality = 'high' } = {}) {
   /**
    * @param {import('../contracts/index.mjs').State} s
    * @param {number} dt Render seconds, used only for unticked previews.
+   * @param {{replay?:boolean}} [options] Set replay for frames from C16.
    */
-  function update(s, dt) {
+  function update(s, dt, { replay = false } = {}) {
     if (disposed) return
     const { pos, spin = still, heldBy } = s.ball
     const stopped = !!heldBy || frozen.has(s.phase)
     root.position.copy(pos)
-    if (match !== s.matchId || period !== s.period || (s.tick === 0 && last?.tick > 0)) {
-      match = s.matchId
-      period = s.period
-      history.clear()
-      last = undefined
-      root.quaternion.identity()
+    const track = replay ? playback : live
+    const tick = s.tick
+    if (!matches(track, s) || (!replay && tick === 0 && track.last?.tick > 0)) {
+      reset(track, s)
+      if (!replay) reset(playback)
     }
-    if (!Number.isFinite(s.tick)) {
+    if (!Number.isFinite(tick)) {
+      const preview = track.preview ??= new THREE.Quaternion()
+      root.quaternion.copy(preview)
       if (!stopped && dt > 0) rotate(spin, dt)
+      preview.copy(root.quaternion)
       return
     }
-    const tick = s.tick
-    const saved = history.get(tick)
+    const { history } = track
+    const source = replay && matches(live, s) ? live.history : undefined
+    const saved = history.get(tick) ?? source?.get(tick)
     if (saved) {
       root.quaternion.copy(saved.rotation)
-      last = saved
+      track.last = saved
       return
     }
-    // A replay can include a snapshot the renderer skipped in live play.
-    if (last && tick < last.tick) {
-      last = undefined
-      for (const sample of history.values()) {
-        if (sample.tick < tick && (!last || sample.tick > last.tick)) last = sample
-      }
-      if (last) root.quaternion.copy(last.rotation)
+
+    // Fill a missing pose from the closest earlier sample, independent of
+    // which pose the shared mesh displayed immediately before a seek.
+    let last = track.last
+    if (replay || last?.tick > tick) {
+      last = preceding(history, tick)
+      if (source) last = preceding(source, tick, last)
     }
-    if (!last || tick - last.tick > 360 || last.position.distanceTo(pos) > 18) {
+    if (!last || tick - last.tick > capacity || last.position.distanceTo(pos) > 18) {
       root.quaternion.identity()
     } else {
+      root.quaternion.copy(last.rotation)
       const touch = s.lastTouch
       if (touch && touch.tick > last.tick && touch.tick <= tick) {
         const impact = touch.tick - 1 + touch.t
@@ -80,17 +109,18 @@ export function createBallVisual(THREE, { quality = 'high' } = {}) {
         rotate(spin, (tick - last.tick) * DT)
       }
     }
-    last = { tick, rotation: root.quaternion.clone(), position: root.position.clone(),
+    track.last = { tick, rotation: root.quaternion.clone(), position: root.position.clone(),
       spin: new THREE.Vector3().copy(stopped ? still : spin) }
-    history.set(tick, last)
-    if (history.size > 360) history.delete(history.keys().next().value)
+    history.set(tick, track.last)
+    if (history.size > capacity) history.delete(history.keys().next().value)
   }
 
   function dispose() {
     if (disposed) return
     disposed = true
     root.removeFromParent()
-    history.clear()
+    reset(live)
+    reset(playback)
     root.geometry.dispose()
     const { material } = root
     material.map.dispose()

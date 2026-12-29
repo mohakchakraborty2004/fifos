@@ -517,9 +517,9 @@ function modelFor(p) {
   const controller = createMotion(THREE, athlete)
   return {
     ...athlete,
-    draw(s,hz) {
-      controller.update(p,s,1/hz)
-      if (hz === 120) controller.update(p,s,1/hz)
+    draw(s,hz,options,actor=p) {
+      controller.update(actor,s,1/hz,options)
+      if (hz === 120) controller.update(actor,s,1/hz,options)
       athlete.root.updateMatrixWorld()
     },
     dispose() { controller.dispose(); athlete.dispose() }
@@ -819,4 +819,128 @@ test('live curved shot keeps both skinned gloves continuous through the left par
     t.diagnostic(`${hz} Hz, parry ${save.tick}, gap ${impact.map(x=>x.toFixed(5))} m, peak glove step ${peaks.map(x=>x.toFixed(5))} m/tick`)
     assert.ok(peaks.every(step => step <= .26))
   }
+})
+
+async function replayGoal() {
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {step} = await import('../integration/simulation.mjs')
+  const {command} = await import('../sim-qa/support.mjs')
+  const {playOpeningGoal} = await import('../sim-qa/opening.mjs')
+  const {createReplay} = await import('../replay/index.mjs')
+  const {encodeSnapshot,createSync} = await import('../sync/index.mjs')
+  const commands = []
+  await playOpeningGoal(42,(c,s) => { commands[s.tick] = structuredClone(c) })
+  const s = createPractice({seed:42}).getState()
+  const replay = createReplay({seat:0,send:assert.fail})
+  let now, base
+  const sync = createSync({seat:0,send:assert.fail,now:()=>now})
+  const live = [], clip = [], resume = []
+  for (let i=1; i<=362; i++) {
+    const away = i===135 || i===136 ? command(s,1,{
+      action:'slide', edge:i===135 ? 'press' : 'release', held:(i-135)*DT,
+      move:{x:0,z:-1}, aim:{x:0,z:-1}, sprint:true
+    }) : null
+    const phase = s.phase
+    step(s,[commands[i] ?? command(s,0),away],[true,!!away])
+    if (i%3 && phase===s.phase && i<357) continue
+    now = i*1000/60
+    assert.ok(sync.receive(encodeSnapshot(s,base,i,now)))
+    base = structuredClone(s)
+    // Let C01's interpolation cursor reach the packet time.
+    const frame = sync.sample(now+100)
+    if (i>=33 && i<=181) live.push(frame)
+    if (i>=357) resume.push(frame)
+    if (i<=264) replay.record(frame)
+  }
+  assert.equal(live.at(-1).phase,'goal')
+  assert.ok(s.events.some(e => e.type==='net' && e.tick===187))
+  replay.sample(0)
+  for (let tick=33; tick<=264; tick++) {
+    if (tick%3 && tick!==181) continue
+    // First 118 approach ticks play at double speed in this C16 clip.
+    const elapsed = tick-33
+    const frame = replay.sample((elapsed-Math.min(elapsed,118)/2)*1000/60+.001)
+    assert.equal(frame.tick,tick)
+    clip.push(frame)
+  }
+  sync.dispose()
+  replay.dispose()
+  return {live,clip,resume}
+}
+
+function rigPose(model) {
+  return [model.root,...Object.values(model.joints)].flatMap(j => j.matrixWorld.toArray())
+}
+
+test('C01 and C16 rewind 180 to 165, continue through the goal, then resume isolated live motion', async t => {
+  const {live,clip,resume} = await replayGoal()
+  const original = JSON.stringify({live,clip,resume})
+  for (const id of ['VGR-ave','CBA-orl','VGR-ven']) {
+    const actor = s => s.players.find(p => p.id===id)
+    const make = () => modelFor(actor(live[0]))
+    const seek = make(), straight = make(), liveOnly = make()
+    t.after(() => { seek.dispose(); straight.dispose(); liveOnly.dispose() })
+    const draw = (model,s,replay) => {
+      model.draw(s,60,replay===undefined ? undefined : {replay},actor(s))
+      return rigPose(model)
+    }
+    for (const s of live) {
+      draw(seek,s)
+      draw(straight,s)
+      draw(liveOnly,s)
+    }
+    const expected = new Map()
+    for (const s of clip) {
+      const pose = draw(straight,s,true)
+      expected.set(s.tick,pose)
+      assert.deepEqual(draw(seek,s,true),pose)
+      if (s.tick===180) {
+        for (const f of clip.filter(f => f.tick>=165 && f.tick<=180)) {
+          assert.deepEqual(draw(seek,structuredClone(f),true),expected.get(f.tick))
+        }
+        // Jump directly out of the cached portion into the next new sample.
+        assert.deepEqual(draw(seek,clip.find(f => f.tick===165),true),expected.get(165))
+      }
+    }
+    for (const s of resume) {
+      const pose = draw(liveOnly,s)
+      assert.deepEqual(draw(seek,s,false),pose)
+      assert.deepEqual(draw(straight,s),pose)
+    }
+  }
+  assert.equal(JSON.stringify({live,clip,resume}),original)
+})
+
+test('in-place replay corrections rebuild history, isolate clips and restore a paused live rig', t => {
+  const s = samples().live
+  const p = s.players[9]
+  const model = modelFor(p), reference = modelFor(p), clean = modelFor(p)
+  t.after(() => { model.dispose(); reference.dispose(); clean.dispose() })
+  const draw = (m,replay=true) => {
+    m.draw(s,60,{replay})
+    return rigPose(m)
+  }
+  const live = structuredClone(s)
+  const paused = draw(model,false)
+  for (let i=0; i<15; i++) {
+    s.tick++
+    movePlayer(p,{move:{x:1,z:0},sprint:true},{dt:DT})
+    draw(model)
+    if (i<14) draw(reference)
+  }
+  const prior = draw(model)
+  // Same tick, stride, heading and position. Only the contact changed.
+  s.lastTouch = {tick:s.tick,kind:'pass',foot:'L',playerId:p.id,t:.25,
+    pos:{x:p.pos.x+.59,y:.11,z:p.pos.z-.13}}
+  const hit = draw(model)
+  assert.notDeepEqual(hit,prior)
+  assert.deepEqual(hit,draw(reference))
+  for (let i=0; i<12; i++) {
+    s.tick++
+    movePlayer(p,{move:{x:1,z:0}},{dt:DT})
+    assert.deepEqual(draw(model),draw(reference))
+  }
+  model.draw(live,60,undefined,live.players[9])
+  assert.deepEqual(rigPose(model),paused)
+  assert.deepEqual(draw(model),draw(clean))
 })

@@ -1,3 +1,4 @@
+import { createPlayback } from './playback.mjs'
 import { createReception } from './reception.mjs'
 import { createStrike } from './strike.mjs'
 import { createMatcher } from './matching.mjs'
@@ -26,12 +27,17 @@ function latestContact(p, s) {
 
 /**
  * Procedural, presentation-only motion for one B10 athlete. Pass the rendered
- * simulation state, including its tick (also during replays). No ball prediction
+ * simulation state, including its tick. Pass {replay:true} as the fourth
+ * update argument only while displaying a C16 clip. No ball prediction
  * or visual joint position is ever sent back to simulation.
  * @param {typeof import('three')} THREE
  * @param {{root:import('three').Object3D,joints:Record<string,import('three').Bone>}} athlete
  */
-export function createMotion(THREE, { root, joints }) {
+export function createMotion(THREE, athlete) {
+  return createPlayback(athlete, () => createSolver(THREE, athlete))
+}
+
+function createSolver(THREE, { root, joints }) {
   const { hips, spine, chest, neck, head } = joints
   const rest = hips.position.clone()
   const legs = [createLeg(THREE, joints, 'left', 1), createLeg(THREE, joints, 'right', -1)]

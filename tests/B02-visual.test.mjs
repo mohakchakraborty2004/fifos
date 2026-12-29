@@ -158,3 +158,129 @@ test('replay restores sampled poses, fills skipped ticks and clears orientation 
   visual.update({ ...frame(3, spin), matchId: 'new' }, DT)
   sameOrientation(q, new T.Quaternion())
 })
+
+test('C16 goal replay and backward seeks leave resumed live panels identical', async t => {
+  const { playOpeningGoal } = await import('../sim-qa/opening.mjs')
+  const { createPractice } = await import('../integration/practice.mjs')
+  const { step } = await import('../integration/simulation.mjs')
+  const { encodeSnapshot } = await import('../sync/index.mjs')
+  const { createReplay } = await import('../replay/index.mjs')
+  const commands = new Map()
+  await playOpeningGoal(42, command => commands.set(command.tick, command))
+  const s = createPractice({ seed: 42 }).getState()
+  const viewer = createReplay({ seat: 0, send: assert.fail })
+  t.after(viewer.dispose)
+  const [uninterrupted, playback, seek] = Array.from({ length: 3 }, () => {
+    const visual = createBallVisual(T, { quality: 'low' })
+    t.after(visual.dispose)
+    return visual
+  })
+
+  let previous = null
+  const poses = new Map()
+  for (let tick = 1; tick <= 362; tick++) {
+    const home = commands.get(tick)
+    const away = tick === 135 || tick === 136 ? {
+      ...home, move: { x: 0, z: -1 }, aim: { x: 0, z: -1 }, sprint: true,
+      action: 'slide', edge: tick === 135 ? 'press' : 'release', held: (tick - 135) * DT
+    } : null
+    step(s, [home, away], [true, !!away])
+    if (tick % 3 === 0 || s.phase !== previous?.phase) {
+      const packet = encodeSnapshot(s, previous, 0, tick * DT * 1000)
+      previous = packet.state ?? { ...previous, ...packet.patch }
+      viewer.record(previous)
+    }
+    const opening = tick >= 33 && tick <= 181 && previous.tick === tick
+    if (opening || tick >= 357) {
+      uninterrupted.update(s, DT)
+      playback.update(s, DT, { replay: false })
+      seek.update(s, DT)
+      if (tick <= 181) poses.set(tick, uninterrupted.root.quaternion.clone())
+      else {
+        const error = playback.root.quaternion.angleTo(seek.root.quaternion)
+        assert.deepEqual(seek.root.quaternion.toArray(), playback.root.quaternion.toArray(),
+          'seek changed live panels at ' + tick + ' by ' + error + ' rad')
+        assert.deepEqual(playback.root.quaternion.toArray(), uninterrupted.root.quaternion.toArray())
+        assert.deepEqual(seek.root.position.toArray(), [s.ball.pos.x, s.ball.pos.y, s.ball.pos.z])
+      }
+    }
+    if (tick !== 264) continue
+    assert.equal(s.events.find(e => e.type === 'goal')?.tick, 181)
+    assert.equal(s.events.find(e => e.type === 'net')?.tick, 187)
+    assert.equal(viewer.sample(0).tick, 33)
+    const replayAt = tick => {
+      // C16 runs at 2x until the last half-second of the approach.
+      const elapsed = tick - 33
+      const snapshot = viewer.sample((elapsed - Math.min(elapsed, 118) / 2) * 1000 * DT + 1)
+      assert.equal(snapshot.tick, tick)
+      return snapshot
+    }
+    for (let tick = 33; tick <= 264; tick++) {
+      if (tick % 3 && tick !== 181) continue
+      const snapshot = replayAt(tick)
+      for (const visual of [playback, seek]) visual.update(snapshot, DT, { replay: true })
+      if (poses.has(tick)) sameOrientation(seek.root.quaternion, poses.get(tick))
+    }
+    for (const tick of [180, 165]) {
+      seek.update(replayAt(tick), DT, { replay: true })
+      sameOrientation(seek.root.quaternion, poses.get(tick))
+    }
+  }
+})
+
+test('replay-only poses cannot supply the live spin at a fractional strike or reset live tick zero', t => {
+  const visual = createBallVisual(T, { quality: 'high' })
+  t.after(visual.dispose)
+  const q = visual.root.quaternion
+  const replay = { replay: true }
+  const roll = vec(0, 0, -12)
+  visual.update(frame(0, roll), DT)
+  visual.update(frame(3, roll), DT)
+  const live = q.clone()
+  visual.update(frame(4, vec(0, 40)), DT, replay)
+  const extra = q.clone()
+  visual.update(frame(0, roll), DT, replay)
+  sameOrientation(q, new T.Quaternion())
+  visual.update(frame(4, vec(0, 40)), 0, replay)
+  sameOrientation(q, extra)
+  visual.update({ ...frame(1), matchId: 'other' }, DT, replay)
+  sameOrientation(q, new T.Quaternion())
+  visual.update(frame(4, vec(0, 40)), DT, replay)
+  const strike = frame(4, vec(20))
+  strike.lastTouch = { tick: 4, t: 0.25 }
+  visual.update(strike, DT)
+  live.premultiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 0, 1), -3 * DT))
+  live.premultiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), 15 * DT))
+  sameOrientation(q, live)
+  visual.update(frame(0), DT)
+  visual.update(frame(4), DT, replay)
+  sameOrientation(q, new T.Quaternion())
+})
+
+test('replay history evicts old poses independently and resets across periods and matches', t => {
+  const visual = createBallVisual(T, { quality: 'low' })
+  t.after(visual.dispose)
+  const q = visual.root.quaternion
+  const replay = { replay: true }
+  const spin = vec(0, 5)
+  visual.update(frame(500, spin), DT)
+  visual.update(frame(501, spin), DT)
+  const live = q.clone()
+  for (let tick = 1; tick <= 362; tick++) visual.update(frame(tick, spin), DT, replay)
+  const tail = q.clone()
+  assert.ok(tail.angleTo(new T.Quaternion()) > 0.1)
+  visual.update(frame(2, spin), DT, replay)
+  sameOrientation(q, new T.Quaternion())
+  visual.update(frame(362, spin), DT, replay)
+  sameOrientation(q, tail)
+  visual.update(frame(501, spin), DT)
+  sameOrientation(q, live)
+  for (const change of [{ period: 2 }, { matchId: 'next' }]) {
+    visual.update({ ...frame(501, spin), ...change }, DT)
+    sameOrientation(q, new T.Quaternion())
+    visual.update({ ...frame(362, spin), ...change }, DT, replay)
+    sameOrientation(q, new T.Quaternion())
+    visual.update({ ...frame(363, spin), ...change }, DT, replay)
+    sameOrientation(q, live)
+  }
+})

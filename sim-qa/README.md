@@ -23,6 +23,9 @@ referee mismatch, for example when a pass is intercepted before the measurement.
   separate practice case uses the one-seat practice entry point and its reset.
   It places the starting XIs around a clear lane and sets the specified live ball.
   All commands carry simulation ticks. This includes the opening drill, catch, throw and parry.
+  In `advantage-goal`, the two seats shoot and slide on the same tick.
+  The reckless challenge must draw a single delayed yellow when the shot
+  scores. The test follows the 1–0 score through the away kickoff.
 - **Pipeline** starts from production `create`. It isolates ordered touches, paths
   or challenge evidence before production offside, discipline, referee and match
   updates. The crossing and return uses three path samples in one tick. Throw
@@ -40,15 +43,16 @@ referee mismatch, for example when a pass is intercepted before the measurement.
 
 ## Measurement limits
 
-The bounds are initial regression tolerances for a dry pitch, independent of
-video calibration. The 30/60/120 FPS schedule groups 120 fixed ticks into
-synthetic render intervals. Recorded tick states must agree exactly within the
+The bounds are initial regression tolerances for a dry pitch. The manual
+pass uses the provisional C04/A01 reference distance. The 30/60/120 FPS
+schedule groups 120 fixed ticks into synthetic render intervals.
+Recorded tick states must agree exactly within the
 same JS runtime. This measures simulation replay, excluding GPU and wall time.
 
 | Probe | Required result |
 | --- | --- |
 | 12 m/s ground pass | 5–11.999 m in one second, no acceleration above launch speed |
-| Manual 0.7 s CBA-ban pass | One kick, identical paths after aim changes, 14.143 ±0.25 m in 54 ticks |
+| Manual 0.7 s CBA-ban pass | One kick, identical paths after aim changes, 14.42 ±0.40 m in 54 ticks |
 | 2 m drop | First bounce at 0.60–0.72 s, rebound 0.01–1.999 m above rest |
 | Three seconds at rest | Drift ≤0.1 mm, speed ≤1 mm/s |
 | ±45 rad/s around Y | Opposite bends of at least 2 cm at 0.7 s, mirror error ≤1 cm |

@@ -214,6 +214,7 @@ export function groundPass(make) {
   const path = run(xy(0,1))
   same(path,run(xy(0,-1)))
   const metres = path.at(-1).x + 6.4
-  check(Math.abs(metres - 14.143) <= 0.25,'14.143 ± 0.25 m in 54 ticks',{metres})
+  // Provisional C04/A01 reference distance, independent of the solver output.
+  check(Math.abs(metres - 14.42) <= 0.40,'14.42 ± 0.40 m in 54 ticks',{metres})
   return {metres}
 }

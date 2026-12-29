@@ -165,7 +165,11 @@ function createSolver(THREE, { root, joints }) {
     // A restart is awarded before C12 places its taker. Discard old
     // anchors on the explicit placement, even within the same phase.
     const waiting = p.position==='GK' && previous.phase==='goal' && s.phase==='kickoff' && distance<.001
-    const placed = (!waiting && previous.phase !== s.phase &&
+    // A shootout retake repositions the keeper inside the same phase.
+    // Discard the previous launch only at the actual line placement.
+    const retake = s.phase==='shootout' && s.restart?.keeperId===p.id &&
+      !previous.onLine && distance>.20
+    const placed = retake || (!waiting && previous.phase !== s.phase &&
       ['restart', 'kickoff', 'setup', 'countdown', 'halftime'].includes(s.phase)) ||
       (s.phase==='restart' && distance>.2 && s.events.some(e=>e.type==='restart' &&
         e.playerId===p.id && e.reason==='ready' && e.tick>tick && e.tick<=s.tick))
@@ -228,6 +232,7 @@ function createSolver(THREE, { root, joints }) {
     previous.ball ??= {}
     Object.assign(previous.ball, s.ball.pos)
     Object.assign(incoming.vel, s.ball.vel)
+    previous.onLine = s.restart?.keeperId===p.id
     previous.phase = s.phase
     previous.impact = p.impact
     previous.x = p.pos.x
@@ -448,7 +453,9 @@ function createSolver(THREE, { root, joints }) {
       const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) &&
         !(moving && dribble && gait.marking>.85 && age>.065)
       if (p.position === 'GK') gloves.brace(leg)
-      const recoveryStep = gloves.recovering || landing ? 6.4 : 0
+      const settling = s.phase==='shootout' && gloves.returning && p.keeper?.mode==='set' && !p.keeper.penaltySide && !s.restart
+      const resetSpeed = settling ? (leg.loaded ? 2.4 : 4.2) : 0
+      const recoveryStep = gloves.recovering || landing ? 6.4 : resetSpeed
       leg.constrain(dt,limit || (shortStep ? 5.7 : recoveryStep),reset,root,
         swing || response.down || response.slide || held)
     }

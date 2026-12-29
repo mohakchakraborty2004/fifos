@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { pitch } from '../pitch/index.mjs'
 import { decide } from '../referee/index.mjs'
+import { matchFactory } from '../sim-qa/match.mjs'
+import { dt, launch, place, radius, xy, xyz } from '../sim-qa/support.mjs'
 
 const point = (t, x, z = 0, y = 1) => ({ t, pos: { x, y, z } })
 const shot = [point(0, 52.5), point(1, 52.72)]
@@ -393,4 +395,81 @@ test('shootout never inherits the period extension signal', () => {
   const result = decide(s, ctx)
   assert.equal(result.type, 'goal')
   assert.equal(result.penaltyComplete, undefined)
+})
+
+// Use real controls so C05 supplies the challenge and B02 confirms the shot.
+// From the attacking team's own half the ball stays live through the whistle.
+async function closingSlide(period, remaining, booked = false) {
+  const make = await matchFactory(20260011)
+  const { s, runner, marker, tick } = make()
+  const sign = period === 1 ? 1 : -1
+  s.attack = [sign, -sign]
+  s.period = period
+  s.added = 7
+  s.clock = 2700 + s.added - remaining * dt * 2700 / s.settings.halfSeconds
+  if (booked) {
+    marker.yellow = 1
+    s.personnel[1].cautions.push({ playerId: marker.id, tick: 0, shootout: false })
+  }
+  place(runner, -24 * sign, 0).facing = xy(sign)
+  place(marker, -25 * sign, 0).facing = xy(sign)
+  launch(s, xyz(-23.4 * sign, radius))
+  tick({ action: 'power', held: 0.7, edge: 'release', aim: xy(sign) },
+    { action: 'slide', edge: 'press', aim: xy(sign) })
+  return { s, marker, tick }
+}
+
+for (const period of [1, 2]) {
+  for (const remaining of [1, 180]) {
+    test(`reckless slide and shot in period ${period}, ticks to whistle = ${remaining}`, async () => {
+      const { s, marker, tick } = await closingSlide(period, remaining)
+      if (remaining > 1) {
+        assert.equal(s.advantage.delayed.playerId, marker.id)
+        assert.equal(s.advantage.shot, true)
+        for (let i = 1; i < remaining - 1; i++) tick()
+        assert.equal(s.phase, 'live')
+        assert.equal(s.advantage, null)
+        assert.equal(s.discipline.cards[0].playerId, marker.id)
+        assert.equal(marker.yellow, 0)
+        tick()
+      }
+      assert.equal(s.phase, period === 1 ? 'halftime' : 'fulltime')
+      assert.equal(s.restart, null)
+      assert.equal(s.advantage, null)
+      assert.deepEqual(s.discipline.cards, [])
+      assert.deepEqual(s.events.slice(-2).map(e => e.type), ['card', period === 1 ? 'half' : 'fulltime'])
+      assert.equal(s.events.at(-2).tick, remaining)
+      assert.equal(marker.yellow, 1)
+      assert.equal(s.stats[1].yellowCards, 1)
+      assert.equal(s.stats[1].fouls, 1)
+    })
+  }
+}
+
+test('a booked defender sliding on the final tick is dismissed once before full time', async () => {
+  const { step } = await import('../integration/simulation.mjs')
+  const { s, marker } = await closingSlide(2, 1, true)
+  assert.equal(s.phase, 'fulltime')
+  assert.equal(marker.red, true)
+  assert.deepEqual(s.personnel[1].dismissed, [marker.id])
+  assert.deepEqual(s.events.filter(e => e.type === 'card').map(e => e.color), ['yellow', 'red'])
+  assert.equal(s.stats[1].yellowCards, 2)
+  assert.equal(s.stats[1].redCards, 1)
+  const ended = structuredClone(s)
+  step(s)
+  assert.deepEqual(s, ended)
+})
+
+test('a final-tick crossing after advantage keeps one goal and one booking through the hold', async () => {
+  const { s, marker, tick } = await closingSlide(1, 2)
+  assert.equal(s.advantage.delayed.playerId, marker.id)
+  launch(s, xyz(52.4, 1), xyz(24))
+  tick()
+  assert.equal(s.phase, 'goal')
+  for (let i = 0; i < 180; i++) tick()
+  assert.equal(s.phase, 'halftime')
+  assert.deepEqual(s.score, [1, 0])
+  assert.equal(s.events.filter(e => e.type === 'goal').length, 1)
+  assert.equal(s.events.filter(e => e.type === 'card').length, 1)
+  assert.equal(s.stats[1].yellowCards, 1)
 })

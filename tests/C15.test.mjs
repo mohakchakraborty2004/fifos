@@ -140,6 +140,47 @@ test('confirmed events drive reactions, including second-half openings and misse
   sound.dispose()
 })
 
+test('one missed shot produces one gasp across award, ready, delivery and retries', async t => {
+  const contexts = installAudio(t)
+  const sound = createSound()
+  await sound.unlock()
+  const [{ starts }] = contexts
+  const restart = { kind: 'goalKick', team: 1, pos: { x: 47, z: 1 } }
+  const state = snapshot(event(1, 'whistle', { reason: 'goalLine', restart }))
+  sound.update(state, 0)
+  assert.equal(starts.length, 2) // ambience and whistle
+  state.events.push(event(2, 'restart', { reason: 'goalKick', restart }),
+    event(3, 'restart', { reason: 'ready', restart }))
+  sound.update(state, 0)
+  assert.equal(starts.length, 3)
+  assert.ok(starts[2].when > contexts[0].currentTime)
+  state.events.push(event(4, 'kick'), event(5, 'restart', { reason: 'taken', restart }))
+  sound.update(state, 0)
+  sound.update(structuredClone(state), 0)
+  assert.equal(starts.length, 4)
+  assert.equal(starts[3].when, contexts[0].currentTime)
+  sound.dispose()
+})
+
+test('shootout decisions arrive on the whistle and trigger a single reaction', async t => {
+  const contexts = installAudio(t)
+  const sound = createSound()
+  await sound.unlock()
+  const [{ starts, currentTime }] = contexts
+  const state = snapshot(event(1, 'whistle', { reason: 'penalty' }),
+    event(2, 'whistle', { shootout: true, decision: 'goal', team: 0 }),
+    event(3, 'whistle', { shootout: true, decision: 'miss', team: 1 }))
+  sound.update(state, 0)
+  sound.update(structuredClone(state), 0)
+  assert.equal(starts.length, 6)
+  const [, signal, goal, roar, miss, gasp] = starts
+  assert.equal(signal.buffer, goal.buffer)
+  assert.equal(goal.buffer, miss.buffer)
+  assert.ok(roar.when > currentTime && gasp.when > currentTime)
+  assert.ok(roar.output.output.gain.value > gasp.output.output.gain.value)
+  sound.dispose()
+})
+
 test('unlock is lazy, handles unsupported browsers, and volume and disposal affect the whole mix', async t => {
   const contexts = installAudio(t)
   const sound = createSound()

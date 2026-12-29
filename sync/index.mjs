@@ -57,6 +57,10 @@ export function createSync({
   /** @type {State|null} */
   let latest = null
   let tickFloor = 0
+  // B05 starts each seat at 1 per match and continues across reconnects.
+  // Zero denotes a legacy stream with no revision metadata yet.
+  let revision = 0
+  let paused = false
   let ack = -1
   let lastSeq = -1
   let missingBase = false
@@ -79,10 +83,12 @@ export function createSync({
       if (matchId) retired.add(matchId)
       events.clear()
       tickFloor = 0
+      revision = 0
       lastSeq = ack = -1
     }
     matchId = id
     latest = null
+    paused = false
     missingBase = false
     clearPrediction()
     buffer = createBuffer()
@@ -131,24 +137,45 @@ export function createSync({
     }
   }
 
-  /** @param {import('../contracts/index.mjs').ServerMessage} msg */
+  /** @param {import('../contracts/index.mjs').ServerMessage & {revision?:number}} msg */
   function receive(msg) {
     if (disposed || msg?.v !== 1) return false
     if (msg.type === 'load' || msg.type === 'welcome') {
       const id = msg.type === 'load' ? msg.matchId : msg.room?.matchId
       if (!validId(id) || retired.has(id)) return false
-      if (msg.type === 'welcome' || id !== matchId) reset(id)
+      if (id !== matchId || (msg.type === 'welcome' && latest?.phase !== 'fulltime')) reset(id)
       return true
     }
     if (msg.type === 'event') return remember(msg.event)
+    if (latest?.phase === 'fulltime') return false
+    if (msg.type === 'lobby') {
+      if (!latest || msg.room?.matchId !== matchId || paused === (msg.room.phase === 'paused')) return false
+      // B05 flushes pending controls on mutual pause. Resume can publish the
+      // same tick before the lobby is updated, even without a revision.
+      paused = msg.room.phase === 'paused'
+      if (paused) {
+        clearPrediction()
+        buffer = createBuffer()
+      } else reconcile(latest, now())
+      return true
+    }
     if (msg.type !== 'snapshot' && msg.type !== 'delta') return false
 
     const full = msg.type === 'snapshot'
     const id = full ? msg.state?.matchId : msg.matchId
     const tick = full ? msg.state?.tick : msg.tick
     if (!validId(id) || (matchId && id !== matchId) || !validTick(tick) ||
-        tick < tickFloor || (latest && tick === latest.tick) || !Number.isFinite(msg.serverTime) ||
+        tick < tickFloor || !Number.isFinite(msg.serverTime) ||
         !Number.isSafeInteger(msg.ack) || msg.ack < ack) return false
+
+    // Simulation time can stand still across administrative decisions. Only
+    // a full frame can replace a tick, ordered by host revision, never by
+    // arrival or wall time. Legacy hosts can still end the match once.
+    const sameTick = latest?.tick === tick
+    if (msg.revision === undefined) {
+      if (revision !== 0) return false
+    } else if (!validTick(msg.revision) || msg.revision <= revision) return false
+    if (sameTick && (!full || (msg.revision === undefined && msg.state.phase !== 'fulltime'))) return false
 
     if (!full && (!msg.patch || (msg.patch.tick !== undefined && msg.patch.tick !== tick))) return false
     if (!full && (!latest || msg.baseTick !== latest.tick)) {
@@ -162,14 +189,19 @@ export function createSync({
     const state = full ? structuredClone(msg.state) :
       latest && { ...latest, ...structuredClone(msg.patch), tick }
     if (!state || state.matchId !== id || !Array.isArray(state.players) ||
-        !Array.isArray(state.events) || !state.selected || !state.ball) return false
+        !Array.isArray(state.events) || !state.selected || !state.ball || !Array.isArray(state.score)) return false
+    if (latest && (state.period < latest.period || state.score[0] < latest.score[0] ||
+        state.score[1] < latest.score[1] ||
+        (state.phase === 'countdown' && latest.phase !== 'countdown' && latest.phase !== 'setup'))) return false
     const time = now()
     const samePlay = continuous(latest, state)
     if (!samePlay) clearPrediction()
-    if (!latest || !samePlay || tick - latest.tick > 15) buffer = createBuffer()
+    // Equal timestamps cannot form an interpolation interval.
+    if (!latest || !samePlay || sameTick || tick - latest.tick > 15) buffer = createBuffer()
     matchId = id
     missingBase = false
     tickFloor = tick
+    revision = msg.revision ?? revision
     ack = msg.ack
     lastSeq = Math.max(lastSeq, ack)
     if (state.events !== latest?.events) {
@@ -188,7 +220,7 @@ export function createSync({
 
   /** @param {Command} command One B04 sample per input tick. */
   function input(command) {
-    if (disposed || !latest || command?.matchId !== matchId ||
+    if (disposed || !latest || paused || latest.phase === 'fulltime' || command?.matchId !== matchId ||
         !validTick(command.tick) || !validTick(command.seq) || command.seq <= lastSeq ||
         !Number.isFinite(command.move?.x) || !Number.isFinite(command.move?.z)) return false
 

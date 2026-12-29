@@ -1,6 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { stepBall, netDisplacement } from '../ball/index.mjs'
+import { stepBall, netDisplacement, predictFlight } from '../ball/index.mjs'
+import { samples } from '../contracts/samples.mjs'
+import { clubs } from '../roster/index.mjs'
+import { createLoop } from '../runtime/index.mjs'
+import { planStrikes } from '../strike/index.mjs'
+import { prepareRestart, executeRestart, confirmRestart } from '../restarts/index.mjs'
 
 const dt = 1 / 60, r = 0.11, mass = 0.43
 const frameX = 52.44, postZ = 3.72, barY = 2.5
@@ -14,10 +19,10 @@ function state(pos = v(0, r), vel = v(), spin = v(), weather = 'dry') {
   }
 }
 
-function tick(s, contacts = []) {
+function tick(s, contacts = [], commands = {}) {
   s.tick++
   const ctx = {
-    dt, contacts, touches: [], prevBall: { ...s.ball.pos }, path: [],
+    dt, contacts, commands, touches: [], prevBall: { ...s.ball.pos }, path: [],
     emit(type, data) {
       const event = { type, tick: s.tick, ...data }
       s.events.push(event)
@@ -331,4 +336,188 @@ test('crossing samples distinguish the outside edge, equality and full clearance
     assert.ok(i > 0 && i < path.length - 1)
     assert.ok(path[i - 1].pos.z * sign < 34.11 && path[i + 1].pos.z * sign > 34.11)
   }
+})
+
+test('prediction is read-only and matches 60 Hz flight, bounce, slide and roll on both surfaces', () => {
+  for (const weather of ['dry', 'wet']) {
+    const s = state(v(0, r), v(21, 6), v(0, 50, -20), weather)
+    const start = structuredClone(s.ball)
+    for (const n of [1, 45, 80, 120, 180]) {
+      const expected = predictFlight(start, n * dt, weather)
+      const { pos, vel, spin } = run(s, n - s.tick)
+      assert.deepEqual(expected, { pos, vel, spin })
+    }
+    assert.deepEqual(start, state(v(0, r), v(21, 6), v(0, 50, -20)).ball)
+  }
+  const b = state(v(52, 1, postZ), v(30)).ball
+  assert.ok(predictFlight(b, 0.1).pos.x > 54, 'forecasts exclude goal geometry')
+  const copy = predictFlight(b, 0)
+  copy.pos.x++
+  assert.equal(b.pos.x, 52)
+})
+
+test('Magnus saturates at high spin and cannot add speed or turn a stationary ball', () => {
+  const fly = (speed, spin) => predictFlight(state(v(0, 4), v(speed), v(0, spin)).ball, 1 / 240)
+  const straight = fly(25, 0), fast = fly(25, 300), extreme = fly(25, 30000)
+  near(norm(fast.vel), norm(straight.vel))
+  near(fast.vel.z, extreme.vel.z)
+  assert.ok(fast.vel.z < fly(25, 10).vel.z && fast.vel.z > -0.04)
+  assert.ok(Math.abs(fly(5, 300).vel.z) < Math.abs(fast.vel.z) / 20)
+  near(fly(0, 300).pos.z, 0)
+})
+
+test('net impulse changes incoming momentum exactly once and target spin supersedes torque', () => {
+  const incoming = state(v(0, 1), v(-8, 2, 1), v(8, 32, -40))
+  const free = predictFlight(incoming.ball, dt)
+  for (const kind of ['pass','driven','through','loft','cross','cutback','oneTwo','shot',
+    'placed','power','chip','volley','header','throw','dribble']) {
+    const s = structuredClone(incoming)
+    const c = contact({ kind, t: 1, pos: v(-0.25, 1, 0.1), vel: v(21, 3, 5),
+      impulse: v(12, 1.5, -2), spin: v(-6, 18, 12) })
+    const ctx = tick(s, [c, c])
+    assert.equal(ctx.touches.length, 1)
+    for (const axis of ['x', 'y', 'z']) {
+      near(mass * (s.ball.vel[axis] - free.vel[axis]), c.impulse[axis])
+    }
+    assert.deepEqual(s.ball.spin, c.spin)
+  }
+})
+
+test('unweighted off-centre impulses generate spin and passive sliding dissipates energy', () => {
+  for (const sign of [-1, 1]) {
+    const s = state(v(0, 1))
+    const y = predictFlight(s.ball, dt).pos.y
+    tick(s, [contact({ t: 1, pos: v(-0.12, y, sign * 0.09), impulse: v(mass * 8) })])
+    near(s.ball.spin.y, sign * 0.6 * 8 / (2 / 3 * r))
+    const block = state(v(0, 1), v(20, 0, sign * 5))
+    tick(block, [contact({ kind: 'body', t: 0, pos: v(0.21, 1), impulse: undefined })])
+    assert.ok(block.ball.vel.x < 0 && block.ball.spin.y * sign > 0)
+    assert.ok(norm(block.ball.vel) ** 2 + 2 / 3 * r ** 2 * norm(block.ball.spin) ** 2 < 425)
+  }
+})
+
+test('only confirmed foot strikes carry anatomical side and a surface point, never client metadata', () => {
+  const s = state(v(0, 1))
+  const cases = [['pass','L'], ['shot','R'], ['header','L'], ['throw','R'], ['tip','L'],
+    ['pass','unknown'], ['pass',undefined]]
+  for (const [kind, foot] of cases) {
+    const c = contact({ kind, foot, id: String(s.tick), t: 0.4,
+      pos: { ...s.ball.pos, x: s.ball.pos.x - 0.12 }, impulse: v(0.1), spin: v() })
+    const ctx = tick(s, [c], { p1: { foot: 'R' } })
+    const strike = kind === 'pass' || kind === 'shot'
+    for (const reported of [s.lastTouch, ctx.touches[0], s.events.at(-1)]) {
+      assert.equal('foot' in reported, strike && ['L', 'R'].includes(foot))
+      if (reported.foot) assert.equal(reported.foot, foot)
+      assert.equal('contactPoint' in reported, strike)
+      assert.equal('strike' in reported, false)
+      near(reported.t, 0.4)
+      assert.deepEqual(reported.pos, s.lastTouch.pos)
+    }
+  }
+  const before = structuredClone(s.lastTouch)
+  assert.equal(tick(s, [contact({ pos: v(7, 1), foot: 'L' })]).touches.length, 0)
+  assert.deepEqual(s.lastTouch, before)
+})
+
+test('a glancing net impact reports incident normal speed and absorbs energy at the actual sheet', () => {
+  for (const side of [-1, 1]) {
+    const s = state(v(53, 1, side * (postZ - r - 0.02)), v(24, 0, side * 2))
+    const initial = structuredClone(s.ball)
+    tick(s)
+    const [e] = s.events
+    assert.equal(e.type, 'net')
+    assert.equal(e.part, 'side')
+    near(e.pos.z, side * postZ)
+    near(e.normal.z, -side)
+    assert.ok(e.t > 0 && e.t < 1)
+    near(e.speed, Math.abs(predictFlight(initial, e.t * dt).vel.z))
+    assert.ok(e.speed < 2 && norm(s.ball.vel) < 8)
+  }
+})
+
+test('mirrored C04 shots at 30, 60 and 120 fps preserve contact geometry, curl and net impact', t => {
+  function shot(sign, offset, fps) {
+    const { live: s, command } = samples()
+    const p = s.players.find(q => q.id === 'CBA-sar')
+    p.pos = { x: 34.45 * sign, z: -offset * sign }
+    p.facing = { x: sign, z: 0 }
+    s.attack = [sign, -sign]
+    s.players = [p]
+    s.ball = state(v(35 * sign, r)).ball
+    const foot = offset > 0 ? 'R' : 'L' // Sarlo prefers his left foot in a central stance.
+    const cmd = { ...command, aim: { ...p.facing }, action: 'placed', held: 0.7, assist: 0 }
+    const commands = { [p.id]: cmd }
+    const contacts = []
+    planStrikes(s, { dt, clubs, commands, contacts })
+    assert.equal(contacts.length, 1)
+    const [c] = contacts
+    const loop = createLoop({ step(_, n) {
+      // Reverse the stick on alternate runs after the strike.
+      if (n === 2 && fps !== 60) cmd.aim.x *= -1
+      const ctx = tick(s, n === 1 ? contacts : [], commands)
+      if (n !== 1) return
+      const [hit] = ctx.touches
+      assert.equal(hit.kind, 'placed')
+      assert.equal(hit.foot, c.foot)
+      if (c.foot !== undefined) {
+        assert.equal(hit.foot, foot)
+        assert.equal(s.events[0].foot, foot)
+        assert.equal(s.lastTouch.foot, foot)
+      }
+      assert.deepEqual(hit.contactPoint, s.events[0].contactPoint)
+      assert.deepEqual(hit.pos, ctx.path.find(q => q.t === hit.t).pos)
+      const axes = ['x', 'y', 'z']
+      const toBoot = axes.map(k => c.pos[k] + (hit.t - c.t) * dt * c.vel[k] - hit.pos[k])
+      const reach = Math.hypot(...toBoot)
+      assert.ok(reach <= c.radius + r + 1e-8)
+      for (const [i, k] of axes.entries()) {
+        near(hit.contactPoint[k] - hit.pos[k], r * toBoot[i] / reach)
+      }
+      assert.ok(norm(s.ball.vel) > 20 && norm(s.ball.vel) < 27)
+    } })
+    for (let i = 0; i < fps * 2; i++) loop.advance(1 / fps)
+    assert.deepEqual(s.events.map(e => e.type), ['kick', 'net'])
+    const net = s.events[1]
+    near(net.pos.x * sign, 54.44)
+    assert.ok(net.pos.z * sign * (foot === 'L' ? 1 : -1) > 0.8)
+    assert.ok(norm(s.ball.vel) < 1)
+    return { ball: s.ball, events: s.events }
+  }
+  for (const sign of [-1, 1]) for (const offset of [-0.25, 0, 0.25]) {
+    const reference = shot(sign, offset, 60)
+    for (const fps of [30, 120]) assert.deepEqual(shot(sign, offset, fps), reference)
+    t.diagnostic(`attack ${sign}, offset ${offset}, foot ${reference.events[0].foot}, back net z = ${reference.events[1].pos.z.toFixed(3)} m`)
+  }
+})
+
+test('C12 restarts keep their planned velocity and spin, with measurable in- and outswing', t => {
+  function release(kind, curl = 0) {
+    const { live: s, command } = samples()
+    s.tick++
+    s.phase = kind === 'kickoff' ? 'kickoff' : 'restart'
+    s.restart = { kind, team: 0, pos: { x: 22, z: 6 } }
+    const ctx = { dt, commands: {}, contacts: [], touches: [], evidence: [], emit() {} }
+    const { takerId } = prepareRestart(s, ctx)
+    const action = kind === 'corner' ? 'cross' : kind === 'penalty' ? 'shot' : 'pass'
+    ctx.commands[takerId] = { ...command, action, shield: true, held: 0.85,
+      aim: kind === 'corner' ? { x: -0.32, z: -1 } : { x: 1, z: 0 }, move: { x: 0, z: curl } }
+    const c = executeRestart(s, ctx)
+    const initial = { pos: { ...s.ball.pos }, spin: { ...c.spin },
+      vel: v(c.impulse.x / mass, c.impulse.y / mass, c.impulse.z / mass) }
+    const expected = predictFlight(initial, dt)
+    stepBall(s, ctx)
+    assert.equal(ctx.touches.length, 1)
+    assert.equal(ctx.touches[0].t, 0)
+    assert.equal(confirmRestart(s, ctx), true)
+    for (const field of ['vel', 'spin', 'pos']) for (const axis of ['x', 'y', 'z']) {
+      near(s.ball[field][axis], expected[field][axis])
+    }
+    run(s, 59)
+    return s.ball.pos
+  }
+  for (const kind of ['kickoff','direct','indirect','goalKick','throw','penalty']) release(kind)
+  const straight = release('corner')
+  const inside = release('corner', 1), outside = release('corner', -1)
+  assert.ok(straight.x - inside.x > 1 && outside.x - straight.x > 1)
+  t.diagnostic(`corner x at 1 s = ${[inside, straight, outside].map(p => p.x.toFixed(3)).join(', ')} m`)
 })

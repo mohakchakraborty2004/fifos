@@ -4,13 +4,14 @@ import { clamp, smooth } from './legs.mjs'
  * row of each skin matrix, and only during a fall. No GPU readback or change
  * to the skeleton bind pose. B10 has at most two influences per vertex. */
 function floorProbe(THREE, root) {
-  const mesh = root.children.find(child => child.isSkinnedMesh)
-  if (!mesh) return () => 0
-  const { bones, boneInverses } = mesh.skeleton
+  // Close and broadcast anatomy share bones but have different extrema.
+  // Ground the union so changing the camera never moves the skeleton.
+  const meshes = root.children.filter(child => child.isSkinnedMesh)
+  if (!meshes.length) return () => 0
+  const { bones, boneInverses } = meshes[0].skeleton
+  const surfaces = meshes.map(mesh => mesh.geometry.attributes)
   const row = new Float64Array(4 * bones.length)
   const matrix = new THREE.Matrix4()
-  const {position, skinIndex, skinWeight} = mesh.geometry.attributes
-  const xyz = position.array
   return function minimum() {
     root.updateWorldMatrix(true, true)
     for (let i = 0; i < bones.length; i++) {
@@ -18,12 +19,15 @@ function floorProbe(THREE, root) {
       for (let j = 0; j < 4; j++) row[4*i+j] = m[4*j+1]
     }
     let low = Infinity
-    for (let i = 0; i < position.count; i++) {
-      const x = xyz[3*i], y = xyz[3*i+1], z = xyz[3*i+2]
-      const a = skinIndex.array[4*i] * 4, b = skinIndex.array[4*i+1] * 4
-      const h = row[a]*x + row[a+1]*y + row[a+2]*z + row[a+3]
-      const k = row[b]*x + row[b+1]*y + row[b+2]*z + row[b+3]
-      low = Math.min(low, h + (k-h) * skinWeight.array[4*i+1])
+    for (const {position, skinIndex, skinWeight} of surfaces) {
+      const xyz = position.array
+      for (let i = 0; i < position.count; i++) {
+        const x = xyz[3*i], y = xyz[3*i+1], z = xyz[3*i+2]
+        const a = skinIndex.array[4*i] * 4, b = skinIndex.array[4*i+1] * 4
+        const h = row[a]*x + row[a+1]*y + row[a+2]*z + row[a+3]
+        const k = row[b]*x + row[b+1]*y + row[b+2]*z + row[b+3]
+        low = Math.min(low, h + (k-h) * skinWeight.array[4*i+1])
+      }
     }
     return low
   }

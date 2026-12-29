@@ -7,7 +7,7 @@ Competition choices and presentation timings below are FIFOS defaults.
 ## Integration
 
 Import named exports from `match/index.mjs`. Run `node --test tests/B12.test.mjs` on Node 22.
-The tests supply the players, restart confirmations, rulings and event sink. Full integration is pending.
+The standalone tests supply the players, restart confirmations, rulings and event sink.
 
 - `createMatch({matchId, seed, settings, clubs, competition?})` creates fresh JSON state with two club IDs, an empty player list and a centre kick-off. Glue installs the lineups, runs the opening 180-tick countdown and restores `kickoff`. Rematches require a new state and ID.
 - `stepMatch(s, decision, ctx)` runs after the referee once per tick. Glue increments `s.tick` before simulation and mirrors the anchors when `s.attack` flips. C12 clears `restart` and sets `live` when taken, except in shoot-outs. Only physics writes touches and integrates the ball. The event sink assigns ID and tick and appends the event. The lifecycle never increments the tick.
@@ -31,6 +31,30 @@ Each running tick adds `ctx.dt * 2700 / halfSeconds` game seconds to `clock`.
 Once the period has started, all dead time before expiry also increases `added`.
 This compensates even routine restart delays in full. Opening kicks and intervals are excluded.
 The host owns production limits, disconnects and networking timers.
+
+## Official team statistics
+
+Read `s.stats[0]` and `s.stats[1]` directly from the snapshot. All fields are numeric and start
+at zero on every `createMatch`. Only `stepMatch` updates them. No additional call or client event
+accumulator is needed. The lifecycle guard ignores repeated ticks, including after JSON restore.
+
+| Field | Counting rule |
+| --- | --- |
+| `goals` | Mirrors the official score on confirmation, including own goals for the benefiting team. |
+| `passes` | Confirmed pass, driven, through, loft, cross, cutback and oneTwo kicks. Counts attempts regardless of reception. |
+| `shots` | Confirmed shot, placed, power, chip, volley and header actions. The action vocabulary treats headers as attempts. |
+| `shotsOnTarget` | One per shot followed by a goal for that side or an opposing save. No trajectory estimate. |
+| `saves` | Keeper contacts classified as saves by physics. |
+| `tackles` | Tackle and slide contacts plus event-only challenge attempts recorded as tackles by duels, including misses. |
+| `corners` | Awarded by a ruling, including delay turnovers. Preparation and delivery do not add another. |
+| `fouls` | Direct free kicks, penalties, obstruction, dangerous play and advantage, charged to the offending side. Recall does not add another. |
+| `yellowCards`, `redCards` | Cautions and dismissals in the personnel record. |
+| `possessionTicks`, `possession` | Live ticks of confirmed team control and rounded percentage of both teams' controlled ticks. Loose balls are excluded. Both percentages start at zero. |
+
+Only live actions up to the ruling's tick fraction count. Physics reports the same play as a
+touch and an event. Match uses the player, team, kind and fraction to count it once. It ignores
+planned contacts, older event history, celebrations and shoot-out kicks. C14 currently shows
+the first four paired fields in its own display order (shots, on target, saves and corners).
 
 ## Competition and personnel
 

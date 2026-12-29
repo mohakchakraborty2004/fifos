@@ -1,4 +1,5 @@
 import { admitWaiting, createPersonnel, updatePersonnel } from './personnel.mjs'
+import { createStats, recordStats } from './stats.mjs'
 import { startShootout, stepShootout } from './shootout.mjs'
 
 export { substitute, recordInjury } from './personnel.mjs'
@@ -24,10 +25,10 @@ export function createMatch({ matchId, seed, settings, clubs, competition }) {
     score: [0, 0], attack: [1, -1], settings: config, clubs: [...clubs], players: [],
     ball: { pos: { x: 0, y: 0.11, z: 0 }, vel: { x: 0, y: 0, z: 0 }, spin: { x: 0, y: 0, z: 0 } },
     lastTouch: null, lastRestart: null, possession: null, selected: ['', ''], nextSelected: ['', ''],
-    restart: kickoff(rules.firstKick), advantage: null, offside: null, events: [], stats: [{}, {}],
+    restart: kickoff(rules.firstKick), advantage: null, offside: null, events: [], stats: [createStats(), createStats()],
     competition: rules, personnel: [createPersonnel(), createPersonnel()],
     penaltyExtended: false, shootout: null, winner: null, endReason: null,
-    lifecycle: { lastTick: -1, elapsed: 0, started: false, stop: 0, stoppedAt: 0, goalIds: [] }
+    lifecycle: { lastTick: -1, elapsed: 0, started: false, stop: 0, stoppedAt: 0, goalIds: [], shotTeam: null }
   }
 }
 
@@ -49,6 +50,7 @@ function finish(s, reason, ctx) {
 }
 
 function endPeriod(s, ctx) {
+  s.lifecycle.shotTeam = null
   const tied = s.score[0] === s.score[1]
   if (s.period % 2 === 0 && !(s.settings.knockout && tied)) {
     finish(s, 'time', ctx)
@@ -96,6 +98,7 @@ function confirmGoal(s, decision, ctx) {
   const { team, id, reason, playerId } = decision
   if (id != null) s.lifecycle.goalIds.push(id)
   s.score[team]++
+  s.stats[team].goals = s.score[team]
   transition(s, 'goal', kickoff(1 - team))
   ctx.emit('goal', {
     team, ...(playerId != null && { playerId }), pos: { ...(decision.pos ?? s.ball.pos) },
@@ -127,11 +130,13 @@ export function stepMatch(s, decision, ctx) {
 
   const live = s.phase === 'live'
   const preparing = s.phase === 'kickoff' || s.phase === 'restart'
-  const enough = updatePersonnel(s, live || preparing || s.shootout ? decision : null, ctx)
+  const activeDecision = live || preparing || s.shootout ? decision : null
+  const enough = updatePersonnel(s, activeDecision, ctx)
   if (s.shootout) {
     if (stepShootout(s, decision, ctx)) finish(s, 'shootout', ctx)
     return
   }
+  recordStats(s, enough ? activeDecision : null, ctx)
   if (!enough) {
     finish(s, 'minimumPlayers', ctx)
     return

@@ -3,19 +3,27 @@ import { pitch } from '../pitch/index.mjs'
 /** @typedef {import('../contracts/index.mjs').Ball} Ball */
 /** @typedef {import('../contracts/index.mjs').State & {ball:{applied?:string[]}}} State */
 /** @typedef {import('../contracts/index.mjs').Context} Context */
+/** @typedef {{s:State,ctx:Context,used:Set<string>,strikes:Set<string>}} World */
 /** @typedef {{a:V3,b:V3,radius:number}} Segment */
 /** @typedef {{lo:V3,hi:V3,part:string,radius:number,type:'post'|'net'}} Surface */
 
 /** @typedef {import('../contracts/index.mjs').V3} V3 */
-/** @typedef {import('../contracts/index.mjs').Contact & {save?:boolean, deliberate?:boolean}} Contact */
+/** @typedef {import('../contracts/index.mjs').Contact & {save?:boolean, deliberate?:boolean, foot?:'L'|'R'}} Contact */
 
 const { ballRadius: R, ballMass: MASS, gravity: G, colliders } = pitch
 const floor = R - colliders.ground.constant
 const mesh = pitch.net
 const SHELL = 2 / 3 // I / (mass * radius²)
 const DRAG = 0.5 * 1.225 * Math.PI * R * R / MASS
+const MAGNUS = 0.003
+const MAX_LIFT = 0.28
+const MAX_DELTA_V = 60 // m/s, including reversals of incoming shots
+const MAX_SPIN = MAX_DELTA_V / R // rad/s, above the fastest calibrated rolling pass
+const footStrikes = new Set(['kick', 'pass', 'driven', 'through', 'loft', 'cross', 'cutback',
+  'oneTwo', 'shot', 'placed', 'power', 'chip', 'volley', 'dribble'])
 const DRY = { bounce: 0.58, friction: 0.45, rolling: 1.12 }
 const WET = { bounce: 0.46, friction: 0.25, rolling: 0.82 }
+const surface = (weather = 'dry') => weather === 'wet' || weather === 'rain' ? WET : DRY
 const EPS = 1e-9
 /** @type {(keyof V3)[]} */
 const axes = ['x', 'y', 'z']
@@ -28,6 +36,8 @@ const scale = (a, k) => vec(a.x * k, a.y * k, a.z * k)
 const add = (a, b, k = 1) => vec(a.x + b.x * k, a.y + b.y * k, a.z + b.z * k)
 /** @param {V3} a @param {V3} b */
 const dot = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z
+/** @param {V3} a @param {V3} b */
+const cross = (a, b) => vec(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 /** @param {V3} a */
 const length = a => Math.sqrt(dot(a, a))
 /** @param {V3} v @param {number} max */
@@ -49,8 +59,20 @@ function friction(v, w, maxChange) {
   return k === stop
 }
 
-// Free motion over a short interval. Magnus is a rotation about omega, so
-// even large spin cannot add translational energy.
+// Integrate a = k (omega x velocity) by rotating the velocity around omega.
+// Limit the turn rate so lift never exceeds 1/2 rho A Cl |v|² / mass.
+// Rodrigues' rotation preserves speed, even at the lift cap.
+/** @param {V3} v @param {V3} spin @param {number} speed @param {number} dt */
+function magnus(v, spin, speed, dt) {
+  const omega = length(spin)
+  if (omega <= EPS || !speed) return v
+  const n = scale(spin, 1 / omega)
+  const angle = Math.min(MAGNUS * omega, DRAG * MAX_LIFT * speed) * dt
+  const c = Math.cos(angle)
+  const rotated = add(scale(v, c), cross(n, v), Math.sin(angle))
+  return add(rotated, n, dot(n, v) * (1 - c))
+}
+
 /** @param {Ball} ball @param {number} dt @param {typeof DRY} turf @param {boolean} support */
 function forces({ vel, spin }, dt, turf, support) {
   const speed = length(vel)
@@ -72,17 +94,9 @@ function forces({ vel, spin }, dt, turf, support) {
   }
 
   v.y -= G * dt / 2
-  const omega = length(spin)
-  if (omega > EPS) {
-    const n = scale(spin, 1 / omega)
-    const angle = Math.min(0.003 * omega, DRAG * 0.28 * speed) * dt
-    const cross = vec(n.y * v.z - n.z * v.y, n.z * v.x - n.x * v.z, n.x * v.y - n.y * v.x)
-    const c = Math.cos(angle)
-    const rotated = add(scale(v, c), cross, Math.sin(angle))
-    Object.assign(v, add(rotated, n, dot(n, v) * (1 - c)))
-  }
-  v.y -= G * dt / 2
-  return { vel: v, spin: w }
+  const air = magnus(v, spin, speed, dt)
+  air.y -= G * dt / 2
+  return { vel: air, spin: w }
 }
 
 // A frame segment and a sheet of mesh are both axis-aligned boxes with
@@ -178,13 +192,15 @@ function sweepPlayer(p, v, elapsed, duration, dt, contact) {
   return { time: Math.min(duration, start + t), normal: scale(d, 1 / (length(d) || 1)), contact }
 }
 
-/** @param {Ball} ball @param {V3} velocity @param {number} elapsed @param {number} duration @param {Context} ctx @param {Set<string>} used */
-function firstHit(ball, velocity, elapsed, duration, ctx, used) {
+/** @param {Ball} ball @param {V3} velocity @param {number} elapsed @param {number} duration @param {World} [world] */
+function firstHit(ball, velocity, elapsed, duration, world) {
   const p = ball.pos
   let hit
   if (velocity.y < 0 && p.y + velocity.y * duration <= floor) {
     hit = { time: Math.max(0, (floor - p.y) / velocity.y), ground: true }
   }
+  if (!world) return hit
+  const { ctx, used } = world
   if (Math.abs(p.x) + Math.abs(velocity.x) * duration >= pitch.postX - R - pitch.postRadius) {
     for (const box of surfaces) {
       const candidate = sweepBox(p, velocity, duration, box)
@@ -212,6 +228,8 @@ function groundImpact(b, turf) {
 /** @param {Ball} b @param {{normal:V3, box:Surface}} hit @param {number} t @param {Context} ctx */
 function goalImpact(b, hit, t, ctx) {
   const { normal, box: { part, type } } = hit
+  // Cloth receives only the incoming normal speed, in m/s. The normal points
+  // from the sheet toward the ball for both inside and outside strikes.
   const speed = Math.max(0, -dot(b.vel, normal))
   const net = type === 'net'
   const tangent = add(b.vel, normal, speed)
@@ -254,6 +272,39 @@ function canCatch(s, c) {
   return dx * dx + dz * dz <= R * R
 }
 
+/**
+ * A planner's impulse is already the complete change in momentum, including
+ * the player's motion and the intended weight of the kick. Only a passive
+ * collision needs a restitution impulse in the moving collider's frame.
+ * @param {Ball} b @param {Contact} c @param {V3} normal
+ */
+function transfer(b, c, normal) {
+  let delta
+  if (c.impulse) {
+    delta = scale(limit(c.impulse, MASS * MAX_DELTA_V), 1 / MASS)
+  } else {
+    const relative = add(b.vel, c.vel, -1)
+    const approach = dot(relative, normal)
+    if (approach >= 0) return false
+    const rebound = -1.42 * approach
+    const tangent = add(relative, normal, -approach)
+    const slip = add(tangent, cross(normal, b.spin), R)
+    // Friction can cancel slip but cannot reverse it or create energy.
+    const grip = limit(scale(slip, -SHELL / (1 + SHELL)), 0.2 * rebound)
+    delta = add(grip, normal, rebound)
+  }
+  b.vel = add(b.vel, delta)
+  // An explicit world-space target includes the strike's spin already.
+  // Duel planners prescribe centre-of-mass changes for the whole challenge.
+  // Their extended leg volumes don't identify a point of application.
+  if (c.spin) b.spin = limit(c.spin, MAX_SPIN)
+  else if (!c.impulse || footStrikes.has(c.kind)) {
+    // Angular impulse is (-R n) x J, with I = SHELL m R².
+    b.spin = limit(add(b.spin, cross(normal, delta), -1 / (SHELL * R)), MAX_SPIN)
+  }
+  return true
+}
+
 /** @param {State} s @param {{normal:V3, contact:Contact}} hit @param {number} t @param {Context} ctx */
 function playerImpact(s, hit, t, ctx) {
   const { contact: c, normal } = hit
@@ -265,20 +316,17 @@ function playerImpact(s, hit, t, ctx) {
     b.heldBy = c.playerId
     b.vel = vec()
     b.spin = vec()
-  } else {
-    if (c.impulse) {
-      // N s. The planner already accounts for incoming momentum.
-      b.vel = add(b.vel, limit(c.impulse, MASS * 60), 1 / MASS)
-    } else {
-      const approach = dot(add(b.vel, c.vel, -1), normal)
-      if (approach >= 0) return
-      b.vel = add(b.vel, normal, -1.42 * approach)
-    }
-    if (c.spin) b.spin = { ...c.spin }
-  }
+  } else if (!transfer(b, c, normal)) return
+  /** @type {import('../contracts/index.mjs').Touch & {foot?:'L'|'R', contactPoint?:V3}} */
   const touch = {
     playerId: c.playerId, team: c.team, kind: c.kind, tick: s.tick, t,
     pos: { ...b.pos }, deliberate: c.deliberate ?? (!!c.impulse && !save), save
+  }
+  if (c.impulse && !save && footStrikes.has(c.kind)) {
+    if (c.foot === 'L' || c.foot === 'R') touch.foot = c.foot
+    // The sweep normal points from the moving boot to the ball centre.
+    // Exactly coincident centres have no well-defined surface direction.
+    if (length(normal) > EPS) touch.contactPoint = add(b.pos, normal, -R)
   }
   ctx.touches.push(touch)
   s.lastTouch = touch
@@ -307,10 +355,11 @@ function sample(path, pos, t) {
   path.push({ pos: { ...pos }, t })
 }
 
-/** @param {Ball} b */
-function supported(b) {
+/** @param {Ball} b @param {boolean} includeGoal */
+function supported(b, includeGoal) {
   if (b.vel.y !== 0) return false
   if (b.pos.y <= floor) return true
+  if (!includeGoal) return false
   const { x, y, z } = b.pos
   if (Math.abs(y - mesh.height - R) < EPS && Math.abs(z) <= mesh.halfWidth &&
       Math.abs(x) >= pitch.postX && Math.abs(x) <= mesh.backX) return true
@@ -327,7 +376,7 @@ function supported(b) {
 export function stepBall(s, ctx) {
   const b = s.ball
   const { dt, contacts } = ctx
-  const turf = ['wet', 'rain'].includes(s.settings?.weather) ? WET : DRY
+  const turf = surface(s.settings?.weather)
   b.heldBy ??= null
   b.pos.y = Math.max(floor, b.pos.y)
   ctx.path = [{ t: 0, pos: { ...b.pos } }]
@@ -347,23 +396,33 @@ export function stepBall(s, ctx) {
   // mid-kick without a second impulse or an unbounded history.
   const used = new Set(b.applied?.filter(id => contacts.some(c => c.id === id)))
   const strikes = new Set(used)
+  advance(b, dt, turf, { s, ctx, used, strikes })
+  if (strikes.size) b.applied = [...strikes]
+  else delete b.applied
+  sample(ctx.path, b.pos, 1)
+}
+
+/** @param {Ball} b @param {number} dt @param {typeof DRY} turf @param {World} [world] */
+function advance(b, dt, turf, world) {
   let elapsed = 0
   // Guard against pathological coincident surfaces. Exhaustion leaves the
   // ball at the last safe point instead of advancing through an obstacle.
   for (let i = 0; i < 32 && dt - elapsed > EPS && !b.heldBy; i++) {
     const duration = Math.min(1 / 240, dt - elapsed)
-    const support = supported(b)
+    const support = supported(b, !!world)
     const end = forces(b, duration, turf, support)
     const velocity = scale(add(b.vel, end.vel), 0.5)
-    const hit = firstHit(b, velocity, elapsed, duration, ctx, used)
+    const hit = firstHit(b, velocity, elapsed, duration, world)
     const h = hit ? hit.time : duration
     const next = hit ? forces(b, h, turf, support) : end
     b.pos = add(b.pos, velocity, h)
     b.vel = next.vel
     b.spin = next.spin
     elapsed += h
-    const t = Math.min(1, elapsed / dt)
     if (hit && 'ground' in hit) groundImpact(b, turf)
+    if (!world) continue
+    const { s, ctx, used, strikes } = world
+    const t = Math.min(1, elapsed / dt)
     if (hit && 'box' in hit) goalImpact(b, hit, t, ctx)
     if (hit && 'contact' in hit) {
       const c = hit.contact
@@ -373,7 +432,25 @@ export function stepBall(s, ctx) {
     }
     sample(ctx.path, b.pos, t)
   }
-  if (strikes.size) b.applied = [...strikes]
-  else delete b.applied
-  sample(ctx.path, b.pos, 1)
+}
+
+/**
+ * Project a free ball through air and turf, excluding players, frame and nets.
+ * The same tick boundaries as live play matter after a fractional bounce.
+ * Never writes game state, generates contacts or emits events.
+ * @param {Ball} ball
+ * @param {number} seconds
+ * @param {string} [weather]
+ * @returns {{pos: V3, vel: V3, spin: V3}}
+ */
+export function predictFlight(ball, seconds, weather = 'dry') {
+  const b = { pos: { ...ball.pos }, vel: { ...ball.vel }, spin: { ...ball.spin } }
+  if (ball.heldBy || !Number.isFinite(seconds) || seconds <= 0) return b
+  const turf = surface(weather)
+  const ticks = seconds * 60
+  for (let i = 0; i < ticks; i++) {
+    advance(b, Math.min(1, ticks - i) / 60, turf)
+    if (!length(b.vel) && !length(b.spin) && b.pos.y === floor) break
+  }
+  return b
 }

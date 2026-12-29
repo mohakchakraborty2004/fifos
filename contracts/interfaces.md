@@ -1,0 +1,53 @@
+# FIFOS 1.0 module interfaces
+
+All runtime modules export named functions from `<directory>/index.mjs`. See [the types](index.mjs), [sample frames](samples.mjs) and [owners, paths and checks](../docs/board.md). A01 is documentation and a projection test. No reference media is shipped in the client.
+
+## Authority and time
+
+The entry points in `integration/simulation.mjs` are shared by B05 and local play.
+
+- `create({matchId,seed,settings,clubs,room?,lineups?})` accepts a pair of different club IDs. Only public lineup preferences from the room are used. The result is a mutable plain JSON state. A new match gets a new identity.
+- `step(s,inputs,connected)` mutates the same object. Supply a pair of commands or nulls and a pair of booleans. A connected null reserves a neutral human, a disconnected seat yields to AI. The server validates match, sequence and tick before the command is applied on the consumption tick. Each step increments tick once at the start. Initially the clock, players and ball wait 180 ticks. C12 then owns the first contact.
+- `message(s,seat,msg)` routes skip and tactics. `lobbyMessage(room,seat,msg)` routes pre-match choices. The authenticated socket supplies the seat.
+- `integration/practice.mjs` exports `createPractice({clubs,mode,settings,seed})` with `getState()`, `step(command)` and `reset()`. Mode `offline` begins with the normal countdown. Mode `drill` begins live with the ball already travelling toward the receiver. Both use human home and AI away. Reset constructs a fresh object with the original options and no old cooldowns, votes or events.
+
+World units are metres and seconds. Y points up, X toward the away goal in period one and Z toward the near camera. Home is team 0. Mirror both anchor coordinates at a period switch. Every simulation step uses 1/60 s. Wall time is reserved for networking and presentation.
+
+| Module | Entry points and execution order |
+|---|---|
+| A02 | `createLoop({step,render,hz=60})` returns start, stop and advance(seconds). Callbacks receive (dt,tick) and (alpha,tick). |
+| A03 | `clubs`, `rosterVersion`, `worldSeed`, `selectKits`. XI lists start with the keeper and run right to left within each line. |
+| B12 | `createMatch({matchId,seed,settings,clubs})` initializes the kickoff. C17 fills ratings and anchors in the A03 XI slots. |
+| C12 | `prepareRestart(s,ctx)` arranges legal positions before selection. |
+| C13 | `selectPlayers(s,inputs,ctx)` writes both selections. Glue assigns humans by player ID. |
+| C07, C08, B03 | `planAI(s,ctx)`, `planKeepers(s,ctx)`, then `movePlayer(p,c,ctx)` on active players. |
+| C12, C08 | `executeRestart(s,ctx)` owns dead-ball deliveries. `keeperContacts(s,ctx)` plans glove contacts. |
+| C04, C05, C03 | Open play uses `planStrikes`, `planDuels`, `planTouches` in order with (s,ctx). |
+| B02 | `stepBall(s,ctx)` alone integrates, records ordered path and touches and emits confirmed kicks. It continues free flight during a goal hold. C08 plans catch, parry, tip, punch and throw. Only a confirmed legal catch sets heldBy. |
+| C12, C03 | `confirmRestart(s,ctx)` records lastRestart, clears restart and changes to live except in shootouts. `updatePossession(s,ctx)` handles loose balls. |
+| C09, C10, C11 | `evaluateOffside(s,ctx)`, `evaluateFouls(s,ctx)`, `decide(s,ctx,offside,foul)`, `finalizeSanctions(s,decision,ctx)`. C11 alone rules on a goal. C10 consumes delay and confirmed penaltyRetake evidence. |
+| B12 | `stepMatch(s,decision,ctx)` applies cards, goals, intervals, shootout attempts and final result. `substitute(s,seat,outId,inId,ctx)` returns {ok,reason?}. `endGoalHold(s)` follows a successful mutual skip. |
+
+B01 exposes `pitch` and `restartPosition(kind,point)`. The outside edges are x ±52.5 and z ±34. Frame axes are x ±52.44, z ±3.72 and bar y 2.50 with radius 0.06. The net is 2 m deep. The entire ball must cross, so equality at x ±52.61 remains in play. B02 exports `netDisplacement(event,worldPoint,ageSeconds)`. The shootout uses the +X goal for both teams. A retake retains the attempt. A shootout goal or miss changes only shootout totals.
+
+## Transport
+
+A04 `createDirectory({now,ttlMs,graceMs})` returns synchronous create(nickname), join(code,nickname), resume(token), get(code), disconnect(token), leave(token) and sweep(). The first three return {room,seat,token}. Errors have a code. B05 `createHost({wss,simulation,clubs,rosterVersion,createLoop,createDirectory,codec,recovery,options})` returns {rooms,close}. B05 owns rotation of client credentials. Only welcome and resume carry them.
+
+Use JSON v1 on /ws. The 20 Hz stream uses epoch milliseconds. C01 `encodeSnapshot(state,previousOrNull,ack,serverTime)` consumes an immutable baseline. A delta requires a matching matchId and baseTick and replaces top-level keys. A newer revision can supersede an equal tick for administrative changes. Reject old sequences and duplicate event IDs. `createSync({send,seat})` returns receive, input, sample(performance.now()) and dispose. C02 `createRecovery({send,connect,storage,onStatus})` receives current socket messages, onOpen, onClose, leave and dispose. Recovery lasts 45 seconds. Both clients must acknowledge load before stepping.
+
+C17 `applyTactics(roomOrState,seat,msg,ctx)` validates lobby {matchId:null,seq,xi,formation,width} or match {matchId,seq,formation,width} or {matchId,seq,outId,inId}. `applyLineups(s,room,ctx)` runs at tick zero. Only B12 may change substitution counters. C16 `voteSkip(s,seat)` returns true once after both votes.
+
+## Browser
+
+| Module | Interface |
+|---|---|
+| B01, B07, B08 | `createPitch(THREE,scene,options)` supplies grass, lines and goals. `createLighting(THREE,scene,{renderer,grass,quality})` and `createStadium(THREE,scene,{quality})` update with (s,dt,camera). |
+| B09, B10, C06 | `badge(club)`, `chooseKits(home,away)`, `kitTexture(THREE,club,kit,player)`, `createAthlete(THREE,{player,club,kit,texture})`, `createMotion(THREE,athlete).update(p,s,dt)`. The caller owns the shirt atlas. Local forward is +Z. |
+| B11 | `createCamera(THREE,camera,options)` offers configure and update(s,dt,seat) before stadium and HUD projection. |
+| B04 | `createInput({target,bindings})` offers sample({tick,matchId,attacking,forward,dt}), getBindings and rebind. Keep the attacking side stable through loose passes. |
+| B06 | `createLobby({root,clubs,send,onPractice,onSettings,onControls,onLineup})` offers update({room,seat,status,ping,error}) and setVisible. |
+| C14, C17 | `createHUD({root,clubs,seat}).update(s,{ping,status,power,seat,project})` receives CSS pixels. `createLineup({root,send,clubs,seat})` offers update(roomOrState), open and close. |
+| C15, C16 | `createSound()` offers unlock, update(s,seat) and setVolume. `createReplay({send,seat})` offers record(s), sample(nowMs) and skip. Feed both confirmed frames only. Replay never feeds live audio or match logic. |
+
+Presentation is read-only. Dispose retired resources on replacement. `integration/main.mjs` owns the current transport and view instances. `integration/scene.mjs` owns Three.js and projections.

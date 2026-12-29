@@ -83,7 +83,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 /** @typedef {'kickoff'|'throw'|'goalKick'|'corner'|'drop'|'direct'|'indirect'|'penalty'} RestartKind */
 /** @typedef {{kind:RestartKind,team:Team,pos:V2,takerId?:string}} Restart */
 /** @typedef {{playerId:string,color:'yellow'|'red',reason:string}} Card */
-/** @typedef {{type:'goal'|'restart'|'play'|'advantage'|'card',team:Team,reason:string,playerId?:string,restart?:Restart,t?:number,cards?:Card[]}} Decision */
+/** @typedef {{type:'goal'|'restart'|'play'|'advantage'|'card'|'miss',shootout?:boolean,attempt?:number,penaltyComplete?:boolean,team:Team,reason:string,playerId?:string,restart?:Restart,t?:number,cards?:Card[]}} Decision */
 /** @typedef {'kick'|'touch'|'tackle'|'save'|'net'|'post'|'whistle'|'goal'|'card'|'restart'|'sub'|'half'|'fulltime'} EventType */
 /** @typedef {{id:string,tick:number,type:EventType,playerId?:string,team?:Team,pos?:V2|V3} & Record<string,unknown>} Event */
 /** @typedef {{playerId:string,team:Team,kind:string,tick:number,t:number,pos:V3,deliberate:boolean,save:boolean}} Touch */
@@ -92,6 +92,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @typedef {Object} State
  * @property {string} matchId
  * @property {number} seed Unsigned integer
+ * @property {number} [countdown] Seconds to kickoff
  * @property {number} tick Integer at 60 Hz
  * @property {Phase} phase
  * @property {1|2|3|4} period
@@ -108,6 +109,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {[string,string]} selected
  * @property {[string,string]} nextSelected
  * @property {Restart|null} restart
+ * @property {(Restart & {tick:number,t:number,otherTouched:boolean})|null} [lastRestart]
+ * @property {{score:[number,number],team:Team,takerId:string,attempt:number,kicks:object[]}|null} [shootout]
+ * @property {boolean} [penaltyExtended]
  * @property {object|null} advantage
  * @property {object|null} offside
  * @property {Event[]} events
@@ -137,12 +141,16 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {V3} pos
  * @property {number} radius
  * @property {V3} vel Collider m/s
+ * @property {boolean} [save]
+ * @property {boolean} [deliberate]
  * @property {V3} [impulse] N s
  * @property {V3} [spin] Target rad/s
  * @property {string} id
  */
 /**
  * @typedef {Object} Context Per tick. Only physics integrates ball and writes touches and lastTouch.
+ * @property {boolean} [disciplineEnabled]
+ * @property {(s:State,seat:Team,outId:string,inId:string,ctx:Context)=>{ok:boolean,reason?:string}} [substitute]
  * @property {number} dt
  * @property {()=>number} rng Seeded [0,1)
  * @property {(type:EventType,data?:object)=>Event} emit
@@ -154,8 +162,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {{pos:V3,t:number}[]} path
  * @property {Club[]} clubs
  */
-/** @typedef {{nickname:string,connected:boolean,clubId:string|null,ready:boolean,loaded:boolean,swap?:boolean,rematch?:boolean}} Seat */
-/** @typedef {{code:string,seats:[Seat|null,Seat|null],settings:Settings,phase:string,matchId?:string}} Room Public fields only. */
+/** @typedef {{nickname:string,connected:boolean,clubId:string|null,ready:boolean,loaded:boolean,swap?:boolean,rematch?:boolean,tacticsSeq?:number,lineup?:{xi:string[],formation:string,width:string}}} Seat */
+/** @typedef {{code:string,hostSeat?:Team,seats:[Seat|null,Seat|null],settings:Settings,phase:string,matchId?:string}} Room Public fields only. */
 /**
  * @typedef {{v:1} & (
  *   {type:'create',nickname:string} | {type:'join',code:string,nickname:string} |
@@ -166,8 +174,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
  *   {type:'swap'|'pause'|'rematch'|'changeTeams'|'leave'|'forfeit'|'skip'}
  * )} ClientMessage
  */
-/** @typedef {{v:1,type:'snapshot',state:State,ack:number,serverTime:number}} Snapshot */
-/** @typedef {{v:1,type:'delta',matchId:string,tick:number,baseTick:number,patch:Partial<State>,ack:number,serverTime:number}} Delta Shallow replace at matching baseTick. */
+/** @typedef {{v:1,type:'snapshot',state:State,ack:number,serverTime:number,revision?:number}} Snapshot */
+/** @typedef {{v:1,type:'delta',matchId:string,tick:number,baseTick:number,patch:Partial<State>,ack:number,serverTime:number,revision?:number}} Delta Shallow replace at matching baseTick. */
 /**
  * @typedef {Snapshot | Delta | ({v:1} & (
  *   {type:'welcome',seat:Team,token:string,room:Room} | {type:'lobby',room:Room} |

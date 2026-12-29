@@ -1,3 +1,4 @@
+import { createOverview } from './overview.mjs'
 import * as THREE from 'three'
 import { pitch, createPitch } from '../pitch/index.mjs'
 import { createStadium } from '../stadium/index.mjs'
@@ -10,7 +11,9 @@ import { clubs } from '../roster/index.mjs'
 
 /** One shared scene for the lobby, both seats, offline games and practice. */
 export function createScene(canvas) {
-  const renderer = new THREE.WebGLRenderer({canvas,antialias:true})
+  const context = canvas.getContext('webgl2',{antialias:true,alpha:false})
+  if (!context) return createOverview(canvas)
+  const renderer = new THREE.WebGLRenderer({canvas,context,antialias:true})
   const gl = renderer.getContext()
   const debug = gl.getExtension('WEBGL_debug_renderer_info')
   const software = debug && /swiftshader|llvmpipe/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))

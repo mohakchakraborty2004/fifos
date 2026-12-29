@@ -12,14 +12,33 @@ import { createSync } from '../sync/index.mjs'
 import { createPractice } from './practice.mjs'
 import { message } from './simulation.mjs'
 import { createScene } from './scene.mjs'
+import { createOverview } from './overview.mjs'
 
 const element = id => document.getElementById(id)
 let socket, room, local, sync, latest, input, editor, hud, replay
 let seat = 0, attacking = true, power = 0, ping, sequence = 0
 let noticeTimer, lastFrame = 0
-const sound = createSound()
-sound.setVolume(.7)
-for (const name of ['pointerdown','keydown']) addEventListener(name,sound.unlock)
+let sound, audioMatch, endTimer, volume = .7
+function stopSound() {
+  clearTimeout(endTimer)
+  endTimer = null
+  sound?.dispose()
+  sound = audioMatch = null
+}
+function unlockSound() {
+  if (!sound) {
+    sound = createSound()
+    sound.setVolume(volume)
+  }
+  void sound.unlock()
+}
+for (const name of ['pointerdown','keydown']) addEventListener(name,unlockSound)
+function playSound(state) {
+  if (!sound || endTimer) return
+  audioMatch = state.matchId
+  sound.update(state,seat)
+  if (state.phase === 'fulltime') endTimer = setTimeout(stopSound,1800)
+}
 function notice(text) {
   clearTimeout(noticeTimer)
   element('notice').textContent = text
@@ -47,9 +66,14 @@ function transmit(msg) {
 
 function send(msg) {
   if (local) {
+    if (msg.type === 'skip') return true
     const result = message(latest,0,msg)
     if (result?.ok === false) notice(result.reason)
     return true
+  }
+  if (msg.type === 'rematch' || msg.type === 'changeTeams') {
+    stopSound()
+    unlockSound()
   }
   if (msg.type === 'leave') {
     recovery.leave()
@@ -71,6 +95,7 @@ function connect() {
   }
   ws.onclose = () => {
     if (socket !== ws) return
+    if (!local) releaseInput()
     recovery.onClose()
     if (!room) setTimeout(() => { if (socket === ws) connect() },2000)
   }
@@ -79,8 +104,12 @@ function connect() {
   }
 }
 
-function resetViews() {
+function releaseInput() {
   input?.dispose()
+  input = null
+}
+function resetViews() {
+  releaseInput()
   hud?.dispose()
   replay?.dispose()
   sync?.dispose()
@@ -100,6 +129,7 @@ function begin(side) {
 }
 
 function clearMatch() {
+  stopSound()
   resetViews()
   local = room = null
   element('tools').hidden = true
@@ -113,17 +143,16 @@ function confirm(state) {
   const side = state.restart?.team ?? state.possession ?? state.lastTouch?.team
   if (side != null) attacking = side === seat
   replay.record(state)
-  sound.update(state,seat)
+  playSound(state)
   editor.update(state)
   if (state.phase === 'countdown' && room) {
     lobby.update({status:{phase:'countdown',countdown:Math.ceil(state.countdown)}})
   }
-  const visible = local || !['countdown','fulltime'].includes(state.phase)
+  const visible = !!local || !['countdown','fulltime'].includes(state.phase)
   if (visible && !input) input = createInput()
   lobby.setVisible(!visible)
   element('tools').hidden = !visible
   element('reset').hidden = !local
-  element('skip').hidden = state.phase !== 'goal'
   element('vote').hidden = !!local
 }
 
@@ -152,6 +181,7 @@ function receive(msg) {
       lobby.update({error:'VERSION'})
       return
     }
+    if (audioMatch && audioMatch !== msg.matchId) stopSound()
     begin(seat)
     transmit({v:1,type:'loaded',matchId:msg.matchId})
   }
@@ -159,7 +189,9 @@ function receive(msg) {
     room = msg.room
     if (room.phase === 'lobby' && latest) begin(seat)
     if (room.phase === 'lobby') editor?.update(room)
-    lobby.update({room,seat})
+    if (room.phase === 'paused') releaseInput()
+    const result = room.phase === 'fulltime' && latest ? {status:{phase:'fulltime',score:latest.score}} : {}
+    lobby.update({room,seat,...result})
     if (['lobby','loading','countdown','fulltime','forfeit','paused'].includes(room.phase)) {
       lobby.setVisible(true)
       element('tools').hidden = true
@@ -174,40 +206,64 @@ function receive(msg) {
 }
 
 function onPractice(options) {
+  if (options.clubs[0] === options.clubs[1]) return notice('Choose two different clubs.')
   local = createPractice(options)
   resetLocal()
 }
 function resetLocal() {
+  stopSound()
+  unlockSound()
   begin(0)
   confirm(local.reset())
   element('reset').blur()
   render()
 }
 
-function step() {
-  if (!latest || !input || latest.phase === 'fulltime' ||
-      room?.phase === 'paused' || room?.phase === 'forfeit') return
-  const dialog = document.querySelector('dialog[open]')
-  if (local && dialog) return
-  const c = input.sample({tick:latest.tick+1,matchId:latest.matchId,attacking,dt:DT,
+function sample(dt) {
+  const command = input.sample({tick:latest.tick+1,matchId:latest.matchId,attacking,dt,
     forward:scene.forward()})
-  power = c.edge === 'hold' ? Math.min(1,c.held/.85) : 0
-  if (local) {
-    const next = local.step(c)
-    if (next.tick % 3 === 0 || next.phase === 'fulltime') confirm(next)
-  } else if (!dialog && socket.readyState === WebSocket.OPEN) {
-    c.seq = ++sequence
-    sync.input(c)
+  power = command.edge === 'hold' ? Math.min(1,command.held/.85) : 0
+  return command
+}
+
+// Catch up simulation time locally only. Network input samples never run in this loop.
+function step() {
+  if (!local || !input || latest.phase === 'fulltime' || document.querySelector('dialog[open]')) return
+  const next = local.step(sample(DT))
+  if (next.tick % 3 === 0 || next.phase === 'fulltime') confirm(next)
+}
+
+// One sampling opportunity per real timer wakeup. B04 buffers button transitions.
+// No accumulated movement or hold samples are replayed after a stalled render.
+let lastSample = 0
+function networkInput() {
+  if (local || !sync || !latest || !input || latest.phase === 'fulltime' ||
+      room?.phase === 'paused' || room?.phase === 'forfeit' ||
+      socket.readyState !== WebSocket.OPEN || document.querySelector('dialog[open]')) {
+    lastSample = 0
+    return
   }
+  const now = performance.now()
+  if (now - lastSample < DT*1000 || socket.bufferedAmount > 8192) return
+  const elapsed = lastSample ? Math.min(.1,(now-lastSample)/1000) : DT
+  lastSample = now
+  const command = sample(elapsed)
+  command.seq = sequence+1
+  if (sync.input(command)) sequence++
 }
 
 function render() {
   if (!latest) return
   const now = performance.now()
-  const frame = replay.sample(now) ?? sync?.sample(now) ?? latest
+  const replayFrame = replay.sample(now)
+  const frame = replayFrame ?? sync?.sample(now) ?? latest
+  element('skip').hidden = !replayFrame
   scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat)
   lastFrame = now
-  hud.update(latest,{seat,ping:local ? undefined : ping,power,project:scene.project})
+  const summaryRoot = !local && latest.phase === 'fulltime'
+    ? element('lobby').querySelector('[data-match-summary]') : undefined
+  hud.update(latest,{seat,ping:local ? undefined : ping,power,project:scene.project,
+    replayActive:replayFrame !== null,summaryRoot})
 }
 
 function backdrop() {
@@ -217,7 +273,10 @@ function backdrop() {
 }
 
 element('settings').oninput = ({target}) => {
-  if (target.name === 'volume') sound.setVolume(target.valueAsNumber)
+  if (target.name === 'volume') {
+    volume = target.valueAsNumber
+    sound?.setVolume(volume)
+  }
   else scene.configure({[target.name]:target.type === 'checkbox' ? target.checked : target.valueAsNumber})
 }
 element('menu').onclick = () => element('pause').showModal()
@@ -229,12 +288,24 @@ element('reset').onclick = resetLocal
 element('vote').onclick = () => send({v:1,type:'pause'})
 element('exit').onclick = () => local ? clearMatch() : send({v:1,type:'leave'})
 
-const scene = createScene(element('field'))
-backdrop()
+connect()
+let scene
+try {
+  scene = createScene(element('field'))
+  backdrop()
+} catch (error) {
+  // A canvas that already owns a GL context cannot acquire a 2D context.
+  console.warn('Stadium graphics unavailable',error)
+  const replacement = element('field').cloneNode()
+  element('field').replaceWith(replacement)
+  scene = createOverview(replacement)
+  backdrop()
+  notice('Stadium graphics unavailable. Using the overhead view.')
+}
 addEventListener('resize',() => {
   scene.resize()
   if (!latest) backdrop()
 })
-connect()
+setInterval(networkInput,Math.ceil(DT*1000))
 setInterval(() => transmit({v:1,type:'ping',time:Date.now()}),5000)
 createLoop({step,render}).start()

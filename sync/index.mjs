@@ -5,7 +5,7 @@ export { encodeSnapshot } from './codec.mjs'
 
 /** @typedef {import('../contracts/index.mjs').Command} Command */
 /** @typedef {import('../contracts/index.mjs').State} State */
-/** @typedef {import('../contracts/index.mjs').Restart & {preparedTick?:number}} Restart */
+/** @typedef {import('../contracts/index.mjs').Restart & {preparedTick?:number,keeperId?:string}} Restart */
 /** @typedef {import('../contracts/index.mjs').Player} Player */
 /** @typedef {import('../contracts/index.mjs').Event} MatchEvent */
 /** @typedef {{seq:number,action:Command['action'],edge:Command['edge'],age:number}} KickCue */
@@ -39,7 +39,9 @@ function continuous(a, b) {
 // carrying that placement may be several ticks later, including on resync.
 /** @param {Restart|null} previous @param {Restart|null} next */
 function newlyPlaced(previous, next) {
-  return next?.preparedTick != null && next.preparedTick !== previous?.preparedTick
+  // Replacing a stand-in keeper moves two players without a new whistle.
+  return next?.preparedTick != null && (next.preparedTick !== previous?.preparedTick ||
+    (next.kind === 'penalty' && next.keeperId !== previous?.keeperId))
 }
 
 /**

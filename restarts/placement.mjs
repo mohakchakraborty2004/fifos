@@ -77,7 +77,20 @@ function wallFor(r, opponents, sign) {
     })
 }
 
-/** Choose once per award, or again after a removal. */
+/** A reserve may enter for an outfielder while the stand-in is still eligible. */
+export function assignPenaltyKeeper(s,r) {
+  const defender = p => p.team !== r.team && available(s,p)
+  const keeper = s.players.find(p => p.position === 'GK' && defender(p)) ?? s.players.find(defender)
+  if (!keeper) return false
+  if (r.preparedTick == null || r.keeperId !== keeper.id) {
+    r.keeperId = keeper.id
+    r.keeperZ = 0
+    delete r.dive
+  }
+  return true
+}
+
+/** Choose the taker and wall once per award, or again after a removal. */
 export function assign(s,r,sign) {
   const eligible = s.players.filter(p => available(s,p))
   const keeperDrop = r.kind === 'drop' && inBox(r.pos,side(r.pos.x))
@@ -87,12 +100,6 @@ export function assign(s,r,sign) {
   const taker = choose(own,r,keeperDrop)
   if (!taker) return false
   r.takerId = taker.id
-  if (r.kind === 'penalty') {
-    const keeper = opponents.find(p => p.position === 'GK') ?? opponents[0]
-    if (!keeper) return false
-    r.keeperId = keeper.id
-    r.keeperZ = 0
-  }
   if (r.kind === 'direct' || r.kind === 'indirect') r.wall = wallFor(r,opponents,sign)
   return true
 }

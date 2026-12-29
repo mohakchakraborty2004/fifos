@@ -1,4 +1,4 @@
-import { arrange, assign, available, distance, mark } from './placement.mjs'
+import { arrange, assign, assignPenaltyKeeper, available, distance, mark } from './placement.mjs'
 import { contact, intent, keeperInput, receiverRun } from './commands.mjs'
 import { pitch } from '../pitch/index.mjs'
 
@@ -24,8 +24,10 @@ import { pitch } from '../pitch/index.mjs'
 /** @typedef {import('../contracts/index.mjs').Context & {disciplineEnabled?:boolean}} Context */
 
 const delayable = r => r.kind === 'throw' || r.kind === 'goalKick'
-const active = s => s.restart && (s.phase === 'kickoff' || s.phase === 'restart' ||
-  (s.phase === 'shootout' && s.restart.kind === 'penalty'))
+// A released penalty needs no further placement, even on a restored snapshot.
+const active = s => s.restart && !(s.restart.kind === 'penalty' && s.restart.released) &&
+  (s.phase === 'kickoff' || s.phase === 'restart' ||
+    (s.phase === 'shootout' && s.restart.kind === 'penalty'))
 const end = (s,r) => s.phase === 'shootout' ? 1 : s.attack[r.team]
 const zero = () => ({x:0,y:0,z:0})
 const spot = r => ({kind:r.kind,team:r.team,pos:{...r.pos},takerId:r.takerId})
@@ -61,9 +63,10 @@ export function prepareRestart(s,ctx) {
       if (s.discipline.countdown?.kind !== 'keeper') s.discipline.countdown = null
     }
   }
+  // Keeper changes must not restart the taker's wind-up or the award clock.
+  if (r.kind === 'penalty' && !assignPenaltyKeeper(s,r)) return null
   const eligible = id => s.players.some(p => p.id === id && available(s,p))
-  if (first || !eligible(r.takerId) || (r.keeperId && !eligible(r.keeperId)) ||
-      r.wall?.some(w => !eligible(w.id))) {
+  if (first || !eligible(r.takerId) || r.wall?.some(w => !eligible(w.id))) {
     // B12 alone can change a shoot-out rotation.
     if (s.phase === 'shootout' && !eligible(r.takerId)) return null
     if (!assign(s,r,sign)) return null

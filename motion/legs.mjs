@@ -24,9 +24,11 @@ export function createLeg(THREE, joints, side, sign) {
   const prior = new THREE.Vector3()
   const plant = new THREE.Vector3()
   const correction = new THREE.Vector3()
+  let locked = false, lockYaw = 0
+  const lockedAt = new THREE.Vector3()
   let planted = false
   let plantYaw = 0
-  let heading = 0
+  let heading = 0, priorYaw = 0
   let lastPhase = 0, stanceEnd = 0
   let pitch = 0, resting = false
 
@@ -152,11 +154,35 @@ export function createLeg(THREE, joints, side, sign) {
 
   // Unannounced contact may arrive after the wind-up. Bound the ankle's
   // approach in world space instead of teleporting to an unreachable touch.
-  function constrain(dt, striking, reset) {
-    if (striking && !reset) {
-      target.y = clamp(target.y, prior.y - 9*dt, prior.y + 9*dt)
-      target.sub(prior).clampLength(0, 15*dt).add(prior)
+  function constrain(dt, limit, reset, root, contact) {
+    // Capture the loaded sole, including soft landings outside the nominal
+    // gait duty phase. A correction belongs to the swing, never the plant.
+    if (reset || contact || target.y>sole+.006 || Math.abs(pitch)>.055) locked = false
+    if (locked) {
+      const travel = hypot(root.position.x-lockedAt.x,root.position.z-lockedAt.z)
+      const error = target.distanceTo(lockedAt)
+      if (travel > reach*.66 || error>.17 || Math.abs(wrap(heading-lockYaw))>.72) {
+        locked = false
+        target.y = Math.max(target.y,sole+.022)
+      } else {
+        target.copy(lockedAt)
+        heading = lockYaw
+        pitch = 0
+      }
     }
+    if (!locked && !contact && target.y<=sole+.005 && Math.abs(pitch)<.055) {
+      locked = true
+      lockedAt.copy(target)
+      lockedAt.y = target.y = sole
+      lockYaw = heading
+      pitch = 0
+    }
+    if (limit && !reset) {
+      if (!contact && !locked) heading = priorYaw+clamp(wrap(heading-priorYaw),-18*dt,18*dt)
+      target.y = clamp(target.y, prior.y - 9*dt, prior.y + 9*dt)
+      target.sub(prior).clampLength(0, limit*dt).add(prior)
+    }
+    priorYaw = heading
     prior.copy(target)
   }
 
@@ -195,6 +221,11 @@ export function createLeg(THREE, joints, side, sign) {
     brace: new THREE.Vector3(), braceYaw:0,
     sign, side, target, sole, reach, toeLength: toe.position.z, toeHeight: toe.position.y,
     get yaw() { return heading },
+    anchor(out) {
+      if (!locked) return
+      out.copy(lockedAt)
+      return lockYaw
+    },
     gait, settle, pose, clearBall, constrain, dropNeeded, solve
   }
 }

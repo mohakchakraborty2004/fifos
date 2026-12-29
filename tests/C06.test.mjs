@@ -1280,3 +1280,36 @@ test('slide and fall preserve arm momentum on entry, seek and restart', {
     }
   }
 })
+
+test('11v11 cuts keep the support fixed and reach the accepted tangent on either side', {
+  skip:!existsSync(new URL('../sim-qa/duel.mjs',import.meta.url))
+},async t => {
+  const {scanDuel} = await import('../sim-qa/duel.mjs')
+  for (const route of ['inside','loss','outside']) {
+    const {tracks} = await scanDuel(42,route,{rates:[30,60,120]})
+    for (const track of tracks) {
+      const live = track.mode==='live'
+      for (const player of Object.values(track.players)) {
+        if (!player.samples) continue
+        for (const level of [player.close,player.broadcast]) {
+          const label = route+' '+track.hz+' '+track.mode
+          assert.ok(level.slip.count>=2 && level.slip.max<20,label+' stance')
+          if (live) {
+            assert.ok(level.air.every(run=>run.end-run.start<=6),label+' flight')
+            for (const hit of level.contacts) {
+              assert.ok(Math.abs(hit.impactGapMm)<10 && hit.pointMm<10,label+' contact '+hit.tick)
+            }
+          }
+          // Impact at t<1 and the ball endpoint are distinct samples.
+          assert.ok(level.overlaps.every(o=>o.confirmed || o.mm<5),label+' loose ball')
+        }
+      }
+      if (live && track.hz===60) {
+        const touches = Object.values(track.players).flatMap(p=>p.close.contacts)
+        const lead = touches.find(c=>c.tick===({inside:145,loss:150,outside:151})[route])
+        assert.equal(lead?.foot,'L')
+        t.diagnostic(route+' named L gap '+lead.impactGapMm.toFixed(2)+' mm, end '+lead.endGapMm.toFixed(2)+' mm')
+      }
+    }
+  }
+})

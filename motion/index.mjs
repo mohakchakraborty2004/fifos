@@ -3,6 +3,7 @@ import { createCarry } from './carry.mjs'
 import { createReception } from './reception.mjs'
 import { createStrike } from './strike.mjs'
 import { createMatcher } from './matching.mjs'
+import { createReach } from './reach.mjs'
 import { createDuel, createRelease } from './duel.mjs'
 import { createDynamics } from './dynamics.mjs'
 import { createGround } from './ground.mjs'
@@ -44,6 +45,7 @@ function createSolver(THREE, { root, joints }) {
   const rest = hips.position.clone()
   const legs = [createLeg(THREE, joints, 'left', 1), createLeg(THREE, joints, 'right', -1)]
   const dynamics = createDynamics()
+  const reach = createReach(THREE,legs)
   const duel = createDuel(joints,legs)
   const releaseUpper = createRelease(THREE,joints)
   let duelActive = false
@@ -83,7 +85,8 @@ function createSolver(THREE, { root, joints }) {
       legs[Number(legs[0].target.y <= legs[1].target.y)]
     const standing = kicking === legs[0] ? legs[1] : legs[0]
     const brace = kind === 'cutback' && !reset ? carry.anchor(standing,support) : undefined
-    supportYaw = brace ?? reception.anchor(standing,kicking,support)
+    const planted = !reset && named===kicking && brace===undefined ? standing.anchor(support) : undefined
+    supportYaw = brace ?? planted ?? reception.anchor(standing,kicking,support)
     const fore = (point.x - origin.x) * sin(yaw) + (point.z - origin.z) * cos(yaw)
     const transfer = !reset && carry.ready(kicking) && named === kicking && fore < -.16
     if (transfer) {
@@ -98,7 +101,8 @@ function createSolver(THREE, { root, joints }) {
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     contact = {
       tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
-      missed:event.outcome === 'miss', landingYaw:yaw, oldYaw, transfer, running:kind === 'dribble' && speed > 3,
+      extended:named===kicking && Math.abs(side)>.71 && fore<0, missed:event.outcome === 'miss', rear:fore < -.4 && Math.abs(side)<.26,
+      landingYaw:yaw, oldYaw, transfer, running:kind === 'dribble' && speed > 3,
       // A passive deflection is a recoil, not a second kick.
       foot: !upperBody.has(kind) && kind !== 'block' && !event.outcome,
       side: Math.sign(side || lateral || 1)
@@ -283,7 +287,7 @@ function createSolver(THREE, { root, joints }) {
     let wind = 0
     if (strike) {
       const travel = origin.distanceTo(root.position)
-      const release = contact.transfer ?
+      const release = contact.extended ? smooth((age-.213)/.103) : contact.transfer ?
         Math.max(smooth((age - .17) / .12), smooth((travel - .34) / .34)) :
         Math.max(smooth((age - .14) / .185), smooth((travel - .18) / .5))
       const standing = kicking === legs[0] ? legs[1] : legs[0]
@@ -298,14 +302,17 @@ function createSolver(THREE, { root, joints }) {
       // along the direction recorded at impact, even if the ball moves away.
       const sweep = follow * contact.power * (tackle ? .29 : 1)
       const angle = boot.sweep(target,kicking,sweep)
-      target.sub(origin).clampLength(0, kicking.reach * 1.03).add(origin)
+      // A wide tangent can lie beyond the root-centred radius after the
+      // pelvis crosses the planted leg. IK still enforces the socket radius.
+      target.sub(origin).clampLength(0,kicking.reach*(contact.extended ? 1.23 : 1.03)).add(origin)
       // When the runner overtakes a short dribble, recover the trailing
       // heel. Preserve the boot orientation through the actual ball touch.
       const behind = (p.pos.x-target.x)*sin(yaw) + (p.pos.z-target.z)*cos(yaw)
       const recover = contact.kind === 'dribble' ? smooth((age-.05)/.1) *
         smooth(behind/.32) * smooth((target.y-kicking.sole)/.14) * smooth(forward/3) : 0
       // Accelerate out of a rear strike into the next matched footfall.
-      const returnStep = contact.transfer ? smooth((age-.015)/.171) : smooth((travel-.26)/.72)
+      const returnStep = contact.extended ? smooth((age-.052)/.208) :
+        contact.transfer ? smooth((age-.015)/.171) : smooth((travel-.26)/.72)
       kicking.pose(target, angle, -.24*sweep + .68*recover, envelope * (1 - returnStep))
       reception.clear()
     } else if (!held && hands < .01) {
@@ -335,12 +342,17 @@ function createSolver(THREE, { root, joints }) {
       }
     }
     const stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
-      preparing ? age : 0,reset,dribble,kicking,accel)
+      preparing ? age : 0,reset,dribble,kicking,accel,contact?.rear)
     carry.rear(p,s.ball,yaw,front,across,s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
       age,reset,dribble,kicking)
+    reach.approach(p,s,yaw,front,across,spin,speed,contact,age,reset)
     for (const leg of legs) {
       if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball)
-      leg.constrain(dt, (strike && (kicking === leg || dribble)) || (contact?.running && age < .57), reset)
+      const recoverMiss = contact?.missed && age<.1
+      const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble)) ||
+        (contact?.running && age<.57) ? 15 : 0
+      const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29)
+      leg.constrain(dt,limit,reset,root,swing || response.down || response.slide || held)
     }
 
     const time = s.tick / HZ
@@ -407,6 +419,7 @@ function createSolver(THREE, { root, joints }) {
     if (upright) {
       duel.sample(p,s,yaw,dt,reset || !duelActive,forward,lateral,spin,phase,front,across,contact,age,kickSide)
       duel.body()
+      reach.load(hips)
     }
     duelActive = upright
 

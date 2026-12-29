@@ -1,0 +1,116 @@
+import {clamp,smooth} from './legs.mjs'
+const {abs,sin,cos,hypot,sign} = Math
+
+// Unload the near boot for a loose ball on the flank. Forecast preparation
+// only. The accepted touch still owns the final orientation and tangent point.
+export function createReach(THREE,legs) {
+  const target = new THREE.Vector3()
+  const brace = new THREE.Vector3()
+  let braceYaw, stepping, plantYaw
+  const plant = new THREE.Vector3()
+  let side = 0, wide = 0, hook = 0
+  function approach(p,s,yaw,ahead,across,spin,speed,contact,age,reset) {
+    const ball = s.ball
+    const a = abs(across), dir = sign(across)
+    const vx = ball.vel.x-p.vel.x,vz = ball.vel.z-p.vel.z
+    const cross = vx*cos(yaw)-vz*sin(yaw)
+    const forward = vx*sin(yaw)+vz*cos(yaw)
+    const low = ball.pos.y < .24 && !ball.heldBy && !p.keeper
+    if (reset) stepping = undefined
+    if (reset || p.impact?.kind==='slide' || p.impact?.kind==='fall') {
+      wide = hook = 0
+      return
+    }
+    const free = low && (age>.36 || contact?.missed || contact?.kind==='dribble')
+    const range = hypot(ahead,across)
+    const loose = free && s.possession==null && speed<2 && a>.54 && range<1.04 &&
+      ahead<-.20 && ahead>-.64 && hypot(cross,forward)<3.1
+    const turning = free && speed>1.8 && contact?.kind==='dribble' && dir*spin < -2 &&
+      a>.45 && range<.83 && ahead<.16 && ahead>-.49
+    if (turning && !hook) {
+      const support = legs[Number(dir>0)]
+      brace.set(p.pos.x - dir*.17*cos(yaw)+p.vel.x*.078, support.sole,
+        p.pos.z + dir*.17*sin(yaw)+p.vel.z*.078)
+      braceYaw = yaw
+    }
+    if (loose || turning) side = dir
+    wide = clamp(wide+(loose ? .135 : -.095),0,1)
+    hook = clamp(hook+(turning ? .185 : -.125),0,1)
+    // When pressed from behind, release the trailing support early and
+    // step under the hips. Fix the new plant in world space through the cut.
+    if (contact?.kind==='dribble' && age<.35 && speed>1.8 && !contact.running) {
+      const other = legs[Number(dir>0)]
+      if (!stepping && a>.4 && ahead>0 && s.players.some(q=>{
+        if (q.team===p.team || q.red) return false
+        const x=q.pos.x-p.pos.x, z=q.pos.z-p.pos.z
+        return hypot(x,z)<.82 && x*sin(yaw)+z*cos(yaw)<-.28
+      })) {
+        stepping = {tick:s.tick,leg:other}
+        const width = other.sign*.185
+        plant.set(p.pos.x + width*cos(yaw)+.145*p.vel.x,other.sole,
+          p.pos.z - width*sin(yaw)+.145*p.vel.z)
+        plantYaw = yaw+other.sign*.15
+      }
+    }
+    if (stepping) {
+      const t = (s.tick-stepping.tick)/6
+      const leg = stepping.leg
+      if (contact?.kind!=='dribble' || t>3 || p.impact?.kind==='fall') stepping = undefined
+      else {
+        leg.pose(plant,plantYaw,0,smooth(t)*(1-smooth(t-2)))
+        leg.target.y += .094*sin(Math.PI*clamp(t,0,1))
+      }
+    }
+    // A missed challenge carries the defender towards the opponent.
+    // Shorten the free step before the sole loads in the occupied lane.
+    if (contact?.missed && contact.kind==='tackle' && age<.4) {
+      for (const q of s.players) {
+        if (q.team===p.team || q.red) continue
+        const x=q.pos.x-p.pos.x,z=q.pos.z-p.pos.z
+        const gap=hypot(x,z)
+        if (gap>=1.15 || x*sin(yaw)+z*cos(yaw)<.18) continue
+        for (const leg of legs) {
+          const point = leg.target
+          const lead = (point.x-p.pos.x)*sin(yaw)+(point.z-p.pos.z)*cos(yaw)
+          const shrink = smooth((1.15-gap)/.46)*Math.max(0,lead-.07)
+          point.x -= shrink*sin(yaw)
+          point.z -= shrink*cos(yaw)
+        }
+      }
+    }
+    if (!free || contact?.tick===s.tick) return
+
+    const leg = legs[Number(dir<0)]
+    function reach(x,z,rise,angle,amount) {
+      target.set(p.pos.x + cos(yaw)*dir*x + sin(yaw)*z,leg.sole+rise,
+        p.pos.z - sin(yaw)*dir*x + cos(yaw)*z)
+      leg.pose(target,yaw+dir*angle,0,amount)
+    }
+    if (loose) {
+      const stretch = smooth((a-.685)/.119)
+      reach(a+.044*stretch,ahead+.22,.143-.096*stretch,.86+.13*stretch,smooth(wide))
+    } else if (turning) {
+      reach(a-.24,Math.max(-.61,ahead-.28),.13,.79,smooth(hook))
+      const support = legs[Number(dir>0)]
+      const weight = smooth(hook*1.35)
+      support.pose(brace,braceYaw,0,weight)
+      if (stepping) support.target.y += .036*sin(Math.PI*weight)
+    } else if (ahead<-.46 && a<.26 && forward>7 && abs(cross)<3) {
+      reach(.14,-.34,.062,.28,smooth((1.23+ahead)/.73))
+    } else if (contact?.kind==='dribble' && age<.10 && a>.44 && ahead<0 &&
+        ahead>-.32 && speed<1.6 && spin*dir>3) {
+      reach(a-.19,ahead-.18,.088,.85,smooth(age/.054))
+    } else if (a>.54 && a<1.4 && dir*cross < -5 && abs(ahead)<.36 && speed<2) {
+      reach(.33,ahead-.18,.095,.85,smooth((1.38-a)/.76))
+    } else if (ahead>.8 && ahead<1.4 && forward<-3 && forward>-7 && a<.17) {
+      reach(.09,ahead-.48,.08,.08,smooth((1.34-ahead)/.43))
+    }
+  }
+  function load(hips) {
+    const lunge = smooth(wide), pivot = smooth(hook)
+    hips.position.x += side*(.224*lunge+.055*pivot)
+    hips.position.z -= .085*lunge+.085*pivot
+    hips.position.y -= .147*lunge+.087*pivot
+  }
+  return {approach,load}
+}

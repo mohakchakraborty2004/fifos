@@ -79,9 +79,164 @@ test('replays exact save, post rebound and decision across a dropped frame witho
   displayed.players[0].pos.x = -100
   assert.deepEqual(viewer.sample(1160), original[2])
   assert.deepEqual(viewer.sample(1200), original[3])
-  assert.equal(viewer.sample(1250), null)
-  viewer.record({ ...original[3], tick: 630 })
-  assert.equal(viewer.sample(1300), null)
+  // The goal is the last confirmed state while the next packet is delayed.
+  assert.deepEqual(viewer.sample(1250), original[3])
+  const tail = { ...original[3], tick: 630 }
+  viewer.record(tail)
+  assert.deepEqual(viewer.sample(1500), tail)
+  assert.equal(viewer.sample(2650), null)
+  viewer.record({ ...tail, tick: 720 })
+  assert.equal(viewer.sample(2700), null)
+})
+
+function netHit(id, tick, t = 0.75) {
+  return { id: 'M1:net-' + id, tick, t, type: 'net', part: 'back',
+    pos: { x: 54.44, y: 0.11, z: -0.2 }, normal: { x: -1, y: 0, z: 0 }, speed: 4.32 }
+}
+
+test('streams the confirmed goal tail for both seats and fits it inside the scheduled hold', () => {
+  const viewers = [0, 1].map(seat => createReplay({ seat, send: assert.fail }))
+  const feed = frame => viewers.forEach(viewer => viewer.record(frame))
+  const hits = [netHit(1, 626), netHit(2, 634, 0.24), netHit(3, 634, 0.32)]
+  for (let tick = 450; tick < 600; tick += 3) feed(state(tick))
+  const goal = state(600, 'goal')
+  goal.events.push({ id: 'M1:goal', type: 'goal', tick: 600, team: 0 })
+  feed(goal)
+  for (const viewer of viewers) assert.equal(viewer.sample(0).tick, 450)
+  const tail = new Map()
+  for (let tick = 603; tick < 780; tick += 3) {
+    const frame = structuredClone(goal)
+    frame.tick = tick
+    frame.ball.pos.x = tick < 626 ? 52.8 + (tick - 600) / 18 : 54.3
+    frame.events.push(...hits.filter(e => e.tick <= tick))
+    tail.set(tick, structuredClone(frame))
+    feed(frame)
+    // Sample one seat at only 4 Hz. Skip straight over the hit on the other.
+    if (tick % 15 === 0 && tick <= 750) {
+      const sample = viewers[0].sample((tick - 600) * 1000 / 60)
+      if (tick === 660) assert.equal(sample.tick, 570)
+      if (tick === 675) assert.equal(sample.tick, 585)
+      if (tick === 690) assert.deepEqual(sample, goal)
+      if (tick === 720) assert.deepEqual(sample, tail.get(630))
+      if (tick === 750) assert.deepEqual(sample, tail.get(660))
+    }
+  }
+  for (const viewer of viewers) {
+    assert.deepEqual(viewer.sample(2200), tail.get(642))
+    assert.deepEqual(viewer.sample(1900), tail.get(624))
+    assert.deepEqual(viewer.sample(1950), tail.get(627))
+    assert.deepEqual(viewer.sample(2200), tail.get(642))
+    assert.deepEqual(viewer.sample(2900), tail.get(684))
+    assert.equal(viewer.sample(2950), null)
+  }
+  feed(restartAfter(goal, 780))
+  for (const viewer of viewers) assert.equal(viewer.sample(3000), null)
+})
+
+test('a direct seek restores only the last 90 ticks of net hits after event eviction', () => {
+  const viewer = createReplay({ seat: 1, send: assert.fail })
+  const old = netHit(0, 540)
+  const recent = netHit(1, 541)
+  const lead = state(543)
+  lead.events.push(old, recent)
+  viewer.record(lead)
+  viewer.record(state(600, 'goal'))
+  assert.deepEqual(viewer.sample(0), lead)
+  // More than the 64-event snapshot window arrives during one replication
+  // interval. The wire also repeats some of the same IDs in snapshots.
+  const hits = Array.from({ length: 72 }, (_, i) =>
+    netHit(i + 2, 628 + Math.floor(i / 24), (i % 24) / 24))
+  for (const e of hits) {
+    viewer.recordEvent(e)
+    viewer.recordEvent(structuredClone(e))
+  }
+  viewer.recordEvent(netHit('later', 631))
+  viewer.recordEvent({ id: 'M1:kick', type: 'kick', tick: 630 })
+  viewer.record(state(627, 'goal'))
+  const active = state(630, 'goal')
+  active.events = hits.slice(-64)
+  const original = structuredClone(active)
+  viewer.record(active)
+  // 27 ticks at double speed, then the 30-tick approach at normal speed.
+  const at = tick => viewer.sample((tick - 600 + 43.5) * 1000 / 60)
+  const direct = at(630)
+  assert.deepEqual(direct.events, [recent, ...hits])
+  direct.events[1].pos.z = 100
+  assert.deepEqual(at(627).events, [old, recent])
+  assert.deepEqual(at(630).events, [recent, ...hits])
+  assert.deepEqual(active, original)
+  viewer.record(state(630, 'fulltime'))
+  assert.equal(at(630), null)
+  viewer.skip()
+})
+
+test('late net envelopes affect only eligible frames, including after a rewind', () => {
+  const viewer = createReplay({ seat: 0, send: assert.fail })
+  viewer.record(state(597))
+  viewer.record(state(600, 'goal'))
+  viewer.record(state(603, 'goal'))
+  const tail = state(606, 'goal')
+  const second = netHit(2, 605, 0.6)
+  tail.events.push(second)
+  viewer.record(tail)
+  const repeated = state(609, 'goal')
+  repeated.events.push(second, structuredClone(second), netHit(3, 611))
+  viewer.record(repeated)
+  viewer.sample(0)
+  const prior = viewer.sample(150)
+  const first = netHit(1, 605, 0.25)
+  const late = structuredClone(first)
+  viewer.recordEvent(late)
+  late.normal.x = 1
+  viewer.recordEvent(second)
+  assert.deepEqual(prior, tail)
+  assert.deepEqual(viewer.sample(100).events, [])
+  assert.deepEqual(viewer.sample(150).events, [first, second])
+  assert.deepEqual(viewer.sample(200).events, [first, second])
+  assert.equal(repeated.events.length, 3)
+  viewer.record(state(597, 'live', 'M2'))
+  viewer.recordEvent(first)
+  viewer.record(state(606, 'goal', 'M2'))
+  viewer.sample(200)
+  assert.deepEqual(viewer.sample(350).events, [])
+})
+
+test('no hit is invented during a sparse hold, and a forfeit cancels a visible tail', () => {
+  const viewer = createReplay({ seat: 1, send: assert.fail })
+  viewer.record(state(597))
+  const goal = state(600, 'goal')
+  viewer.record(goal)
+  viewer.sample(0)
+  assert.deepEqual(viewer.sample(500), goal)
+  const tail = state(639, 'goal')
+  viewer.record(tail)
+  assert.deepEqual(viewer.sample(1000), tail)
+  viewer.record({ ...tail, phase: 'fulltime', endReason: 'forfeit' })
+  assert.equal(viewer.sample(1001), null)
+  viewer.skip()
+})
+
+test('a local skip during the tail cannot reopen the clip or end the other seat’s playback', () => {
+  const votes = []
+  const viewers = [0, 1].map(seat => createReplay({ seat, send: msg => votes.push({ seat, msg }) }))
+  for (const viewer of viewers) {
+    for (const frame of goalSequence()) viewer.record(frame)
+    viewer.sample(0)
+    viewer.record(state(615, 'goal'))
+    assert.equal(viewer.sample(250).tick, 615)
+  }
+  viewers[0].skip()
+  const hit = state(618, 'goal')
+  hit.events.push(netHit(1, 617))
+  for (const viewer of viewers) viewer.record(hit)
+  viewers[0].skip()
+  assert.equal(viewers[0].sample(300), null)
+  assert.deepEqual(viewers[1].sample(300), hit)
+  assert.deepEqual(votes, [{ seat: 0, msg: { v: 1, type: 'skip' } }])
+  for (const viewer of viewers) {
+    viewer.record(restartAfter(hit, 620))
+    assert.equal(viewer.sample(301), null)
+  }
 })
 
 test('preserves individual 60 Hz ticks at fractional presentation times', () => {

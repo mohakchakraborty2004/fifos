@@ -1,12 +1,21 @@
 /** @typedef {import('../contracts/index.mjs').State} State */
+/** @typedef {import('../contracts/index.mjs').Event} MatchEvent */
 
 const HZ = 60
-const LOOKBACK = 150 // 2.5 seconds, leaving room for the goal in a 3 s hold.
+const LOOKBACK = 150
+const APPROACH = 30 // Keep the last half-second before the goal at normal speed.
+const TAIL = 84 // 120/2 + 30 + 84 + 3 = 177 ticks within B12's 180-tick hold.
+const NET_MEMORY = 90
+// B02 processes at most 32 contacts per tick. Bound even an event stream
+// that keeps arriving while the client is missing a usable delta baseline.
+const MAX_HITS = 32 * (NET_MEMORY + LOOKBACK + TAIL)
 const FRAME_TICKS = 3 // Show the final decision for one 20 Hz snapshot interval.
 const CLOSE_MARGIN = 12 // 0.2 s on either side of contact within B12's 0.5 s stoppage.
 
 /**
  * Feed decoded, authoritative snapshots to record, including during playback.
+ * Also forward accepted event envelopes to recordEvent for hits that drop out
+ * of the server's 64-event window between snapshots. Audio uses live events.
  * Render sample(nowMs) ?? liveState. A phase change always wins over local time.
  * @param {{send:(message:{v:1,type:'skip'})=>void, seat:0|1}} options
  */
@@ -17,18 +26,65 @@ export function createReplay({ send, seat }) {
   let clip = null
   /** @type {State | undefined} */
   let latest
+  /** @type {Map<string, MatchEvent>} */
+  const netHits = new Map()
   /** @type {Set<string>} */
   const retired = new Set()
   let startMs = null
+  let goalTick = 0
   let voted = false
   let disposed = false
+
+  /** @param {MatchEvent} event */
+  function recordEvent(event) {
+    if (!latest || event.type !== 'net' || !event.id.startsWith(latest.matchId) ||
+        netHits.has(event.id)) return
+    const earliest = clip?.[0].tick ?? latest.tick - LOOKBACK
+    if (earliest - event.tick >= NET_MEMORY) return
+    if (clip && latest.phase === 'goal' && event.tick > goalTick + TAIL) return
+    if (netHits.size >= MAX_HITS) {
+      const oldest = netHits.keys().next()
+      if (!oldest.done) netHits.delete(oldest.value)
+    }
+    netHits.set(event.id, structuredClone(event))
+  }
+
+  /** @param {State} frame */
+  function presentationCopy(frame) {
+    const copy = structuredClone(frame)
+    // On a direct seek B08 has no prior frames. Restore only confirmed hits
+    // evicted from this snapshot, preserving distinct sub-tick hits by ID.
+    const present = new Set()
+    copy.events = copy.events.filter(e => {
+      if (e.type !== 'net') return true
+      if (e.tick > frame.tick || present.has(e.id)) return false
+      present.add(e.id)
+      return true
+    })
+    const missing = []
+    for (const hit of netHits.values()) {
+      const age = frame.tick - hit.tick
+      if (age >= 0 && age < NET_MEMORY && !present.has(hit.id)) {
+        missing.push(structuredClone(hit))
+      }
+    }
+    if (missing.length) {
+      // Merge by contact time without reordering other decisions on a tick.
+      for (const hit of missing) {
+        const index = copy.events.findIndex(e => e.tick > hit.tick ||
+          (e.tick === hit.tick && e.type === 'net' && Number(e.t) > Number(hit.t)))
+        if (index < 0) copy.events.push(hit)
+        else copy.events.splice(index, 0, hit)
+      }
+    }
+    return copy
+  }
 
   /** @param {State} s */
   function record(s) {
     if (disposed || retired.has(s.matchId)) return
     if (latest && latest.matchId !== s.matchId) {
       retired.add(latest.matchId)
-      history = []
       latest = undefined
     }
     // C01 can confirm a B05 forfeit at the current, already recorded tick.
@@ -39,8 +95,22 @@ export function createReplay({ send, seat }) {
       clip = null
       voted = false
     }
-    if (latest?.period !== s.period || (entering && s.phase === 'live')) history = []
+    if (latest?.period !== s.period) {
+      netHits.clear()
+      history = []
+    } else if (entering && s.phase === 'live') history = []
     latest = structuredClone(s)
+    for (const e of s.events) recordEvent(e)
+    const earliest = clip?.[0].tick ?? s.tick - LOOKBACK
+    for (const [id, hit] of netHits) {
+      if (earliest - hit.tick >= NET_MEMORY) netHits.delete(id)
+    }
+    if (s.phase === 'goal' && !entering) {
+      // Never recreate a skipped or completed clip. The ball keeps moving
+      // during the goal hold, so append the actual physics results as received.
+      if (clip && s.tick <= goalTick + TAIL) clip.push(latest)
+      return
+    }
     if (s.phase !== 'live' && s.phase !== 'goal' && s.phase !== 'stoppage') {
       history = []
       return
@@ -65,6 +135,7 @@ export function createReplay({ send, seat }) {
       if (!frames.some(frame => frame.tick >= impact)) return
       clip = frames
     } else {
+      goalTick = s.tick
       clip = history.slice()
     }
     startMs = null
@@ -82,17 +153,21 @@ export function createReplay({ send, seat }) {
     // expose the next frame's impact before its actual onset.
     const firstMs = startMs ??= nowMs
     const firstTick = clip[0].tick
+    const goal = latest?.phase === 'goal'
+    const fastTicks = goal ? Math.max(0, goalTick - APPROACH - firstTick) : 0
     /** @param {number} tick */
-    const timeAt = tick => firstMs + (tick - firstTick) * 1000 / HZ
+    const timeAt = tick => {
+      const elapsed = tick - firstTick
+      return firstMs + (elapsed - Math.min(elapsed, fastTicks) / 2) * 1000 / HZ
+    }
     // A save and whistle can share a tick. Hold that last frame long enough
     // to see the contact, still yielding immediately on an actual restart.
-    const end = latest?.phase === 'stoppage' ? firstTick + 2 * CLOSE_MARGIN
-      : clip[clip.length - 1].tick
+    const end = goal ? goalTick + TAIL : firstTick + 2 * CLOSE_MARGIN
     if (nowMs >= timeAt(end + FRAME_TICKS)) {
       clip = null
       return null
     }
-    return structuredClone(clip.findLast(frame => timeAt(frame.tick) <= nowMs) ?? clip[0])
+    return presentationCopy(clip.findLast(frame => timeAt(frame.tick) <= nowMs) ?? clip[0])
   }
 
   function skip() {
@@ -107,10 +182,11 @@ export function createReplay({ send, seat }) {
     clip = null
     latest = undefined
     history = []
+    netHits.clear()
     retired.clear()
   }
 
-  return { record, sample, skip, dispose }
+  return { record, recordEvent, sample, skip, dispose }
 }
 
 // Server-side only. B05 mutates a stable state object for the match's lifetime.

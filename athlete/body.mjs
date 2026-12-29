@@ -212,12 +212,14 @@ function shortsHalf({ panel, distant }, kit, side, s, build) {
     const z = (.059 + (j === 4 ? .004 : 0) + crease - (j ? 0 : .024)) * dz
     const y = [.39, .382, .388, .402, .429][j] + .008 * dx + .003 * dz + crease
     return {
+      // Pin the inseam and taper the leg opening motion into the rise.
+      cloth: [2, s, j, s * dx, dz, clamp(1 + dx) * [1, 1, .96, .64, .29][j]],
       flex: tension && [thigh, tension * clamp(dz) * (1 + dx)],
       x, y, z, color: j === 1 || dx > .999 ? kit.secondary : color,
       shade: [.36, .86, 1, .85, 1][j], bind: j === 4 ? ['hips', thigh, .78] : thigh, v: j * .1
     }
   }, { reverse: s < 0 })
-  panel(count - 2, 3, rise, { reverse: s < 0 })
+  panel(count - 2, 3, rise, { reverse: s < 0, rise: true })
 }
 
 /** Build one indexed skinned surface with a second material group for B09. */

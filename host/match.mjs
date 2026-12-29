@@ -77,7 +77,11 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
       const packet = codec.encodeSnapshot(state, full ? null : stream.previous, stream.ack, time)
       // Two authoritative frames can share a tick. Reconnect preserves this
       // seat's envelope order while a new match starts a new stream.
-      send(player.socket, { ...packet, revision: ++stream.revision })
+      const frame = { ...packet, revision: ++stream.revision }
+      // A disconnect drops queued inputs but their sequence numbers stay used.
+      // Let a fresh client continue above them without acknowledging them.
+      if (frame.type === 'snapshot') frame.inputSeq = stream.seq
+      send(player.socket, frame)
       stream.previous = baseline
     })
   }

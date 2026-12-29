@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { parseEnv } from 'node:util'
 import { clubs, rosterVersion } from '../roster/index.mjs'
 import { WS_PATH } from '../contracts/index.mjs'
@@ -76,18 +77,71 @@ test('D05 unpacked game joins from two browser profiles and acknowledges play', 
   t.diagnostic('Two browser profiles joined match ' + match.matchId)
 })
 
-// Exercise the copied link independently of the manual code path above.
-// Inspect only public fields and error counts. Never trace frames or log invites.
-test('D05 copied invite reaches live WebGL play without rejected frames', { skip }, async t => {
+// DOM event timestamps and handler dispatch can differ greatly on software
+// renderers. Align Chromium's monotonic socket times to performance.now().
+async function observeKeys(p) {
+  const cdp = await p.page.context().newCDPSession(p.page)
+  await cdp.send('Performance.enable')
+  await cdp.send('Network.enable')
+  const { metrics } = await cdp.send('Performance.getMetrics')
+  const start = metrics.find(m => m.name === 'NavigationStart').value
+  p.moves = []
+  cdp.on('Network.webSocketFrameSent', ({ timestamp, response }) => {
+    const msg = JSON.parse(response.payloadData)
+    if (msg.type !== 'input' || msg.command.matchId !== p.matchId) return
+    const { seq, move, action, edge, held } = msg.command
+    p.moves.push({ seq, time: (timestamp - start) * 1000, moving: Math.hypot(move.x, move.z) > 0 })
+    const key = ['pass', 'contain'].includes(action) ? p.J : ['shot', 'tackle'].includes(action) ? p.K : null
+    if (!key) return
+    key[edge] ??= seq
+    if (edge === 'release') key.heldMs = Math.round(held * 1000)
+  })
+  await p.page.evaluate(() => {
+    for (const type of ['keydown', 'keyup']) {
+      addEventListener(type, event => {
+        if (!event.repeat && /^Key[ADJK]$/.test(event.code)) {
+          performance.mark(event.code + type, { detail: event.timeStamp })
+        }
+      }, { capture: true, passive: true })
+    }
+  })
+}
+
+async function measureKeys(p) {
+  const events = await p.page.evaluate(() => Object.fromEntries(
+    performance.getEntriesByType('mark').filter(e => /^Key[ADJK]key(down|up)$/.test(e.name))
+      .map(e => [e.name, { event: e.detail, dispatch: e.startTime }])
+  ))
+  const movement = p.seat ? 'KeyA' : 'KeyD'
+  const down = events[movement + 'keydown'].dispatch
+  const up = events[movement + 'keyup'].dispatch
+  const move = p.moves.find(m => m.moving && m.time >= down && m.time < up)
+  const neutral = p.moves.find(m => !m.moving && m.time >= up)
+  p.moved = move?.seq ?? null
+  p.neutral = neutral?.seq ?? null
+  for (const key of ['J', 'K']) {
+    const press = events['Key' + key + 'keydown']
+    const release = events['Key' + key + 'keyup']
+    p[key].domMs = Math.round(release.event - press.event)
+    p[key].dispatchMs = Math.round(release.dispatch - press.dispatch)
+  }
+}
+
+// Preserve a fixed rapid sequence independently of the shared lobby journey.
+// Keep only action sequences, counts and public match data. Never log invites.
+async function twoProcesses(t, { spaced = false, overhead = false } = {}) {
   const origin = localOrigin()
   const { chromium } = await import('playwright')
   async function player() {
-    const browser = await chromium.launch({ executablePath: process.env.FIFOS_QA_CHROMIUM })
+    const browser = await chromium.launch({
+      executablePath: process.env.FIFOS_QA_CHROMIUM,
+      args: overhead ? ['--disable-webgl'] : []
+    })
     t.after(() => browser.close())
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
     page.setDefaultTimeout(15_000)
     const p = {
-      page, rejected: 0, limited: 0, liveTicks: new Set(),
+      page, rejected: 0, limited: 0, liveTicks: new Set(), ack: -1, J: {}, K: {},
       click: name => page.getByRole('button', { name, exact: true }).click(),
       field: name => page.getByLabel(name, { exact: true })
     }
@@ -102,6 +156,7 @@ test('D05 copied invite reaches live WebGL play without rejected frames', { skip
         if (msg.type === 'welcome') p.seat = msg.seat
         if (msg.type === 'snapshot') p.matchId = msg.state.matchId
         if (msg.type === 'snapshot' || msg.type === 'delta') {
+          p.ack = msg.ack
           p.phase = msg.state?.phase ?? msg.patch?.phase ?? p.phase
           if (p.phase === 'live') p.liveTicks.add(msg.state?.tick ?? msg.tick)
         }
@@ -113,21 +168,29 @@ test('D05 copied invite reaches live WebGL play without rejected frames', { skip
   const home = await player()
   const away = await player()
   const both = [home, away]
-  await home.page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: origin.origin })
   await home.page.goto(origin.href)
   await home.click('Create Room')
   await home.field('Nickname').fill('Nora')
   await home.click('Create Room')
   const code = (await home.page.locator('[data-room-code]').innerText()).trim()
-  await home.click('Copy Invite Link')
-  await home.page.getByText('Invite copied').waitFor()
-  const invite = await home.page.evaluate(() => navigator.clipboard.readText())
-  assert.ok(invite === origin.href + '?room=' + code, 'Invite must preserve the server address')
-  await away.page.goto(invite)
-  assert.ok(await away.field('Room code').inputValue() === code, 'Code must be prefilled')
+  assert.ok(/^[A-HJ-KM-NP-Z2-9]{6}$/.test(code))
+  if (spaced) {
+    await home.page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: origin.origin })
+    await home.click('Copy Invite Link')
+    await home.page.getByText('Invite copied').waitFor()
+    const invite = await home.page.evaluate(() => navigator.clipboard.readText())
+    assert.ok(invite === origin.href + '?room=' + code, 'Invite must preserve the server address')
+    await away.page.goto(invite)
+    assert.ok(await away.field('Room code').inputValue() === code, 'Code must be prefilled')
+  } else {
+    await away.page.goto(origin.href)
+    await away.click('Join Room')
+    await away.field('Room code').fill(code)
+  }
   await away.field('Nickname').fill('Leo')
   await away.click('Join Room')
   await away.field('Your club').waitFor()
+  await Promise.all(both.map(observeKeys))
   await home.click('Ready')
   await away.click('Ready')
   await Promise.all(both.map(p => p.page.locator('#tools').waitFor()))
@@ -136,16 +199,39 @@ test('D05 copied invite reaches live WebGL play without rejected frames', { skip
   await Promise.all(both.map(async (p, side) => {
     const key = side ? 'KeyA' : 'KeyD'
     await p.page.keyboard.down(key)
-    await p.page.keyboard.press('KeyJ', { delay: 320 })
+    await p.page.keyboard.press('KeyJ', { delay: spaced ? 320 : 150 })
+    if (spaced) await sleep(600)
+    await p.page.keyboard.press('KeyK', { delay: spaced ? 320 : 250 })
     await p.page.keyboard.up(key)
     await p.page.locator('#clock').waitFor()
-    assert.ok(await p.page.locator('#field').evaluate(canvas => {
+    const view = await p.page.locator('#field').evaluate(canvas => {
       const gl = canvas.getContext('webgl2')
-      return gl && !gl.isContextLost()
-    }))
+      if (gl && !gl.isContextLost()) return 'stadium'
+      if (canvas.getContext('2d')) return 'overhead'
+    })
+    assert.equal(view, overhead ? 'overhead' : 'stadium')
   }))
-  await until([], 'shared live play', () => home.liveTicks.intersection(away.liveTicks).size >= 60, 20_000)
-  t.diagnostic('RATE_LIMITED responses per seat: ' + both.map(p => p.limited).join(', '))
-  t.diagnostic('Shared live ticks observed: ' + home.liveTicks.intersection(away.liveTicks).size)
+  try {
+    await until([], 'shared live play', () => home.liveTicks.intersection(away.liveTicks).size >= 60, 20_000)
+  } finally {
+    await Promise.all(both.map(measureKeys))
+    for (const { seat, moved, neutral, J, K, ack, rejected, limited } of both) {
+      t.diagnostic(JSON.stringify({ seat, moved, neutral, J, K, ack, rejected, limited }))
+    }
+  }
   assert.deepEqual(both.map(p => p.rejected), [0, 0], 'Server errors during normal browser play')
-})
+  for (const p of both) {
+    assert.ok(p.moved && p.moved <= p.ack, 'No acknowledged movement sent before keyup')
+    assert.ok(p.neutral > p.moved && p.neutral <= p.ack, 'No acknowledged neutral return after keyup')
+    for (const key of ['J', 'K']) {
+      const { press, release } = p[key]
+      assert.ok(press < release && release <= p.ack, `Seat ${p.seat} missing acknowledged ${key} press/release`)
+    }
+  }
+}
+
+test('D05 rapid manual join in two WebGL processes', { skip }, t => twoProcesses(t))
+test('D05 spaced keys after copied invite in two WebGL processes', { skip }, t =>
+  twoProcesses(t, { spaced: true }))
+test('D05 rapid manual join with WebGL disabled', { skip }, t =>
+  twoProcesses(t, { overhead: true }))

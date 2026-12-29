@@ -1,22 +1,33 @@
 # FIFOS release checks
 
-**Blocked by input rate limits** on integrated commit
-`2989ef430b102671f012e55bc7c19af9b5fd0ebf` with release files overlaid.
+**Blocked by missed rapid inputs** on integrated commit
+`0a6d17f0a54dff96a999b2371a3f528386a7e03b` with release files overlaid.
 Linux, Node 22.24.0, npm 10.9.9 and Chromium 159.0.8154.112 with
 SwiftShader. All tests ran on one machine. No public server was deployed.
 
-Three of four release checks passed with zero skips. The two-process invite
-test saw 60 shared live ticks and failed because the server returned
-`RATE_LIMITED` 66 times to one player and 75 times to the other.
+Four of six checks passed. The shared lobby test and the separate rapid
+WebGL test failed. Both seats transmitted movement before direction keyup
+and returned to neutral afterward. The server acknowledged these inputs
+and rejected zero packets in the two-process runs.
+
+| Run | J / K DOM durations in ms | J / K transmitted holds in ms |
+| --- | --- | --- |
+| Rapid WebGL | 374–376 / 480–483 | 100 / K absent on both seats |
+| Spaced WebGL | 531 / 402–413 | 100 / 100 |
+| Rapid overhead | 151 / 250–251 | 153 / 221–230 |
+
+These are single-run observations. Slow rendering increased actual browser
+intervals beyond the requested delays. In the rapid WebGL run the K down
+and up events reached both pages but no K action reached either socket.
 
 | Feature | Status | Evidence or limit |
 | --- | --- | --- |
 | Distribution and server | Working and tested | Two identical ZIPs. Fresh unpack installed only Three.js and ws. Started with normal settings on port 7315. |
 | Eight saved squads | Working and tested | 184 players. All 13 roster tests passed, including regeneration in a second process. |
 | Private rooms, lobby, team choice and kickoff | Working and tested | Manual code and copied invite both joined two seats. Guest code prefilled. Both players loaded the same match. |
-| Rendering and HUD | Working and tested | Stadium, footballers, ball, score, clock and radar visible. WebGL 2 with 960 × 540 drawing buffers. |
-| Input and synchronization | Partial | Movement and J/K actions acknowledged. Both seats saw matching players, ball and score at tick 891, but the server also rejected inputs. |
-| LAN | Partial | Manual join across Linux network namespaces on a virtual LAN. Matching state at tick 876 with the same rate-limit issue. No physical devices tested. |
+| Rendering and HUD | Working and tested | Stadium, footballers, ball, score, clock and radar visible. WebGL 2 with 960 × 540 drawing buffers. With WebGL disabled both clients played on the 1280 × 720 overhead pitch. |
+| Input and synchronization | Partial | With spaced J/K both seats had acknowledged presses and releases and matching players, ball and score at tick 828. Rapid actions failed in 3D. |
+| LAN | Partial | Manual join across Linux network namespaces on a virtual LAN. Both seats acknowledged spaced J/K with matching state at tick 873. Both missed rapid K. No physical devices tested. |
 | Lineups, practice, settings, gamepads, sound and replay | Implemented but unverified | No complete checks in this rehearsal. |
 | AI, tackles, keepers, match rules and restarts | Implemented but unverified | Verified kickoff and live play only. |
 | Recovery, full time and rematch | Implemented but unverified | No full match or disconnect journey in this rehearsal. |
@@ -56,18 +67,39 @@ npx playwright install chromium
 env -u DISPLAY FIFOS_RELEASE_URL=http://127.0.0.1:7315 node --test tests/D05.test.mjs
 ```
 
-Require all four checks with zero skips. They check the locked dependency
-notices and squads, a live two-seat server match, then two isolated browser
-profiles using the real Create Room and Join Room screens. The browser
-check requires the same match ID on both pages and server acknowledgements
-of movement and J/K inputs.
+Require all six checks with zero skips. They check the locked dependency
+notices and squads, a live two-seat server match and the shared browser
+lobby journey. Three additional checks each start two independent Chromium
+processes at 1280 × 720. The driver holds D for home and A for away
+while sending the following keys.
 
-The fourth check uses two separate Chromium processes at 1280 × 720.
-One copies the invite, the other opens it. Both ready up and press D or A
-with J for 320 ms. The check requires live WebGL contexts, at least 60
-common live ticks and zero server errors. The test uses the browser
-clipboard. It reports counts without recording invites or seat credentials.
+| Check | Join method | Input sequence |
+| --- | --- | --- |
+| Rapid WebGL | Manual room code | J for 150 ms immediately followed by K for 250 ms |
+| Spaced WebGL | Copy Invite Link with code prefilled | J for 320 ms, wait 600 ms, K for 320 ms |
+| Overhead | Manual room code with WebGL disabled | Same rapid sequence |
 
-Without `FIFOS_RELEASE_URL` the online checks
-skip and release acceptance is incomplete. Keep the server in normal mode.
-The [extended network suite](../online-qa/README.md) runs separately.
+These checks require the expected canvas context, at least 60 common
+live ticks and zero server errors. Both players must send movement before
+direction keyup, return to neutral afterward, and have movement, neutral
+and both action keys' press and release sequences acknowledged.
+
+Diagnostics include each input edge's first sequence number, the highest
+cumulative acknowledgment and server error counts. Compare the requested
+delays above with the DOM event timestamp interval (`domMs`), time between
+event handlers (`dispatchMs`) and the hold sent on release (`heldMs`).
+Missing press and release numbers indicate the action never went out.
+Durations are diagnostic only. The invite test uses the clipboard.
+No invites or seat credentials are recorded.
+
+To repeat just these three checks with a system Chromium on Linux, run
+
+```sh
+env -u DISPLAY FIFOS_QA_CHROMIUM=/usr/local/bin/chromium \
+  FIFOS_RELEASE_URL=http://127.0.0.1:7315 \
+  node --test --test-name-pattern='rapid manual|spaced keys' tests/D05.test.mjs
+```
+
+Without `FIFOS_RELEASE_URL` the online checks skip and release acceptance
+is incomplete. Keep the server in normal mode. The
+[extended network suite](../online-qa/README.md) runs separately.

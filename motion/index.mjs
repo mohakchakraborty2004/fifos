@@ -70,7 +70,7 @@ function createSolver(THREE, { root, joints }) {
   const initialRotation = root.quaternion.clone()
   let match, player, tick, contact, supportYaw, kickYaw, kicking, facing
   let height = 0, stride = 0, phase = 0, speed = 0, turn = 0, load = 0, brake = 0
-  let contactFloor = -Infinity
+  let contactFloor = -Infinity, goalTick
   let leanIn = 0, guard = 0, anticipate = 0, activity = 0, gaze = 0, disposed = false
 
   function startContact(event, s, lateral, yaw, reset) {
@@ -164,7 +164,8 @@ function createSolver(THREE, { root, joints }) {
     const distance = hypot(p.pos.x - root.position.x, p.pos.z - root.position.z)
     // A restart is awarded before C12 places its taker. Discard old
     // anchors on the explicit placement, even within the same phase.
-    const placed = (previous.phase !== s.phase &&
+    const waiting = p.position==='GK' && previous.phase==='goal' && s.phase==='kickoff' && distance<.001
+    const placed = (!waiting && previous.phase !== s.phase &&
       ['restart', 'kickoff', 'setup', 'countdown', 'halftime'].includes(s.phase)) ||
       (s.phase==='restart' && distance>.2 && s.events.some(e=>e.type==='restart' &&
         e.playerId===p.id && e.reason==='ready' && e.tick>tick && e.tick<=s.tick))
@@ -264,7 +265,18 @@ function createSolver(THREE, { root, joints }) {
     const yaw = reset ? yawGoal : root.rotation.y + delta
     root.rotation.set(0, yaw, 0)
     root.position.set(p.pos.x, 0, p.pos.z)
-    const vx = p.vel.x, vz = p.vel.z
+    // During a goal hold the player record still describes the launch,
+    // including the last nonzero velocity. Use the confirmed crossing
+    // to finish that motion, even on a seek into the middle of the hold.
+    const holding = p.position==='GK' && (s.phase==='goal' || s.phase==='kickoff')
+    if (reset || !holding) goalTick = undefined
+    if (holding) {
+      const event = s.events.findLast(e=>e.type==='goal' && e.tick<=s.tick)
+      if (event) goalTick = event.tick
+    }
+    const landing = goalTick===undefined ? 0 : (s.tick-goalTick)/HZ
+    const momentum = 1-smooth(landing/.22)
+    const vx = p.vel.x*momentum, vz = p.vel.z*momentum
     const response = dynamics(p, s.tick, yaw, dt, reset)
     const lateral = vx * cos(yaw) - vz * sin(yaw)
     const forward = vx * sin(yaw) + vz * cos(yaw)
@@ -341,7 +353,7 @@ function createSolver(THREE, { root, joints }) {
     const held = s.ball.heldBy === p.id
     const hands = gloves.track(p, point, yaw, held, save, throwing, age, blend(24), ball, contact?.tick, contact?.fraction, dt,
       s.phase === 'goal' || s.phase === 'stoppage' || s.phase === 'fulltime',
-      s.restart?.keeperId === p.id && s.restart.dive)
+      s.restart?.keeperId === p.id && s.restart.dive, landing)
     const follow = smooth((age - 1 / HZ) / .12)
     const kickSide = kicking?.sign ?? 1
     let wind = 0
@@ -436,7 +448,7 @@ function createSolver(THREE, { root, joints }) {
       const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) &&
         !(moving && dribble && gait.marking>.85 && age>.065)
       if (p.position === 'GK') gloves.brace(leg)
-      const recoveryStep = gloves.recovering ? 6.4 : 0
+      const recoveryStep = gloves.recovering || landing ? 6.4 : 0
       leg.constrain(dt,limit || (shortStep ? 5.7 : recoveryStep),reset,root,
         swing || response.down || response.slide || held)
     }

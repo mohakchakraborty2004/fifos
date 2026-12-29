@@ -31,16 +31,21 @@ export function createGloves(THREE, root, joints) {
   let support, push, planted, stepping, launchWeight, launchFlight
   const pose = { brace, aim, track, launch, fold, flight:0, lean: 0, roll: 0, drop: 0 }
 
-  function track(p, point, yaw, held, save, throwing, age, blend, ball, tick, fraction, dt, stopped, choice) {
+  function track(p, point, yaw, held, save, throwing, age, blend, ball, tick, fraction, dt, stopped, choice, landing) {
     const g = p.keeper
-    const driving = g?.mode === 'dive' && !(stopped && g.penaltySide)
+    // Finish the dive on the match clock even while C08 is frozen.
+    // The legs accept load first and the hands come down behind them.
+    const settle = 1-smooth(landing/.40)
+    const compression = g?.mode==='dive' && !g.penaltySide ?
+      smooth(landing/.19)*(1-smooth((landing-.19)/.27)) : 0
+    const driving = g?.mode === 'dive' && !((stopped || landing) && g.penaltySide)
     const tracking = g?.mode === 'reach' || driving
     if (blend === 1) {
       glove.set(0,0,0)
       near = bank = commitment = flight = travel = recovery = struck = 0
       contactTick = planted = undefined
     }
-    const chosen = !stopped && g?.penaltySide
+    const chosen = !stopped && !landing && g?.penaltySide
     const elapsed = driving && Number.isFinite(g.dive) ? .48-g.dive : 0
     stepping = choice
     support = -(chosen || choice || 0)*(g?.sign ?? Math.sign(sin(yaw)))
@@ -74,7 +79,7 @@ export function createGloves(THREE, root, joints) {
     trackingWeight += (Number(tracking) - trackingWeight) * blend * (chosen && blend<1 ? .79 : 1)
     // C08 stores paired glove offsets in pitch axes. B02 owns the held
     // position, including the first frame after a catch and the release.
-    const hands = held ? 1 : Math.max(throwing, Math.abs(save), trackingWeight, stopped ? commitment : 0)
+    const hands = held ? 1 : Math.max(throwing, Math.abs(save), trackingWeight*settle, stopped ? commitment : 0)
     let gloveSide = 0, gloveLean = 0
     if (hands > .001) {
       if (held) glove.copy(ball)
@@ -127,15 +132,16 @@ export function createGloves(THREE, root, joints) {
     }
     const desired = diving * smooth((Math.hypot(glove.x-p.pos.x, glove.z-p.pos.z)-.38)/.68)
     bank += (desired-bank) * (desired > bank ? 1 : blend*.34)
-    if (bank < .0001) bank = 0
-    const dive = bank
+    if (bank < .0001 || !settle) bank = 0
+    if (!settle) diving = trackingWeight = 0
+    const dive = bank*settle
     pose.dive = dive
     pose.side = near
     pose.yaw = goalSign * Math.PI/2
     pose.low = smooth((1-glove.y)/.72)
-    pose.lean = gloveLean * (1-dive)
+    pose.lean = gloveLean * (1-dive) + .21*compression
     pose.roll = hands * clamp(gloveSide, -1.1, 1.1) * (1-dive)
-    pose.drop = hands * clamp(1.02 - glove.y, 0, .28) + dive * .085
+    pose.drop = hands * clamp(1.02 - glove.y, 0, .28) + dive * .085 + .122*compression
     return hands
   }
 

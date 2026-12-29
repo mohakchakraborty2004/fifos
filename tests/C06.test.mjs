@@ -1781,3 +1781,84 @@ test('diagonal receipt keeps a reachable support through delayed release and a c
   t.diagnostic(JSON.stringify({step,angle,impact}))
   assert.ok(impact<.01 && step<=.250001 && angle<.72)
 })
+
+test('a confirmed goal finishes a frozen dive in live play, C16 and corrected seeks', async t=>{
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {playOpening} = await import('../sim-qa/opening.mjs')
+  const {createReplay} = await import('../replay/index.mjs')
+  const {command} = await import('../sim-qa/support.mjs')
+  const game = createPractice({seed:42}), s = game.getState()
+  const replay = createReplay({send(){},seat:0})
+  t.after(()=>replay.dispose())
+  await playOpening(createPractice({seed:42}),'cutback',c=>{
+    if (c.tick<337) game.step(c)
+  })
+  const frames=[]
+  const keeper = s=>s.players.find(q=>q.id==='VGR-ave')
+  for (let tick=337;tick<=669;tick++) {
+    const chip = tick>=341 && tick<=379
+    const a = -39*Math.PI/180
+    game.step(command(s,0,chip ? {assist:.5,action:'chip',aim:{x:Math.cos(a),z:Math.sin(a)},
+      edge:tick===341?'press':tick===379?'release':'hold',held:Math.min(tick-340,38)/60} :
+      {assist:.5,aim:{x:0,z:0}}))
+    if (tick%3===0 && tick<=573) replay.record(s)
+    if (tick>=450) frames.push(structuredClone(s))
+  }
+  const score = frames.find(s=>s.phase==='goal')
+  assert.equal(score.tick,487)
+  assert.equal(keeper(score).keeper.mode,'dive')
+  const before = structuredClone(score)
+  for (const dir of [1,-1]) {
+    const actor = modelFor(keeper(score))
+    const y = name=>actor.joints[name].getWorldPosition(vector()).y
+    let old
+    for (const state of frames) {
+      const row = dir===1 ? state : structuredClone(state)
+      const p = keeper(row)
+      if (dir<0) {
+        for (const q of row.players) for (const v of [q.pos,q.vel,q.facing]) {
+          v.x*=-1
+          v.z*=-1
+        }
+        if (p.keeper) p.keeper.sign *= -1
+        for (const v of [p.keeper?.hand,p.keeper?.target,row.ball.pos,row.ball.vel]) if (v) {
+          v.x*=-1
+          v.z*=-1
+        }
+      }
+      actor.draw(row,60,{tickFraction:1},p)
+      const current = anglesOf(actor.joints)
+      if (row.tick===487) assert.ok(Math.max(y('leftHand'),y('rightHand'))>y('head'))
+      if (row.tick>=488) assert.ok(angularStep(old,current)<.46,'landing at '+row.tick)
+      if (row.tick>=512 && row.tick<=667) for (const side of ['left','right']) {
+        assert.ok(y(side+'Hand')<y('chest'))
+        close(y(side+'Foot'),.045*actor.root.userData.height,.002)
+      }
+      old=current
+    }
+    actor.dispose()
+  }
+  assert.deepEqual(score,before)
+  const m = modelFor(keeper(score))
+  const draw = frame=>m.draw(frame,60,{replay:true,tickFraction:1},keeper(frame))
+  const pose = ()=>JOINTS.map(name=>m.joints[name].matrixWorld.toArray())
+  const sample = ms=>{
+    const f = replay.sample(ms,draw)
+    draw(f)
+    return f
+  }
+  sample(0)
+  const f = sample(2350)
+  assert.ok(f.tick>512)
+  const late = pose()
+  sample(1700)
+  sample(2350)
+  assert.deepEqual(pose(),late)
+  const corrected = structuredClone(f)
+  corrected.events.find(e=>e.type==='goal').tick=f.tick-2
+  draw(corrected)
+  assert.notDeepEqual(pose(),late)
+  draw(f)
+  assert.deepEqual(pose(),late)
+  m.dispose()
+})

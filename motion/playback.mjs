@@ -25,7 +25,7 @@ function input(p, s, fraction) {
     {matchId, tick, phase, possession, lastTouch, players,
       restart:s.restart?.keeperId===id ? {keeperId:id,dive:s.restart.dive} : undefined,
       ball:{pos:ball.pos,vel:ball.vel,heldBy:ball.heldBy},
-      events:s.events.filter(e => e.playerId === id)},fraction
+      events:s.events.filter(e => e.playerId === id || (position==='GK' && e.type==='goal'))},fraction
   ])
 }
 

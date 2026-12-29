@@ -1653,3 +1653,22 @@ test('distance-driven jockey, sprint arm opposition and staggered braking in pra
     }
   }
 })
+
+test('a speed-limited landing bears weight at the ankle actually reached', async t => {
+  const {createLeg} = await import('../motion/legs.mjs')
+  const {joints,root} = scene(t)
+  for (const sign of [-1,1]) {
+    const leg = createLeg(THREE,joints,sign===1?'left':'right',sign)
+    const step = (x,h,reset=false)=>{
+      leg.target.set(sign*x,leg.sole+h,0)
+      leg.constrain(DT,5.7,reset,root,false)
+    }
+    step(.09,.013,true)
+    step(.23,0)
+    const first = leg.target.clone()
+    assert.ok(first.y-leg.sole<.005 && first.x*sign<.20)
+    step(.23,0)
+    close(leg.target.x,first.x)
+    close(leg.target.y,leg.sole)
+  }
+})

@@ -219,6 +219,12 @@ export function createLeg(THREE, joints, side, sign) {
         target.y = y
       } else target.sub(prior).clampLength(0, limit*dt).add(prior)
     }
+    // A catch step may run out of horizontal travel before reaching
+    // the proposed landing. Accept the actual first flat position as
+    // support, instead of sliding through it to a speculative plant.
+    if (locked && limit && limit<10 && target.y-sole < .010*reach) {
+      lockedAt.set(target.x,sole,target.z)
+    }
     priorYaw = heading
     prior.copy(target)
   }

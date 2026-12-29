@@ -168,6 +168,17 @@ export function step(s, inputs = [null,null], connected = [true,true], carry) {
       p.vel = {x:0,z:0}
       p.facing = {x:s.attack[p.team],z:0}
     }
+    // A replacement may have inherited an outfield slot. Exchange only
+    // starting positions so a later recovery retains the original formation.
+    for (const team of sides) {
+      const keeper = effectiveKeeper(s,team)
+      if (!keeper) continue
+      const x = -49*s.attack[team]
+      const occupant = s.players.find(p=>p.team===team && !p.red && p.pos.x===x && p.pos.z===0)
+      if (occupant === keeper) continue
+      if (occupant) occupant.pos = keeper.pos
+      keeper.pos = {x,z:0}
+    }
   }
   if (s.phase !== 'live') for (const p of s.players) delete p.pendingStrike
 }

@@ -731,3 +731,65 @@ for (const team of [0,1]) for (const kind of ['direct','indirect']) {
     })
   }
 }
+
+for (const team of [0,1]) for (const role of ['reserve','stand-in','injured','cleared','waiting','admitted']) {
+  test('changing ends places the '+role+' keeper for seat '+team+' throughout kickoff',t=>{
+    const s = create({clubs:['CBA','VGR'],matchId:'period-keeper',seed:42})
+    const keeper = effectiveKeeper(s,team)
+    const reserve = team?'VGR-cor':'CBA-nor'
+    const fallback = team?'VGR-blu':'CBA-dem'
+    s.lifecycle.started = true
+    s.restart = null
+    s.phase = 'halftime'
+    if (role==='injured' || role==='cleared') {
+      assert.ok(recordInjury(s,{playerId:keeper.id,reason:'injury'}))
+      if (role==='cleared') assert.ok(recordInjury(s,{playerId:keeper.id,cleared:true}))
+      s.period = 2
+      s.phase = 'extra'
+      s.attack.reverse()
+      for (const p of s.players) p.home.x *= -1
+    } else if (role==='waiting' || role==='admitted') {
+      // A late exit leaves no player in the original slot. Only a new
+      // stoppage after 60 seconds can admit the waiting replacement.
+      s.phase = 'restart'
+      s.tick = 602
+      assert.ok(substitute(s,team,keeper.id,reserve,{
+        clubs,dt:1/60,substitutionSignal:{tick:1},emit:assert.fail
+      }).ok)
+      s.personnel[team].waiting[0].elapsed = role==='waiting'?30:60
+      s.phase = 'live'
+      s.clock = 2700
+      step(s)
+      assert.equal(s.phase,'halftime')
+    } else {
+      keeper.red = true
+      s.personnel[team].dismissed.push(keeper.id)
+      if (role==='stand-in') s.personnel[team].used = 5
+      const result = message(s,team,{v:1,type:'tactics',matchId:s.matchId,seq:1,
+        outId:team?'VGR-ves':'CBA-ban',inId:reserve})
+      assert.deepEqual(result,role==='reserve'?{ok:true}:{ok:false,reason:'subLimit'})
+    }
+    const expected = ['reserve','admitted'].includes(role)?reserve:role==='cleared'?keeper.id:fallback
+    const order = s.players.map(p=>[p.id,p.position,-p.home.x,-p.home.z])
+    const anchor = xy(49*s.attack[team])
+    const next = s.period+1
+    s.lifecycle.elapsed = 4.96
+    const {advance,views,host} = paired(t,s)
+    advance(s.tick+3)
+    assert.equal(s.period,next)
+    assert.deepEqual(s.players.map(p=>[p.id,p.position,p.home.x,p.home.z]),order)
+    if (role==='injured') assert.deepEqual(keeper.pos,effectiveKeeper(s,team).home)
+    function check() {
+      for (const seat of [0,1]) host.restore(seat)
+      for (const state of [s,...views.map(v=>v.state)]) {
+        assert.equal(state.phase,'kickoff')
+        assert.equal(effectiveKeeper(state,team)?.id,expected)
+        assert.deepEqual(state.players.filter(p=>!p.red && p.pos.x===anchor.x && p.pos.z===0).map(p=>p.id),[expected])
+        assert.equal(state.personnel[team].waiting.length,role==='waiting'?1:0)
+      }
+    }
+    check()
+    advance(s.tick+120)
+    check()
+  })
+}

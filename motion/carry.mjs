@@ -7,13 +7,44 @@ const { abs, sin, cos, hypot, atan2, PI } = Math
 export function createCarry(THREE, legs) {
   const target = new THREE.Vector3()
   const plant = new THREE.Vector3()
+  const transfer = new THREE.Vector3()
+  let receiving, load = 0
   let weight = 0, side = 0, brace, plantedYaw
   function anchor(leg,out) {
     if (brace !== leg) return
     out.copy(plant)
     return plantedYaw
   }
-  function prepare(p, ball, yaw, forward, lateral, ahead, across, age, reset, dribble) {
+  // A low ball rolling across the heels can switch sides in one step.
+  // Let the free foot arc around it while the cushioning leg takes weight.
+  // Keep the winding leg available across another short same-side touch.
+  function ready(leg) { return receiving === leg && load > .35 }
+  function rear(p,ball,yaw,ahead,across,cross,age,reset,dribble,kicking) {
+    if (reset || p.impact) { load = 0; receiving = null }
+    const close = dribble && !p.impact && ahead < -.2 && ahead > -.5 &&
+      ball.pos.y < .23 && abs(across) < .24 && age < .30
+    if (close && !load && kicking.sign*cross < -.7 && abs(across+.1*cross)<.06) {
+      receiving = legs[Number(kicking.sign>0)]
+      const side = kicking.sign*.16
+      transfer.set(p.pos.x + cos(yaw)*side + sin(yaw)*.04,kicking.sole,
+        p.pos.z - sin(yaw)*side + cos(yaw)*.04)
+    }
+    const active = close && receiving && receiving !== kicking
+    load = clamp(load + (active ? .15 : -.15),0,1)
+    if (!load) receiving = null
+    if (!dribble || !receiving || receiving === kicking) return
+    const leg = receiving, bend = smooth(load)
+    const x = leg.sign*(.08+.14*sin(PI*bend))
+    const z = ahead-.354
+    target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,leg.sole+.093,
+      p.pos.z - sin(yaw)*x + cos(yaw)*z)
+    leg.pose(target,yaw-leg.sign*.32*bend,0,bend)
+    if (active && age > 1/60) {
+      const weight = smooth(load/.28)*(1-smooth((load-.75)/.22))
+      kicking.pose(transfer,yaw,0,weight)
+    }
+  }
+  function prepare(p, ball, yaw, forward, lateral, ahead, across, age, reset, dribble, kicking) {
     // When the runner is overtaking a short push, the next swing goes
     // inside the ball. Do not start it on the accepted contact tick.
     const stretch = dribble && ball.pos.y < .28 && !p.impact ?
@@ -72,6 +103,19 @@ export function createCarry(THREE, legs) {
       }
       return stretch
     }
+    // On a rear cushion the ball advances past the instep. Follow it
+    // inward with the heel, leaving the toe clear until the next stride.
+    const tuck = dribble && age > 1/60 && !p.impact && ball.pos.y < .23 ?
+      smooth((-ahead-.10)/.22) * smooth((ahead+.73)/.21) * smooth((.5-abs(across))/.19) *
+      smooth(age/.055) * (1-smooth((age-.18)/.12)) : 0
+    if (tuck) {
+      const leg = kicking
+      const x = across*.58, z = ahead + .20 - .017*smooth((age-.08)/.09)
+      target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,leg.sole+.10,
+        p.pos.z - sin(yaw)*x + cos(yaw)*z)
+      leg.pose(target,yaw,0,tuck)
+      return 0
+    }
     if (!weight) return 0
     const leg = legs[side > 0 ? 0 : 1]
     const angle = clamp(atan2(across-side*.095,Math.max(ahead,.19)),-1,1)
@@ -82,5 +126,5 @@ export function createCarry(THREE, legs) {
     leg.pose(target,yaw+angle*(1-heel),0,weight)
     return 0
   }
-  return {prepare,anchor}
+  return {prepare,anchor,rear,ready,get loading(){return smooth(load)}}
 }

@@ -1,0 +1,202 @@
+import { admitWaiting, createPersonnel, updatePersonnel } from './personnel.mjs'
+import { startShootout, stepShootout } from './shootout.mjs'
+
+export { substitute, recordInjury } from './personnel.mjs'
+
+/** Actual gameplay seconds. Kickoff and restart wait for the restart planner. */
+export const PHASE_SECONDS = Object.freeze({ goal: 3, stoppage: 0.5, halftime: 5, extra: 5 })
+const defaults = { halfSeconds: 360, knockout: false, weather: 'dry', stadium: 'Harbour' }
+const kickoff = team => ({ kind: 'kickoff', team, pos: { x: 0, z: 0 } })
+
+/**
+ * @param {{matchId:string,seed:number,settings?:object,clubs:[string,string],
+ *   competition?:{firstKick?:0|1,extraKick?:0|1,shootoutKick?:0|1,subs?:number,windows?:number}}} options
+ * @returns {import('../contracts/index.mjs').State & Record<string,any>} A fresh JSON state.
+ */
+export function createMatch({ matchId, seed, settings, clubs, competition }) {
+  const config = { ...defaults, ...settings }
+  if (!Number.isFinite(config.halfSeconds) || config.halfSeconds <= 0) {
+    throw new RangeError('halfSeconds must be positive')
+  }
+  const rules = { firstKick: 0, extraKick: 0, shootoutKick: 0, subs: 5, windows: 3, ...competition }
+  return {
+    matchId, seed: seed >>> 0, tick: 0, phase: 'kickoff', period: 1, clock: 0, added: 0,
+    score: [0, 0], attack: [1, -1], settings: config, clubs: [...clubs], players: [],
+    ball: { pos: { x: 0, y: 0.11, z: 0 }, vel: { x: 0, y: 0, z: 0 }, spin: { x: 0, y: 0, z: 0 } },
+    lastTouch: null, lastRestart: null, possession: null, selected: ['', ''], nextSelected: ['', ''],
+    restart: kickoff(rules.firstKick), advantage: null, offside: null, events: [], stats: [{}, {}],
+    competition: rules, personnel: [createPersonnel(), createPersonnel()],
+    penaltyExtended: false, shootout: null, winner: null, endReason: null,
+    lifecycle: { lastTick: -1, elapsed: 0, started: false, stop: 0, stoppedAt: 0, goalIds: [] }
+  }
+}
+
+function transition(s, phase, restart = null) {
+  s.phase = phase
+  s.lifecycle.elapsed = 0
+  s.restart = restart
+  s.possession = s.advantage = s.offside = null
+}
+
+function finish(s, reason, ctx) {
+  const total = s.shootout?.score ?? s.score
+  s.winner = reason === 'minimumPlayers' || total[0] === total[1] ? null : Number(total[1] > total[0])
+  s.penaltyExtended = false
+  s.endReason = reason
+  transition(s, 'fulltime')
+  ctx.emit('fulltime', { reason, period: s.period, winner: s.winner, score: [...s.score],
+    shootout: s.shootout ? [...s.shootout.score] : null })
+}
+
+function endPeriod(s, ctx) {
+  const tied = s.score[0] === s.score[1]
+  if (s.period % 2 === 0 && !(s.settings.knockout && tied)) {
+    finish(s, 'time', ctx)
+    return
+  }
+  if (s.period === 4) {
+    transition(s, 'shootout')
+    startShootout(s, ctx)
+    return
+  }
+  if (s.phase === 'live') admitWaiting(s, ctx)
+  transition(s, s.period === 2 ? 'extra' : 'halftime')
+  ctx.emit('half', { period: s.period, clock: s.clock, added: s.added, score: [...s.score] })
+}
+
+function prepare(s, phase, restart, ctx) {
+  transition(s, phase, restart)
+  ctx.emit('restart', { team: restart.team, pos: { ...restart.pos }, reason: restart.kind,
+    restart: structuredClone(restart) })
+}
+
+function nextPeriod(s, ctx) {
+  s.period++
+  s.clock = s.added = 0
+  s.lifecycle.started = s.penaltyExtended = false
+  s.attack = s.attack.map(sign => -sign)
+  const first = s.period <= 2 ? s.competition.firstKick : s.competition.extraKick
+  prepare(s, 'kickoff', kickoff(s.period % 2 ? first : 1 - first), ctx)
+}
+
+/** Glue calls after a mutual skip. stepMatch still owns the transition and events. */
+export function endGoalHold(s) {
+  if (s.phase !== 'goal' || s.lifecycle.elapsed >= PHASE_SECONDS.goal) return false
+  s.lifecycle.elapsed = PHASE_SECONDS.goal
+  return true
+}
+
+function beginStop(s, ctx) {
+  s.lifecycle.stop++
+  s.lifecycle.stoppedAt = s.tick
+  admitWaiting(s, ctx)
+}
+
+function confirmGoal(s, decision, ctx) {
+  const { team, id, reason, playerId } = decision
+  if (id != null) s.lifecycle.goalIds.push(id)
+  s.score[team]++
+  transition(s, 'goal', kickoff(1 - team))
+  ctx.emit('goal', {
+    team, ...(playerId != null && { playerId }), pos: { ...(decision.pos ?? s.ball.pos) },
+    decision: 'goal', reason, score: [...s.score], period: s.period,
+    restart: structuredClone(s.restart)
+  })
+}
+
+/**
+ * Consume the single ruling for this tick. Glue advances tick before this call.
+ * The restart planner changes phase to live when the ball is in play.
+ * @param {ReturnType<typeof createMatch>} s
+ * @param {(import('../contracts/index.mjs').Decision & {id?:string,tick?:number,matchId?:string,
+ *   pos?:object,penaltyComplete?:boolean,shootout?:boolean,attempt?:number}) |
+ *   {type:'miss',team:0|1,shootout:true,attempt:number,reason:string} | null} decision
+ * @param {import('../contracts/index.mjs').Context} ctx
+ */
+export function stepMatch(s, decision, ctx) {
+  const m = s.lifecycle
+  if (s.tick <= m.lastTick || ['setup', 'countdown', 'fulltime'].includes(s.phase)) return
+  m.lastTick = s.tick
+  if (decision && ((decision.shootout && !s.shootout) ||
+      (decision.attempt != null && decision.attempt !== s.shootout?.attempt) ||
+      (decision.matchId != null && decision.matchId !== s.matchId) ||
+      (decision.tick != null && decision.tick !== s.tick) ||
+      (decision.type === 'goal' && (m.goalIds.includes(decision.id) || ![0, 1].includes(decision.team))))) {
+    decision = null
+  }
+
+  const live = s.phase === 'live'
+  const preparing = s.phase === 'kickoff' || s.phase === 'restart'
+  const enough = updatePersonnel(s, live || preparing || s.shootout ? decision : null, ctx)
+  if (s.shootout) {
+    if (stepShootout(s, decision, ctx)) finish(s, 'shootout', ctx)
+    return
+  }
+  if (!enough) {
+    finish(s, 'minimumPlayers', ctx)
+    return
+  }
+
+  m.elapsed += ctx.dt
+  const ready = m.elapsed + 1e-9 >= PHASE_SECONDS[s.phase]
+  if (s.phase === 'halftime' || s.phase === 'extra') {
+    if (ready) nextPeriod(s, ctx)
+    return
+  }
+
+  // Account for interruptions on both clocks, including during added time.
+  // Never charge an opening kick or a celebration after the period expired.
+  const length = s.period <= 2 ? 2700 : 900
+  const expired = () => s.clock - s.added >= length - 1e-8
+  if (live) m.started = true
+  if (m.started && !expired()) {
+    const delta = ctx.dt * 2700 / s.settings.halfSeconds
+    s.clock += delta
+    if (!live) s.added += delta
+    if (expired()) s.clock = length + s.added
+  }
+
+  if (preparing && decision?.type === 'restart' && decision.restart) {
+    // Referee-ordered turnover or retake before the ball became live.
+    prepare(s, 'restart', structuredClone(decision.restart), ctx)
+    return
+  }
+  if (!live) {
+    if (s.phase === 'goal' && ready) {
+      if (expired()) endPeriod(s, ctx)
+      else prepare(s, 'kickoff', s.restart, ctx)
+    } else if (s.phase === 'stoppage' && ready) {
+      prepare(s, 'restart', s.restart, ctx)
+    }
+    return
+  }
+
+  s.restart = null
+  if (decision?.type === 'goal') {
+    s.penaltyExtended = false
+    beginStop(s, ctx)
+    confirmGoal(s, decision, ctx)
+    return
+  }
+
+  // Advantage may carry a provisional restart for a later recall.
+  const restart = decision?.type === 'restart' || decision?.type === 'card' ? decision.restart : null
+  if (expired()) {
+    // At time a penalty must be taken, including any referee-ordered retake.
+    if (restart?.kind === 'penalty') s.penaltyExtended = true
+    else if (!s.penaltyExtended || restart || decision?.penaltyComplete) {
+      s.penaltyExtended = false
+      endPeriod(s, ctx)
+      return
+    }
+  }
+  if (restart) {
+    beginStop(s, ctx)
+    transition(s, 'stoppage', structuredClone(restart))
+    ctx.emit('whistle', {
+      decision: decision.type, team: decision.team, reason: decision.reason,
+      ...(decision.playerId != null && { playerId: decision.playerId }),
+      pos: { ...(decision.pos ?? restart.pos) }, restart: structuredClone(restart)
+    })
+  }
+}

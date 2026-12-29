@@ -1,0 +1,441 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createMatch, stepMatch, substitute, recordInjury, endGoalHold, PHASE_SECONDS } from '../match/index.mjs'
+
+const dt = 1 / 60
+const ids = ['CBA', 'VGR']
+const clubs = ids.map((id, team) => ({
+  id, captain: id + 1,
+  players: Array.from({ length: 20 }, (_, i) => ({
+    id: id + i, team, number: i + 1, position: i ? 'MF' : 'GK', role: i ? 'CM' : 'GK',
+    attributes: { pace: 70 + i }
+  }))
+}))
+const goal = team => ({ type: 'goal', team, reason: 'crossed', playerId: ids[team] + 1 })
+const foul = (kind = 'direct') => ({ type: 'restart', team: 1, reason: 'trip',
+  playerId: 'CBA3', restart: { kind, team: 1, pos: { x: 4, z: 2 } } })
+
+function fixture(settings = { halfSeconds: 15 }, matchId = 'm1', competition) {
+  const s = createMatch({ matchId, seed: 42, clubs: ids, settings, competition })
+  assert.deepEqual(s.players, [])
+  s.players = clubs.flatMap(({ players }) => players.slice(0, 11).map(p => ({
+    ...p, pos: { x: 1, z: 0 }, home: { x: 1, z: 0 }, vel: { x: 0, z: 0 },
+    facing: { x: p.team ? -1 : 1, z: 0 }, stamina: 1, balance: 1, stride: 0, recovery: 0,
+    yellow: 0, red: false
+  })))
+  return s
+}
+
+function context(s) {
+  return { dt, clubs, emit(type, data) {
+    const event = { type, tick: s.tick, id: s.matchId + ':' + s.events.length, ...data }
+    s.events.push(event)
+    return event
+  } }
+}
+
+function tick(s, decision = null) {
+  s.tick++
+  stepMatch(s, decision, context(s))
+}
+
+function wait(s, ticks) {
+  for (let i = 0; i < ticks; i++) tick(s)
+}
+
+function take(s) {
+  assert.ok(['kickoff', 'restart', 'shootout'].includes(s.phase))
+  s.lastRestart = { ...s.restart, tick: s.tick + 1, t: 0, otherTouched: false }
+  s.restart = null
+  if (s.phase !== 'shootout') s.phase = 'live'
+}
+
+test('loopback match and rematch at 15s per half, one goal per ruling, no leaked state', () => {
+  const settings = { halfSeconds: 15 }
+  const first = fixture(settings)
+  const clean = structuredClone(first)
+  const play = (s, team) => {
+    assert.equal(s.restart.team, 0)
+    wait(s, 30)
+    assert.equal(s.clock, 0)
+    take(s)
+    wait(s, 99)
+    const ruling = { ...goal(team), id: 'g1' }
+    tick(s, ruling)
+    stepMatch(s, ruling, context(s))
+    assert.equal(s.phase, 'goal')
+    for (let i = 0; i < 180; i++) tick(s, ruling)
+    assert.equal(s.phase, 'kickoff')
+    assert.equal(s.restart.team, 1 - team)
+    assert.equal(s.added, 540)
+    assert.equal(s.clock, 840)
+    take(s)
+    tick(s, ruling)
+    wait(s, 799)
+    assert.equal(s.phase, 'halftime')
+    assert.equal(s.clock, 2700 + s.added)
+    assert.deepEqual(s.attack, [1, -1])
+    wait(s, 300)
+    assert.deepEqual(s.attack, [-1, 1])
+    assert.equal(s.period, 2)
+    assert.equal(s.restart.team, 1)
+    assert.equal(s.added, 0)
+    assert.equal(s.clock, 0)
+    take(s)
+    wait(s, 900)
+    assert.equal(s.phase, 'fulltime')
+    assert.equal(s.clock, 2700)
+    tick(s, goal(1 - team))
+    assert.equal(s.winner, team)
+    assert.equal(s.events.filter(e => e.type === 'goal').length, 1)
+    assert.equal(s.events.filter(e => e.type === 'fulltime').length, 1)
+    assert.deepEqual(s.score, team ? [0, 1] : [1, 0])
+    assert.deepEqual(JSON.parse(JSON.stringify(s)), s)
+  }
+  play(first, 0)
+  first.stats[0].shots = 17
+  first.settings.weather = 'wet'
+  first.clubs.reverse()
+  const before = structuredClone(first)
+  const rematch = fixture(settings, 'm2')
+  assert.deepEqual(rematch, { ...clean, matchId: 'm2' })
+  play(rematch, 1)
+  assert.deepEqual(first, before)
+  assert.ok(rematch.events.every(e => e.id.startsWith('m2:')))
+})
+
+test('setup and countdown owned by host, default clock and phase durations, no tick ownership', () => {
+  const s = fixture({})
+  assert.equal(s.settings.halfSeconds, 360)
+  assert.deepEqual(PHASE_SECONDS, { goal: 3, stoppage: 0.5, halftime: 5, extra: 5 })
+  for (const phase of ['setup', 'countdown']) {
+    s.phase = phase
+    tick(s, goal(0))
+    assert.equal(s.phase, phase)
+  }
+  s.phase = 'kickoff'
+  take(s)
+  wait(s, 60)
+  assert.equal(s.tick, 62)
+  assert.equal(s.clock, 7.5)
+  assert.deepEqual(s.score, [0, 0])
+  assert.throws(() => fixture({ halfSeconds: 0 }), RangeError)
+})
+
+test('one restart decision, dead time, delayed turnover, no scoring from stale or non-live rulings', () => {
+  const s = fixture()
+  take(s)
+  s.offside = s.advantage = { team: 0 }
+  const d = foul('throw')
+  tick(s, d)
+  d.restart.pos.x = 95
+  assert.equal(s.restart.pos.x, 4)
+  assert.equal(s.offside, null)
+  assert.equal(s.advantage, null)
+  assert.equal(s.events[0].reason, 'trip')
+  assert.equal(s.events[0].tick, 1)
+  assert.equal(s.phase, 'stoppage')
+  tick(s, goal(1))
+  wait(s, 29)
+  assert.equal(s.phase, 'restart')
+  assert.equal(s.added, 90)
+  tick(s, { ...foul('throw'), restart: { kind: 'throw', team: 0, pos: { x: 4, z: 2 } } })
+  assert.equal(s.restart.team, 0)
+  take(s)
+  tick(s, { ...goal(1), matchId: 'm0' })
+  tick(s, { ...goal(1), tick: 1 })
+  tick(s, { ...goal(0), shootout: true, attempt: 1 })
+  assert.deepEqual(s.score, [0, 0])
+  tick(s, goal(1))
+  assert.deepEqual(s.score, [0, 1])
+  assert.equal(s.events[0].restart.pos.x, 4)
+})
+
+test('last-tick penalty, retake, then goal counts before interval with no phantom kickoff', () => {
+  const s = fixture({ halfSeconds: 1 })
+  take(s)
+  wait(s, 59)
+  for (let i = 0; i < 2; i++) {
+    tick(s, foul('penalty'))
+    assert.equal(s.penaltyExtended, true)
+    wait(s, 30)
+    take(s)
+    wait(s, 5)
+    assert.equal(s.phase, 'live')
+    assert.equal(s.clock, 2700)
+  }
+  tick(s, { ...goal(1), penaltyComplete: true })
+  assert.equal(s.penaltyExtended, false)
+  wait(s, 180)
+  assert.deepEqual(s.score, [0, 1])
+  assert.equal(s.phase, 'halftime')
+  assert.equal(s.restart, null)
+  wait(s, 300)
+  take(s)
+  wait(s, 59)
+  tick(s, goal(0))
+  wait(s, 180)
+  assert.equal(s.phase, 'fulltime')
+  assert.equal(s.winner, null)
+})
+
+function knockout() {
+  const s = fixture({ halfSeconds: 1, knockout: true }, 'cup', { extraKick: 1 })
+  s.players[1].red = true
+  s.players[2].yellow = 1
+  for (const period of [1, 2, 3, 4]) {
+    assert.equal(s.period, period)
+    assert.equal(s.restart.team, [0, 1, 1, 0][period - 1])
+    take(s)
+    wait(s, period <= 2 ? 60 : 20)
+    assert.equal(s.clock, period <= 2 ? 2700 : 900)
+    assert.equal(s.phase, ['halftime', 'extra', 'halftime', 'shootout'][period - 1])
+    if (period !== 4) wait(s, 300)
+  }
+  assert.equal(s.players[2].yellow, 0)
+  assert.equal(s.shootout.eligible[1].length, 10)
+  assert.equal(s.shootout.excluded[1].length, 1)
+  assert.ok(!s.shootout.eligible[0].includes('CBA1'))
+  return s
+}
+
+function kick(s, type) {
+  const { team, attempt, takerId } = s.shootout
+  assert.deepEqual(s.restart, { kind: 'penalty', team, takerId, pos: { x: 41.5, z: 0 } })
+  take(s)
+  tick(s)
+  const d = { type, team, shootout: true, attempt, reason: type === 'goal' ? 'crossed' : 'saved' }
+  tick(s, d)
+  tick(s, d)
+  assert.equal(s.shootout.kicks.length, attempt)
+  assert.deepEqual(s.score, [0, 0])
+  return takerId
+}
+
+test('C11/C12 shootout, retake, stale and wrong-team results, early mathematical elimination', () => {
+  const s = knockout()
+  const first = s.shootout.takerId
+  take(s)
+  tick(s, { ...goal(1), shootout: true, attempt: 1 })
+  tick(s, goal(0))
+  tick(s, foul('penalty'))
+  assert.equal(s.shootout.attempt, 1)
+  assert.equal(s.restart.takerId, first)
+  for (let i = 0; i < 3; i++) {
+    kick(s, 'goal')
+    assert.equal(s.phase, 'shootout')
+    kick(s, 'miss')
+  }
+  assert.equal(s.phase, 'fulltime')
+  assert.equal(s.winner, 0)
+  assert.deepEqual(s.shootout.score, [3, 0])
+  assert.equal(s.events.filter(e => e.type === 'goal').length, 0)
+})
+
+test('eligible rotation, replay from JSON, sudden death only after equal kicks', () => {
+  const s = JSON.parse(JSON.stringify(knockout()))
+  const order = [[], []]
+  for (let i = 0; i < 10; i++) {
+    for (const team of [0, 1]) order[team].push(kick(s, 'goal'))
+  }
+  assert.equal(new Set(order.flat()).size, 20)
+  assert.equal(kick(s, 'miss'), order[0][0])
+  assert.equal(s.phase, 'shootout')
+  assert.equal(kick(s, 'goal'), order[1][0])
+  assert.equal(s.phase, 'fulltime')
+  assert.equal(s.winner, 1)
+  assert.deepEqual(s.shootout.score, [10, 11])
+})
+
+test('dismissals during shootout equalise both sides even below seven', () => {
+  const s = knockout()
+  for (const p of s.players.slice(2, 6)) p.red = true
+  tick(s)
+  assert.deepEqual(s.shootout.eligible.map(a => a.length), [6, 6])
+  assert.equal(s.phase, 'shootout')
+  assert.ok(!s.players.find(p => p.id === s.restart.takerId).red)
+})
+
+test('mutual replay skip uses actual elapsed interruption and preserves end-of-period decision', () => {
+  const s = fixture({ halfSeconds: 1 })
+  assert.equal(endGoalHold(s), false)
+  take(s)
+  tick(s, goal(1))
+  wait(s, 9)
+  assert.equal(endGoalHold(s), true)
+  assert.equal(endGoalHold(s), false)
+  tick(s)
+  assert.equal(s.phase, 'kickoff')
+  assert.equal(s.restart.team, 0)
+  assert.equal(s.added, 450)
+  take(s)
+  wait(s, 58)
+  tick(s, goal(1))
+  endGoalHold(s)
+  tick(s)
+  assert.equal(s.phase, 'halftime')
+  assert.equal(s.restart, null)
+  assert.deepEqual(s.score, [0, 2])
+})
+
+test('shootout requires an active kick, accepts same-tick result and rejects duplicate next tick', () => {
+  const s = knockout()
+  const d = { type: 'goal', team: 0, attempt: 1, shootout: true, reason: 'crossed' }
+  tick(s, d)
+  assert.deepEqual(s.shootout.score, [0, 0])
+  take(s)
+  tick(s, d)
+  assert.deepEqual(s.shootout.score, [1, 0])
+  take(s)
+  tick(s, d)
+  assert.equal(s.restart, null)
+  assert.deepEqual(s.shootout.score, [1, 0])
+  tick(s, { ...foul('penalty'), attempt: 2 })
+  assert.equal(s.restart.takerId, s.shootout.takerId)
+  assert.equal(s.shootout.attempt, 2)
+})
+
+const sub = (s, out, incoming, signal) =>
+  substitute(s, 0, 'CBA' + out, 'CBA' + incoming, { ...context(s), substitutionSignal: signal })
+
+test('five subs, three opportunities, grouped changes, separate interval and personnel reset', () => {
+  const s = fixture({ halfSeconds: 1 })
+  assert.equal(sub(s, 1, 11).ok, false)
+  take(s)
+  assert.equal(sub(s, 1, 11).ok, false)
+  tick(s, foul())
+  assert.equal(s.personnel[0].captain, 'CBA1')
+  assert.ok(recordInjury(s, { playerId: 'CBA1', reason: 'ankle' }))
+  s.selected[0] = 'CBA1'
+  s.restart.takerId = 'CBA1'
+  assert.equal(sub(s, 1, 11).ok, true)
+  assert.equal(s.selected[0], 'CBA11')
+  assert.equal(s.players[1].id, 'CBA11')
+  assert.equal(s.restart.takerId, undefined)
+  assert.notEqual(s.personnel[0].captain, 'CBA1')
+  assert.equal(sub(s, 2, 1).ok, false)
+  assert.equal(substitute(s, 0, 'CBA2', 'VGR14', context(s)).ok, false)
+  wait(s, 30)
+  assert.equal(sub(s, 2, 12).ok, true)
+  assert.equal(s.personnel[0].opportunities, 1)
+  for (const i of [3, 4, 5]) {
+    take(s)
+    tick(s, foul())
+    assert.equal(sub(s, i, 10 + i).ok, i < 5)
+    wait(s, 30)
+  }
+  assert.equal(s.personnel[0].opportunities, 3)
+  take(s)
+  wait(s, 56)
+  assert.equal(s.phase, 'halftime')
+  assert.equal(sub(s, 5, 15).ok, true)
+  assert.equal(sub(s, 6, 16).reason, 'subLimit')
+  assert.equal(s.personnel[0].used, 5)
+  assert.equal(s.personnel[0].opportunities, 3)
+  assert.equal(s.events.filter(e => e.type === 'sub').length, 5)
+  assert.equal(s.personnel[0].injuries[0].playerId, 'CBA1')
+  assert.equal(fixture().personnel[0].used, 0)
+})
+
+test('ten-second boundary, referee exceptions, locked late entry after 60 running seconds', () => {
+  const s = fixture({})
+  take(s)
+  tick(s, foul())
+  const signal = { tick: s.tick }
+  wait(s, 600)
+  assert.ok(sub(s, 1, 11, signal).ok)
+  wait(s, 1)
+  assert.ok(sub(s, 2, 12, { ...signal, exception: 'injury' }).ok)
+  assert.ok(sub(s, 3, 13, { ...signal, exception: 'safety' }).ok)
+  assert.ok(sub(s, 4, 14, signal).ok)
+  assert.equal(sub(s, 5, 14).ok, false)
+  assert.equal(s.players.length, 21)
+  assert.equal(s.personnel[0].waiting.length, 1)
+  wait(s, 120)
+  take(s)
+  wait(s, 3598)
+  tick(s, foul())
+  assert.equal(s.players.length, 21)
+  wait(s, 30)
+  assert.equal(s.players.length, 21)
+  take(s)
+  tick(s, foul())
+  assert.equal(s.players.length, 22)
+  assert.equal(s.personnel[0].waiting.length, 0)
+  assert.equal(s.players.filter(p => p.id === 'CBA14').length, 1)
+  assert.equal(s.events.filter(e => e.type === 'sub').length, 4)
+})
+
+test('cards, captain succession, no replacement of dismissed players, minimum seven', () => {
+  const s = fixture()
+  take(s)
+  const caution = { type: 'card', team: 0, reason: 'reckless',
+    cards: [{ playerId: 'CBA1', color: 'yellow', reason: 'reckless' }] }
+  s.players[1].yellow = 1 // Already applied by referee on this tick
+  tick(s, caution)
+  assert.equal(s.players[1].red, false)
+  tick(s, { ...foul(), cards: caution.cards })
+  assert.equal(s.players[1].red, true)
+  assert.notEqual(s.personnel[0].captain, 'CBA1')
+  assert.equal(sub(s, 1, 11).ok, false)
+  wait(s, 30)
+  take(s)
+  for (const i of [2, 3, 4, 5]) {
+    assert.equal(s.phase, 'live')
+    tick(s, { type: 'card', team: 0, reason: 'red',
+      cards: [{ playerId: 'CBA' + i, color: 'red', reason: 'violent' }] })
+  }
+  assert.equal(s.phase, 'fulltime')
+  assert.equal(s.endReason, 'minimumPlayers')
+  assert.equal(s.winner, null)
+  assert.equal(s.personnel[0].dismissed.length, 5)
+})
+
+test('provisional restart does not stop advantage, recall stops once', () => {
+  const s = fixture()
+  take(s)
+  tick(s, { ...foul(), type: 'advantage' })
+  assert.equal(s.phase, 'live')
+  assert.equal(s.restart, null)
+  tick(s, foul())
+  assert.equal(s.phase, 'stoppage')
+  assert.equal(s.events.filter(e => e.type === 'whistle').length, 1)
+})
+
+test('knockout lead after first extra period still requires second, then no shootout', () => {
+  const s = fixture({ halfSeconds: 1, knockout: true })
+  for (let i = 0; i < 2; i++) {
+    take(s)
+    wait(s, 360)
+  }
+  take(s)
+  tick(s, goal(0))
+  wait(s, 180)
+  take(s)
+  wait(s, 19)
+  assert.equal(s.phase, 'halftime')
+  wait(s, 300)
+  take(s)
+  wait(s, 20)
+  assert.equal(s.period, 4)
+  assert.equal(s.phase, 'fulltime')
+  assert.equal(s.winner, 0)
+  assert.equal(s.shootout, null)
+})
+
+test('extended penalty stays active on a rebound and ends with a secure catch', () => {
+  const s = fixture({ halfSeconds: 1 })
+  take(s)
+  wait(s, 59)
+  tick(s, foul('penalty'))
+  assert.equal(s.penaltyExtended, true)
+  wait(s, 30)
+  take(s)
+  tick(s, { type: 'play', team: 1, reason: 'post' })
+  assert.equal(s.penaltyExtended, true)
+  assert.equal(s.phase, 'live')
+  tick(s, { type: 'play', team: 1, reason: 'caught', penaltyComplete: true })
+  assert.equal(s.phase, 'halftime')
+  assert.equal(s.penaltyExtended, false)
+  assert.deepEqual(s.score, [0, 0])
+})

@@ -1,31 +1,48 @@
+import { bodyUV } from './surface.mjs'
+
 /**
  * Loft horizontal sections in bind space. Each section is
  * [height, half width, half depth, forward offset?, lateral offset?].
  * Distances are fractions of stature until the final vertex write.
  */
-export function surface(THREE, joints, height) {
+export function surface(THREE, joints, height, distant) {
   const positions = [], colors = [], uv = [], indices = [], weights = [], bones = []
   const seams = []
   const boneIndex = new Map(Object.keys(joints).map((name, i) => [name, i]))
   const palette = new Map()
   let shirtStart
 
-  function vertex(x, y, z, tint, bind, u = 0, v = 0) {
+  function vertex(x, y, z, tint, bind, u, v, tile, shade = 1) {
     if (!palette.has(tint)) palette.set(tint, new THREE.Color(tint))
     const color = palette.get(tint)
-    colors.push(color.r, color.g, color.b)
+    colors.push(color.r * shade, color.g * shade, color.b * shade)
     positions.push(x * height, y * height, z * height)
-    uv.push(u, v)
+    if (tile) bodyUV(uv, tile, u, v)
+    else uv.push(u, v)
     const influence = typeof bind === 'function' ? bind(y, x, z) : bind
     const [a, b = a, t = 0] = typeof influence === 'string' ? [influence] : influence
     bones.push(boneIndex.get(a), boneIndex.get(b), 0, 0)
     weights.push(1 - t, t, 0, 0)
   }
 
-  function loft(center, rows, color, bind, { sides = 10, shape, shirt = false } = {}) {
+  // The MakeHuman patches share the same index and skin buffers as the kit.
+  function patch({ points, triangles }, sign, bind, fit) {
     const start = positions.length / 3
+    for (let i = 0; i < points.length; i += 3) {
+      const p = fit(points[i] / 1e5, points[i + 1] / 1e5, points[i + 2] / 1e5)
+      vertex(sign * p.x, p.y, p.z, p.color, bind, p.u, p.v, p.tile ?? 'skin', p.shade)
+    }
+    for (let i = 0; i < triangles.length; i += 3) {
+      const a = triangles[i], b = triangles[i + 1], c = triangles[i + 2]
+      indices.push(start + a, start + (sign > 0 ? b : c), start + (sign > 0 ? c : b))
+    }
+  }
+
+  function loft(center, rows, color, bind, { sides = 10, shape, shirt = false, tile = 'fabric' } = {}) {
+    const start = positions.length / 3
+    if (distant) sides = shirt ? 12 : sides > 10 ? 8 : 6
     if (shirt) shirtStart = indices.length
-    const stride = shirt ? sides + 1 : sides
+    const stride = sides + 1
     for (const [j, [y, rx, rz, z = 0, x = 0]] of rows.entries()) {
       const row = start + j * stride
       for (let i = 0; i < stride; i++) {
@@ -34,13 +51,13 @@ export function surface(THREE, joints, height) {
         const point = { x: center + x + rx * dx, y, z: z + rz * dz, color }
         shape?.(point, dx, dz, j)
         const v = (y - rows[0][0]) / (rows.at(-1)[0] - rows[0][0])
-        vertex(point.x, point.y, point.z, point.color, bind, i / sides, v)
+        vertex(point.x, point.y, point.z, point.color, bind, i / sides, v, shirt ? null : tile, point.shade)
         if (j && i < sides) {
-          const a = row + i, b = row + (i + 1) % stride
+          const a = row + i, b = row + i + 1
           indices.push(a - stride, b - stride, a, a, b - stride, b)
         }
       }
-      if (shirt) seams.push([row, row + sides])
+      seams.push([row, row + sides])
     }
     // Duplicate the perimeter for flat end caps, keeping side normals smooth.
     for (const top of [false, true]) {
@@ -59,10 +76,10 @@ export function surface(THREE, joints, height) {
   }
 
   /** Small rounded features, e.g. ears and brows. */
-  function oval(bind, color, x, y, z, w, h, d, sides = 8) {
+  function oval(bind, color, x, y, z, w, h, d, sides = 8, tile = 'skin') {
     loft(x, [
       [y - h, w * .35, d * .35, z], [y, w, d, z], [y + h, w * .35, d * .35, z]
-    ], color, bind, { sides })
+    ], color, bind, { sides, tile })
   }
 
   function finish() {
@@ -85,5 +102,5 @@ export function surface(THREE, joints, height) {
     geometry.addGroup(shirtStart, indices.length - shirtStart, 1)
     return geometry
   }
-  return { loft, oval, finish }
+  return { loft, oval, patch, finish, distant }
 }

@@ -1,4 +1,5 @@
 import { athleteGeometry } from './body.mjs'
+import { acquireSurface } from './surface.mjs'
 import { fallbackShirt } from './shirt.mjs'
 
 /**
@@ -13,10 +14,15 @@ import { fallbackShirt } from './shirt.mjs'
  * Pass B09's shirt atlas as texture (front left half, back right half,
  * v=0 hem, v=1 shoulders). The caller retains ownership of that texture.
  * @param {typeof import('three')} THREE
- * @param {{player:import('../contracts/index.mjs').RosterPlayer, club:import('../contracts/index.mjs').Club, kit?:import('../contracts/index.mjs').Kit, texture?:import('three').Texture}} options
+ * @param {object} options
+ * @param {import('../contracts/index.mjs').RosterPlayer} options.player
+ * @param {import('../contracts/index.mjs').Club} options.club
+ * @param {import('../contracts/index.mjs').Kit} [options.kit]
+ * @param {import('three').Texture} [options.texture]
+ * @param {{normalMap:import('three').Texture, roughnessMap:import('three').Texture}} [options.surface] Shared, caller-owned B09 kitSurface.
  */
-export function createAthlete(THREE, { player, club, kit, texture }) {
-  const root = new THREE.Group()
+export function createAthlete(THREE, { player, club, kit, texture, surface }) {
+  const root = new THREE.LOD()
   const { id, number, shirtName, height } = player
   root.name = id
   root.userData = { playerId: id, clubId: club.id, number, shirtName, height }
@@ -51,18 +57,29 @@ export function createAthlete(THREE, { player, club, kit, texture }) {
   kit ??= player.position === 'GK' ? club.keeper : club.home
   const geometry = athleteGeometry(THREE, joints, player, kit, id === club.captain)
   const map = texture ?? fallbackShirt(THREE, player, kit)
+  const detail = acquireSurface(THREE, surface)
   const materials = [
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .8 }),
-    new THREE.MeshStandardMaterial({ map, roughness: .94 })
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, ...detail.body }),
+    new THREE.MeshStandardMaterial({
+      map, roughness: .94, metalness: 0, normalScale: new THREE.Vector2(.55, .55),
+      normalMap: detail.shirt.normalMap, roughnessMap: detail.shirt.roughnessMap
+    })
   ]
-  const mesh = new THREE.SkinnedMesh(geometry, materials)
-  mesh.name = id + '-body'
-  mesh.castShadow = mesh.receiveShadow = true
-  root.add(mesh)
+  // The broadcast camera stays beyond this switch. Both meshes follow the
+  // same skeleton, and only the active level submits its two material groups.
   const skeleton = new THREE.Skeleton(Object.values(joints))
-  mesh.bind(skeleton)
-  // Include a fully extended reach in the culling volume even after a dive.
-  mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .53 * height, 0), height)
+  const distant = athleteGeometry(THREE, joints, player, kit, id === club.captain, true)
+  for (const shape of [geometry, distant]) {
+    const mesh = new THREE.SkinnedMesh(shape, materials)
+    const far = shape === distant
+    mesh.name = id + (far ? '-broadcast' : '-body')
+    mesh.visible = !far
+    mesh.castShadow = mesh.receiveShadow = true
+    mesh.bind(skeleton)
+    // Include a fully extended reach in the culling volume even after a dive.
+    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .53 * height, 0), height)
+    root.addLevel(mesh, far ? 32 : 0, .12)
+  }
 
   let disposed = false
   function dispose() {
@@ -71,7 +88,9 @@ export function createAthlete(THREE, { player, club, kit, texture }) {
     root.removeFromParent()
     skeleton.dispose()
     geometry.dispose()
+    distant.dispose()
     for (const material of materials) material.dispose()
+    detail.release()
     if (!texture) map.dispose()
   }
   return { root, joints, dispose }

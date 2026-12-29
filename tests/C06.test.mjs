@@ -757,3 +757,66 @@ test('low left parry at tick 183 with supplied C08 intercept and fractional touc
     assert.ok(gap < .015 && step < .26)
   }
 })
+
+// A wrist can stay inside the travel bound even when a rotating glove tip
+// does not. Track the same weighted vertices on both meshes through the save.
+function gloveProbe(mesh) {
+  const {skinIndex, skinWeight} = mesh.geometry.attributes
+  const samples = []
+  for (let i = 0; i < skinIndex.count; i++) {
+    for (let j = 0; j < skinIndex.itemSize; j++) {
+      if (!skinWeight.getComponent(i,j)) continue
+      const bone = mesh.skeleton.bones[skinIndex.getComponent(i,j)]
+      if (!bone.name.endsWith('Hand')) continue
+      samples.push({i,previous:vector()})
+      break
+    }
+  }
+  assert.ok(samples.length > 0)
+  const v = vector()
+  let last
+  return tick => {
+    let peak = 0
+    for (const {i,previous} of samples) {
+      mesh.getVertexPosition(i,v).applyMatrix4(mesh.matrixWorld)
+      if (last !== undefined) peak = Math.max(peak,v.distanceTo(previous)/(tick-last))
+      previous.copy(v)
+    }
+    last = tick
+    return peak
+  }
+}
+
+test('live curved shot keeps both skinned gloves continuous through the left parry', async t => {
+  const {playCurvedShot} = await import('../sim-qa/opening.mjs')
+  for (const hz of [30,60,120]) {
+    let model, probes, impact
+    const frames = []
+    const {save} = await playCurvedShot(42,(_,s) => {
+      if (hz === 30 && !(s.tick%2)) return
+      const p = s.players.find(q => q.id === 'VGR-ave')
+      if (!model) {
+        model = modelFor(p)
+        probes = surfaces(model.root).map(gloveProbe)
+        t.after(() => model.dispose())
+      }
+      model.draw(s,hz)
+      const steps = probes.map(probe => probe(s.tick))
+      frames.push({tick:s.tick,steps})
+      if (s.lastTouch?.tick === s.tick && s.lastTouch.save) {
+        const point = s.lastTouch.pos
+        impact = surfaces(model.root).map(mesh => {
+          const left = skinGap(mesh,['leftHand'],point)
+          assert.ok(left < skinGap(mesh,['rightHand'],point))
+          return left-.11
+        })
+      }
+    })
+    assert.equal(save?.kind,'parry')
+    assert.ok(impact && impact.every(gap => Math.abs(gap) <= .025))
+    const near = frames.filter(f => f.tick >= save.tick-4 && f.tick <= save.tick)
+    const peaks = probes.map((_,k) => Math.max(...near.map(f => f.steps[k])))
+    t.diagnostic(`${hz} Hz, parry ${save.tick}, gap ${impact.map(x=>x.toFixed(5))} m, peak glove step ${peaks.map(x=>x.toFixed(5))} m/tick`)
+    assert.ok(peaks.every(step => step <= .26))
+  }
+})

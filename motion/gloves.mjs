@@ -54,7 +54,10 @@ export function createGloves(THREE, root, joints) {
       const intercept = p.keeper?.target
       if (tracking && !held && !save && intercept && intercept.t > 0) {
         lead.copy(intercept).sub(glove).clampLength(0,.08)
-        glove.addScaledVector(lead,smooth((.3-intercept.t)/.26))
+        // Ease the forecast out as the physical glove catches up. The
+        // predicted ball path can run behind the committed dive.
+        const anticipation = smooth((.3-intercept.t)/.18) * smooth(intercept.t/.15)
+        glove.addScaledVector(lead,anticipation)
       }
       if ((!touch && (driving || bank < .01)) || !near) {
         near = p.keeper ? -Math.sign((glove.z-p.pos.z)*goalSign) : 0
@@ -67,8 +70,9 @@ export function createGloves(THREE, root, joints) {
         // their impact normal once, before the glove recoils.
         if (contactTick !== tick || contactTick == null) {
           contactTick = tick
-          paired.z -= near*goalSign*.11
-          normal.subVectors(paired,point).normalize()
+          lead.copy(paired)
+          lead.z -= near*goalSign*.11
+          normal.subVectors(lead,point).normalize()
           hit.copy(point).addScaledVector(normal,.11)
         }
         surface.lerp(hit,touch)
@@ -101,7 +105,10 @@ export function createGloves(THREE, root, joints) {
     // Include half the glove length in the distal segment.
     const extend = sign === near ? Math.max(touch, pose.dive) : 0
     const b = hand.position.length() * (1.29-.29*extend)
-    direction.copy(glove)
+    // Only the leading glove intercepts a one-handed parry. Keep the
+    // other wrist on C08's paired trajectory while the torso follows through.
+    const trailing = touch && near && sign !== near
+    direction.copy(trailing ? paired : glove)
     direction.x += sign * .125 * Math.cos(yaw)
     direction.z -= sign * .125 * Math.sin(yaw)
     if (extend) {

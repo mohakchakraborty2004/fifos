@@ -174,6 +174,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {Touch[]} touches
  * @property {object[]} evidence
  * @property {V3} prevBall
+ * @property {Touch|null} [prevLastTouch] Last touch before physics, explicitly null if none. Older contexts may omit it.
  * @property {{pos:V3,t:number}[]} path
  * @property {Club[]} clubs
  */

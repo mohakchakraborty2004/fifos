@@ -25,6 +25,7 @@ function context(s) {
   return {
     tick:s.tick, dt: DT, clubs, substitute, disciplineEnabled:true, commands: Object.create(null),
     contacts: [], touches: [], evidence: [], path: [], prevBall: {...s.ball.pos},
+    prevLastTouch: structuredClone(s.lastTouch ?? null),
     rng() {
       n = (Math.imul(n, 1664525) + 1013904223) >>> 0
       return n / 4294967296
@@ -60,7 +61,7 @@ export function create({matchId, seed, settings, clubs:ids, room, lineups}) {
   return s
 }
 
-function route(s, inputs, connected, ctx) {
+function route(s, inputs, connected, carry, ctx) {
   const previous = [...s.selected]
   const active = sides.map(i => connected[i] && inputs[i]?.matchId === s.matchId ? inputs[i] : null)
   selectPlayers(s, active, ctx)
@@ -73,16 +74,24 @@ function route(s, inputs, connected, ctx) {
     }
     if (!connected[team] || !id) continue
     // B05 validates wire tick and sequence. Apply the accepted edge on its consumption tick.
-    ctx.commands[id] = active[team] ? {...active[team], tick:s.tick} : {
-      matchId:s.matchId,tick:s.tick,seq:0,move:{x:0,z:0},aim:{x:0,z:0},action:'none',
-      edge:'hold',held:0,sprint:false,shield:false,assist:0.5
+    if (active[team]) {
+      ctx.commands[id] = {...active[team],tick:s.tick}
+      continue
+    }
+    // C13 can change control in this very tick. Only bridge movement for
+    // the same player, never selection, action edges or a restart charge.
+    const gap = s.phase === 'live' && inputs[team] == null && id === previous[team] &&
+      carry?.[team]?.playerId === id ? carry[team] : null
+    ctx.commands[id] = {
+      matchId:s.matchId,tick:s.tick,seq:0,move:gap?.move ?? {x:0,z:0},aim:{x:0,z:0},action:'none',
+      edge:'hold',held:0,sprint:gap?.sprint ?? false,shield:false,assist:0.5
     }
   }
 }
 
-function play(s, inputs, connected, ctx) {
+function play(s, inputs, connected, carry, ctx) {
   prepareRestart(s,ctx)
-  route(s,inputs,connected,ctx)
+  route(s,inputs,connected,carry,ctx)
   planAI(s,ctx)
   planKeepers(s,ctx)
   for (const p of s.players) if (!p.red) movePlayer(p,ctx.commands[p.id],ctx)
@@ -99,8 +108,13 @@ function play(s, inputs, connected, ctx) {
   updatePossession(s,ctx)
 }
 
-/** Advance one 60 Hz tick in place. Null means idle for a connected seat. */
-export function step(s, inputs = [null,null], connected = [true,true]) {
+/** Advance one 60 Hz tick in place. A connected null input defaults to idle.
+ * @param {import('../contracts/index.mjs').State} s
+ * @param {(import('../contracts/index.mjs').Command|null)[]} [inputs]
+ * @param {boolean[]} [connected]
+ * @param {({playerId:string,move:import('../contracts/index.mjs').V2,sprint:boolean}|null)[]} [carry] Host only.
+ */
+export function step(s, inputs = [null,null], connected = [true,true], carry) {
   if (s.phase === 'fulltime') return
   s.tick++
   // Dismissed players and dead ticks bypass movement. Expire the visual
@@ -123,7 +137,7 @@ export function step(s, inputs = [null,null], connected = [true,true]) {
   }
   const ctx = context(s)
   const period = s.period
-  if (['live','kickoff','restart','shootout'].includes(s.phase)) play(s,inputs,connected,ctx)
+  if (['live','kickoff','restart','shootout'].includes(s.phase)) play(s,inputs,connected,carry,ctx)
   else if (s.phase === 'goal') stepBall(s,ctx) // The shot can still reach the net.
   const offside = evaluateOffside(s,ctx)
   const foul = evaluateFouls(s,ctx)

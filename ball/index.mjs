@@ -7,6 +7,7 @@ import { pitch } from '../pitch/index.mjs'
 /** @typedef {{a:V3,b:V3,radius:number}} Segment */
 /** @typedef {{lo:V3,hi:V3,part:string,radius:number,type:'post'|'net'}} Surface */
 
+/** @typedef {import('../contracts/index.mjs').V2} V2 */
 /** @typedef {import('../contracts/index.mjs').V3} V3 */
 /** @typedef {import('../contracts/index.mjs').Contact & {save?:boolean, deliberate?:boolean, foot?:'L'|'R'}} Contact */
 
@@ -405,6 +406,59 @@ function supported(b, includeGoal) {
     Math.abs(Math.abs(x) - pitch.postX) < EPS && Math.abs(z) <= pitch.postZ
 }
 
+// A secured ball can still cross a line, but cannot pass through a post.
+// Slide along the frame without adding a free-ball rebound or a second save.
+/** @param {V3} from @param {V3} to @param {Context['path']} path */
+function carryPath(from, to, path) {
+  if (Math.max(Math.abs(from.x), Math.abs(to.x)) < pitch.postX - R - pitch.postRadius) return to
+  let elapsed = 0
+  for (let i = 0; i < 2; i++) {
+    const delta = add(to, from, -1)
+    let hit
+    for (const box of surfaces) {
+      if (box.type !== 'post') continue
+      const next = sweepBox(from, delta, 1, box)
+      if (next && (!hit || next.time < hit.time)) hit = next
+    }
+    if (!hit) return to
+    from = add(from, delta, hit.time)
+    elapsed += (1 - elapsed) * hit.time
+    sample(path, from, elapsed)
+    to = add(to, hit.normal, -(1 - hit.time) * dot(delta, hit.normal))
+    to.y = Math.max(floor, to.y)
+  }
+  return from
+}
+
+/**
+ * The previous held centre is the entire gather state. C08 records the
+ * keeper's feet before movement, so translation does not use up arm reach.
+ * @param {State} s
+ * @param {State['players'][number]} keeper
+ * @param {Context} ctx
+ */
+function gather(s, keeper, ctx) {
+  const { pos, facing } = keeper
+  const target = vec(pos.x + facing.x * 0.36, 1.1, pos.z + facing.z * 0.36)
+  const touch = s.lastTouch
+  if (touch?.kind !== 'catch' || touch.playerId !== keeper.id || !touch.pos ||
+      !Number.isInteger(touch.tick) || touch.tick > s.tick) return target
+  const from = s.ball.pos
+  if (touch.tick === s.tick || ctx.dt <= 0) return from
+
+  const feet = /** @type {V2|undefined} */ (keeper.keeper?.feet)
+  const carried = feet ? add(from, vec(pos.x - feet.x, 0, pos.z - feet.z)) : from
+  const reach = add(target, carried, -1)
+  // Match C08's maximum glove speed, with a separate world-space bound
+  // for a simultaneous sprint and turn. Return the exact target at rest.
+  const armStep = 7.5 * ctx.dt
+  const hand = length(reach) <= armStep ? target : add(carried, limit(reach, armStep))
+  const travel = add(hand, from, -1)
+  const maxStep = 12 * ctx.dt
+  const next = length(travel) <= maxStep ? hand : add(from, limit(travel, maxStep))
+  return carryPath(from, next, ctx.path)
+}
+
 /**
  * Advance an independent ball for one fixed tick. Mutates only ball,
  * lastTouch and the per-tick outputs. Contact IDs identify individual actions.
@@ -421,9 +475,7 @@ export function stepBall(s, ctx) {
   if (b.heldBy !== null) {
     delete b.applied
     const keeper = s.players.find(p => p.id === b.heldBy)
-    if (keeper) {
-      b.pos = vec(keeper.pos.x + keeper.facing.x * 0.36, 1.1, keeper.pos.z + keeper.facing.z * 0.36)
-    }
+    if (keeper) b.pos = gather(s, keeper, ctx)
     b.vel = vec()
     b.spin = vec()
     sample(ctx.path, b.pos, 1)

@@ -682,3 +682,189 @@ test('a live C08 parry remains loose and bounces on its subsequent turf contact'
     t.diagnostic(JSON.stringify({ weather, ...flight }))
   }
 })
+
+const separation = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+const chest = p => v(p.pos.x + 0.36 * p.facing.x, 1.1, p.pos.z + 0.36 * p.facing.z)
+
+test('live low, high and diving catches gather from the confirmed centre and survive a replay', async t => {
+  const { matchFactory } = await import('../sim-qa/match.mjs')
+  const { place, launch, xy } = await import('../sim-qa/support.mjs')
+  const { step } = await import('../integration/simulation.mjs')
+  const make = await matchFactory(20260064)
+  for (const [weather, action, x, z, held] of [
+    ['dry', 'shot', 25, 0.3, 0.3], ['rain', 'chip', 35, 0.85, 0.3],
+    ['dry', 'chip', 35, 1.5, 0.45], ['dry', 'placed', 35, 2.7, 0.45],
+    ['dry', 'loft', 40, 2.7, 0.15]
+  ]) {
+    const { s, tick: advance } = make({ weather })
+    const keeper = place(s.players.find(p => p.id === 'VGR-ave'), 51, 0)
+    const shooter = place(s.players.find(p => p.id === 'CBA-orl'), x, 0)
+    s.selected[0] = shooter.id
+    launch(s, v(x + 0.55, r, 0.13))
+    advance({ action, edge: 'release', held, aim: xy(1, z / (51 - x)) })
+    while (!s.ball.heldBy && s.tick < 150 && s.phase === 'live') advance()
+    assert.equal(s.ball.heldBy, keeper.id)
+    const caught = structuredClone(s.lastTouch)
+    assert.equal(caught.kind, 'catch')
+    assert.deepEqual(s.ball.pos, caught.pos)
+    const start = caught.tick - 1 + caught.t
+    near(s.discipline.control.start, start)
+    const high = action === 'loft' || action === 'chip' && weather === 'dry'
+    assert.ok(high ? caught.pos.y > 1.7 : caught.pos.y < 0.9)
+    if (action === 'placed' || action === 'loft') {
+      assert.equal(keeper.keeper.mode, 'dive')
+      assert.ok(Math.abs(keeper.vel.z) > 1)
+    }
+
+    const initialGap = separation(caught.pos, chest(keeper))
+    let settled, peak = 0, replay
+    for (let i = 1; i <= 25; i++) {
+      const prev = { ...s.ball.pos }
+      const feet = { ...keeper.pos }
+      advance()
+      assert.deepEqual(keeper.keeper.feet, feet)
+      const carried = v(prev.x + keeper.pos.x - feet.x, prev.y, prev.z + keeper.pos.z - feet.z)
+      assert.ok(separation(s.ball.pos, carried) <= 7.5 * dt + 1e-9)
+      if (i === 2) {
+        // Release from the current hand position, even before full retraction.
+        replay = JSON.parse(JSON.stringify(s))
+        const early = structuredClone(s)
+        step(early, [null, { ...samples().command, matchId: early.matchId,
+          action: 'pass', edge: 'release', aim: xy(-1) }])
+        assert.equal(early.ball.heldBy, null)
+        assert.equal(early.lastTouch.kind, 'throw')
+        assert.deepEqual(early.lastTouch.pos, s.ball.pos)
+        assert.equal(early.lastTouch.t, 0)
+        assert.equal(early.discipline.control, null)
+      } else if (replay) {
+        step(replay)
+        assert.deepEqual(replay.ball, s.ball)
+      }
+      peak = Math.max(peak, separation(s.ball.pos, prev))
+      const target = chest(keeper)
+      const gap = separation(s.ball.pos, target)
+      if (gap === 0) settled ??= i
+      if (settled) assert.deepEqual(s.ball.pos, target)
+      assert.equal(s.ball.heldBy, keeper.id)
+      assert.equal(norm(s.ball.vel) + norm(s.ball.spin), 0)
+      assert.deepEqual(s.lastTouch, caught)
+      near(keeper.keeper.held, i * dt)
+      near(s.discipline.control.start, start)
+    }
+    assert.ok(peak <= 12 * dt + 1e-9)
+    assert.ok(settled > 1 && settled < 25)
+    assert.equal(s.events.filter(e => e.type === 'save').length, 1)
+    t.diagnostic(JSON.stringify({ weather, action, tick: caught.tick, initialGap, peak, settled }))
+  }
+})
+
+function heldState(sign, pos) {
+  const s = state(pos)
+  const keeper = { id: 'gk', team: sign > 0 ? 1 : 0, position: 'GK',
+    pos: { x: 51 * sign, z: 0 }, facing: { x: -sign, z: 0 } }
+  s.phase = 'live'
+  s.players = [keeper]
+  s.ball.heldBy = keeper.id
+  s.lastTouch = { playerId: keeper.id, team: keeper.team, kind: 'catch',
+    pos: { ...pos }, tick: 0, t: 0.7, deliberate: false, save: true }
+  return s
+}
+
+test('held steps are bounded during cuts, preserve pauses and resume exact carry', () => {
+  for (const sign of [-1, 1]) {
+    const s = heldState(sign, v(50.4 * sign, r))
+    const [keeper] = s.players
+    const saved = structuredClone(s.ball)
+    s.tick++
+    stepBall(s, { dt: 0, contacts: [] })
+    assert.deepEqual(s.ball, saved)
+    for (let i = 0; i < 10; i++) {
+      const prev = s.ball.pos
+      const gap = separation(prev, chest(keeper))
+      const ctx = tick(s)
+      near(separation(s.ball.pos, prev), Math.min(7.5 * dt, gap))
+      assert.equal(ctx.touches.length, 0)
+    }
+    assert.deepEqual(s.ball.pos, chest(keeper))
+    keeper.facing.x *= -1
+    keeper.keeper = { feet: { ...keeper.pos } }
+    keeper.pos.x += 0.15 * sign
+    const before = s.ball.pos
+    tick(s)
+    near(separation(s.ball.pos, before), 12 * dt)
+    for (let i = 0; i < 14; i++) {
+      keeper.keeper.feet = { ...keeper.pos }
+      keeper.pos.z += 0.15
+      tick(s)
+    }
+    assert.deepEqual(s.ball.pos, chest(keeper))
+    assert.deepEqual(s.events, [])
+    // Legacy holds lacking a matching confirmed touch use ordinary carry.
+    s.lastTouch = null
+    keeper.facing.x *= -1
+    tick(s)
+    assert.deepEqual(s.ball.pos, chest(keeper))
+  }
+})
+
+test('secure gather respects the posts and bar and exposes actual whole-ball exits to C11', async () => {
+  const { decide } = await import('../referee/index.mjs')
+  for (const sign of [-1, 1]) {
+    for (const [y, z] of [[0.35, postZ], [0.35, -postZ], [barY, 0]]) {
+      const s = heldState(sign, v(52.26 * sign, y, z))
+      const [keeper] = s.players
+      keeper.pos = { x: 52.4 * sign, z }
+      keeper.facing.x = sign
+      const ctx = tick(s)
+      assert.ok(ctx.path.some(q => q.t > 0 && q.t < 1))
+      for (const q of ctx.path) {
+        const d = Math.hypot(q.pos.x - frameX * sign, z ? q.pos.z - z : q.pos.y - barY)
+        assert.ok(d >= 0.17 - 1e-9)
+      }
+      assert.equal(s.ball.heldBy, keeper.id)
+      assert.deepEqual(s.events, [])
+      assert.equal(decide(s, ctx), null)
+    }
+    const s = heldState(sign, v(52.40 * sign, 1.1))
+    s.players[0].pos.x = 52.4 * sign
+    s.players[0].facing.x = sign
+    assert.equal(decide(s, tick(s)), null)
+    const ctx = tick(s)
+    const decision = decide(s, ctx)
+    assert.equal(decision.type, 'goal')
+    near(decision.pos.x, sign * 52.61)
+    assert.ok(decision.t > 0 && decision.t < 1)
+    assert.deepEqual(s.score, [0, 0])
+  }
+})
+
+test('C10 measures control from the fractional catch through the gather', async () => {
+  const { evaluateFouls } = await import('../discipline/index.mjs')
+  const s = heldState(1, v(50.4, r))
+  s.ball.heldBy = s.lastTouch = null
+  const glove = contact({ kind: 'catch', playerId: 'gk', team: 1, pos: { ...s.ball.pos },
+    impulse: undefined, t: 0.25, save: true })
+  const advance = contacts => evaluateFouls(s, { ...tick(s, contacts), evidence: [] })
+  assert.equal(advance([glove]), null)
+  for (let i = 1; i < 480; i++) {
+    assert.equal(advance([]), null)
+    near(s.discipline.control.start, 0.25)
+    if (i === 180) assert.equal(s.discipline.countdown.seconds, 5)
+  }
+  const ruling = advance([])
+  assert.equal(ruling.reason, 'keeper delay')
+  near(ruling.t, 0.25)
+  assert.equal(s.events.length, 1)
+})
+
+test('gather distance uses elapsed simulation seconds across step sizes', () => {
+  for (const hz of [30, 60, 120]) {
+    const s = heldState(-1, v(-50.4, r))
+    const initial = { ...s.ball.pos }
+    for (let i = 0; i < hz / 10; i++) {
+      s.tick++
+      stepBall(s, { dt: 1 / hz, contacts: [] })
+    }
+    near(separation(initial, s.ball.pos), 0.75)
+  }
+})

@@ -207,6 +207,30 @@ test('stationary loose ball yields a live kick within a scan, with a shot in ran
   }
 })
 
+test('pressure cannot repeat a confirmed strike while the ball is still in reach', () => {
+  for (const [x, action] of [[0, 'pass'], [42, 'shot']]) {
+    const s = match()
+    const carrier = s.players[9]
+    s.ball.pos.x = x
+    carrier.pos = { x: x - 0.1, z: 0 }
+    s.players[7].pos = { x: x + 7, z: 5 }
+    s.players[14].pos = { x: x - 0.9, z: -1.6 }
+    const command = () => plan(s)[carrier.id]
+    assert.equal(command().action, action)
+    s.tick++
+    assert.equal(command().edge, 'release', 'a missed attempt can retry')
+    s.lastTouch = { playerId: carrier.id, team: 0, kind: action, tick: s.tick, t: 0.5,
+      pos: { ...s.ball.pos }, deliberate: true, save: false }
+    s.ball.pos.x += 0.6
+    s.ball.vel.x = action === 'pass' ? 10 : 24
+    s.tick += 2
+    assert.equal(command().action, 'none')
+    s.tick += 10
+    s.ball.vel.x = 0
+    assert.equal(command().edge, 'release', 'recovery expires even for a stopped ball')
+  }
+})
+
 test('updated world anchors change the weak-side outlet on the very next tick', () => {
   const s = match()
   s.lineup = [{ seq: 1, formation: '4-3-3', width: 'wide' }]

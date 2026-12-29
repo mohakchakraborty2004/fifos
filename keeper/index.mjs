@@ -2,7 +2,7 @@ import { pitch } from '../pitch/index.mjs'
 import { flightReader, intercept, diveSpan, reachHeight, GLOVE, SPACING } from './forecast.mjs'
 
 /**
- * @typedef {import('../contracts/index.mjs').State & {shootout?:{attempt:number}}} State
+ * @typedef {import('../contracts/index.mjs').State & {shootout?:{attempt:number},lastRestart?:{dive?:number}|null}} State
  * @typedef {import('../contracts/index.mjs').Context} Context
  * @typedef {import('../contracts/index.mjs').Player & {keeper?:ReturnType<typeof ready>}} Keeper
  */
@@ -35,7 +35,7 @@ function defendingEnd(s, p) {
 function ready(p, sign, attempt) {
   return {
     sign, attempt, feet:{...p.pos}, hand:{x:sign * 0.42,y:1.04,z:0}, mode:'set',
-    delay:0, tracking:false, recovery:0, dive:0, side:0, held:0, touched:-1,
+    delay:0, tracking:false, recovery:0, dive:0, side:0, penaltySide:0, held:0, touched:-1,
     target:null, committed:null, expected:null, height:1.88
   }
 }
@@ -83,6 +83,13 @@ function readPlay(s, p, g, dt, path) {
     g.recovery = g.dive ? 0.38 : 0.14
     g.dive = 0
   }
+  // C12 confirms a penalty after this planner runs. Take its world-Z
+  // choice once, even if selection has moved to an outfielder by now.
+  const kick = s.lastRestart
+  if (!s.restart && kick?.kind === 'penalty' && kick.team !== p.team &&
+      kick.tick === s.tick-1 && kick.dive) {
+    g.penaltySide = Math.sign(kick.dive)
+  }
   const reaction = 0.25 - 0.12*handling(p) + 0.1*(1-p.balance) + (screened ? 0.12 : 0)
   const delay = !g.tracking || changed ? reaction : g.delay
   const target = g.recovery ? null : intercept(path,p,g,g.height,Math.max(delay,p.recovery))
@@ -100,18 +107,28 @@ function readPlay(s, p, g, dt, path) {
     if (!g.dive) g.recovery = 0.42
   }
   const active = threat && !g.delay && !g.recovery && p.recovery <= 0
-  if (!g.dive) g.committed = null
+  if (!g.dive) {
+    g.committed = null
+    // A rebound is a new read. Never replay a choice from lastRestart.
+    if (g.penaltySide && (!threat || changed || g.recovery)) {
+      g.penaltySide = 0
+      g.side = 0
+    }
+  }
   const lateral = target ? target.z-p.pos.z : 0
   // Allow for the push-off, current hand position and travel to full stretch.
   const travel = target ? Math.hypot(lateral-g.hand.z,target.y-g.hand.y) : 0
   const lead = clamp(0.14+travel/7.5,0.23,0.36)
   // A rebound can already be past its closest approach. Keep the current
   // glove sweep, but only launch a new dive for a future intercept.
-  if (active && !g.dive && !target.wide && target.t > 0 && target.t < lead &&
-      Math.abs(lateral) > 0.85 && target.y < 2.8) {
-    g.committed = {z:target.z,y:target.y}
+  const autoDive = target && !target.wide && target.t < lead && Math.abs(lateral) > 0.85 && target.y < 2.8
+  if (active && !g.dive && target.t > 0 && (g.penaltySide || autoDive)) {
+    g.side = g.penaltySide || Math.sign(lateral)
+    // The flight prediction remains truthful even on a wrong guess. Aim
+    // the gloves down the chosen side, with the same finite reach either way.
+    const z = lateral*g.side > 0 ? target.z : p.pos.z+g.side*diveSpan(g.height,target.y,0.42)
+    g.committed = {z,y:target.y}
     g.dive = 0.48
-    g.side = Math.sign(lateral)
   }
   g.mode = g.recovery ? 'recover' : g.dive ? 'dive' : active ? 'reach' : 'set'
   return {target, covered, active}
@@ -138,7 +155,7 @@ function outlet(s, p, sign) {
 }
 
 /**
- * Run before movement. Existing inputs and restart takers retain control.
+ * Run before movement. Preserve inputs except during a committed penalty dive.
  * @param {State} s
  * @param {Context} ctx
  */
@@ -157,7 +174,10 @@ export function planKeepers(s, ctx) {
       delete p.keeper
       continue
     }
-    if (p.keeper?.sign !== sign || p.keeper.attempt !== attempt) p.keeper = ready(p,sign,attempt)
+    // A shootout retake keeps the same attempt number.
+    if (p.keeper?.sign !== sign || p.keeper.attempt !== attempt || s.restart?.kind === 'penalty') {
+      p.keeper = ready(p,sign,attempt)
+    }
     const g = p.keeper
     g.feet = {...p.pos}
     const held = s.ball.heldBy === p.id
@@ -165,6 +185,20 @@ export function planKeepers(s, ctx) {
     const club = ctx.clubs.find(c => c.id === s.clubs[p.team])
     g.height = club?.players.find(q => q.id === p.id)?.height ?? 1.88
     const {target, covered, active} = readPlay(s,p,g,ctx.dt,project(p))
+    if (g.penaltySide) {
+      // Continue the line step through push-off. B03 retains control of
+      // acceleration and travel, including when a connected seat is idle.
+      // C12 may have stepped all the way to the post before the kick.
+      // Leave room to brake at B03's base deceleration of 9 m/s².
+      const speed = Math.abs(p.vel.z)
+      const space = POST-pitch.postRadius-GLOVE-p.pos.z*g.penaltySide
+      const step = space > speed*ctx.dt+speed*speed/18 ? g.penaltySide : 0
+      ctx.commands[p.id] = {
+        matchId:s.matchId, tick:s.tick, seq:s.tick, move:{x:0,z:step}, aim:{x:sign,z:0},
+        action:'contain', edge:'hold', held:0, sprint:false, shield:false, assist:0
+      }
+      continue
+    }
     if (ctx.commands[p.id] || s.restart?.takerId === p.id) continue
     const b = s.ball.pos
     const call = ctx.commands[s.selected[p.team]]

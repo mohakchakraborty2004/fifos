@@ -238,7 +238,7 @@ function keyboard(matchId,angle=0) {
 
 function playShot(team, {
   action='shot', charge=1, x=41, z=0, keeperX=51, manual=false, keeperFirst=false,
-  shootout=false, penalty=false, attack=[1,-1], angle=0, cornerZ=0, recorded=null
+  shootout=false, penalty=false, attack=[1,-1], angle=0, cornerZ=0, recorded=null, defend=null
 } = {}) {
   const sign = shootout ? 1 : attack[team]
   const striker = starter(team,recorded?.takerIndex ?? 9,sign*(x-0.5),z,sign)
@@ -263,12 +263,12 @@ function playShot(team, {
   if (action === 'power' || action === 'placed') keys.key('KeyR')
   keys.key('KeyK')
 
-  const touches = [], dives = []
+  const touches = [], dives = [], frames = []
   const speed = () => Math.hypot(s.ball.vel.x,s.ball.vel.y,s.ball.vel.z)
   const planners = keeperFirst ? [keeperContacts,planStrikes] : [planStrikes,keeperContacts]
   let saved, released, crossed, prediction, beforeKick, heldTicks = 0
   const releaseTick = recorded?.tick ?? charge+1
-  for (let tick=recorded?.tick ?? 1; tick<releaseTick+260; tick++) {
+  for (let tick=recorded?.startTick ?? recorded?.tick ?? 1; tick<releaseTick+260; tick++) {
     s.tick = tick
     s.clock = tick*dt
     if (tick === releaseTick) keys.key('KeyK','keyup')
@@ -280,6 +280,8 @@ function playShot(team, {
       const aimZ = cornerZ/(pitch.penaltyDistance*0.38)
       commands[striker.id].aim = {x:sign*Math.sqrt(1-aimZ*aimZ),z:aimZ}
     }
+    const input = defend?.(tick)
+    if (input) commands[keeper.id] = {tick,matchId:s.matchId,seq:tick,move:feet(),aim:feet(),edge:'hold',...input}
     if (manual && s.ball.heldBy) {
       if (tick === saved+12) {
         gloves.key(sign > 0 ? 'ArrowLeft' : 'ArrowRight')
@@ -314,6 +316,9 @@ function playShot(team, {
     if (s.phase === 'live') {
       for (const plan of planners) plan(s,ctx)
     } else keeperContacts(s,ctx)
+    if (defend && tick>=releaseTick) {
+      frames.push({...structuredClone(keeper.keeper),tick,x:keeper.pos.x,z:keeper.pos.z,vz:keeper.vel.z})
+    }
     if (oldHand && keeper.keeper) {
       const h = keeper.keeper.hand
       assert.ok(Math.hypot(h.x-oldHand.x,h.y-oldHand.y,h.z-oldHand.z) <= 7.5*dt+1e-9)
@@ -364,7 +369,7 @@ function playShot(team, {
     if (shootout && heldTicks >= 90) break
     if (saved && !s.ball.heldBy && tick === (released ?? saved)+20) break
   }
-  return {touches,dives,heldTicks,crossed,prediction,beforeKick,lastRestart:s.lastRestart,events:s.events.map(e => e.type),ball:s.ball,tick:s.tick}
+  return {touches,dives,frames,heldTicks,crossed,prediction,beforeKick,lastRestart:s.lastRestart,events:s.events.map(e => e.type),ball:s.ball,tick:s.tick}
 }
 
 for (const team of [0,1]) {
@@ -610,6 +615,133 @@ for (const team of [0,1]) {
     assert.deepEqual(r.touches.map(t => t.kind),['shot'])
     assert.ok(sign*r.touches[0].vel.x>24)
     assert.ok(sign*r.crossed.x>pitch.halfLength && Math.abs(r.crossed.z+3.05)<0.04)
+  })
+}
+
+function penaltyDive(team, side, aimZ, options={}) {
+  const {shootout=false, action='rush', cancel=false, releaseTick=16} = options
+  const sign = shootout || !team ? 1 : -1
+  const recorded = {
+    startTick:1,tick:releaseTick,
+    command:{action:'shot',edge:'release',held:0.5,move:feet(),aim:{x:0.6*sign,z:aimZ}}
+  }
+  return playShot(team,{penalty:true,shootout,recorded,defend(tick) {
+    if (tick===11 && side!=null) return {action,edge:'press',aim:{x:0,z:side}}
+    if (tick===12 && cancel) return {action:'cancel',edge:'press'}
+    if (tick<=releaseTick) return {action:'none'}
+    // A later opposite input cannot steer an airborne keeper.
+    if (tick>=releaseTick+14 && side && !cancel) return {action:'none',move:{x:0,z:-side}}
+  }})
+}
+
+for (const team of [0,1]) {
+  for (const side of [-1,1]) {
+    test(`penalty by team ${team} keeps the chosen Z side ${side} through the dive and impact`, () => {
+      for (const correct of [false,true]) {
+        const r = penaltyDive(team,side,side*(correct?0.8:-0.8))
+        assert.equal(r.lastRestart.dive,side)
+        assert.equal(r.lastRestart.tick,16)
+        assert.ok(Math.abs(r.frames[0].z-side*0.6)<1e-9)
+        assert.equal(r.frames[0].x,team ? -pitch.halfLength : pitch.halfLength)
+        const launch = r.frames.find(f=>f.mode==='dive')
+        assert.equal(launch.side,side)
+        assert.ok(launch.tick>=25 && launch.tick<=30)
+        assert.ok(launch.committed.z*side>0)
+        assert.ok(launch.target.z*side*(correct?1:-1)>2.5)
+        let z = r.frames[0].z, hand = 0
+        for (const f of r.frames) {
+          if (f.tick<=16 || f.tick>(r.touches[1]?.tick ?? r.tick)) continue
+          assert.ok(side*(f.z-z)>=0 && Math.abs(f.z-z)<0.06)
+          assert.ok(side*f.vz>0)
+          if (f.tick>=launch.tick) {
+            assert.equal(f.mode,'dive')
+            assert.equal(f.side,side)
+            assert.deepEqual(f.committed,launch.committed)
+            assert.ok(side*f.hand.z>0)
+            assert.ok(side*(f.z+f.hand.z-z-hand)>=-1e-9)
+          }
+          z = f.z
+          hand = f.hand.z
+        }
+        if (correct) {
+          assert.deepEqual(r.touches.map(t=>t.kind),['shot','parry'])
+          assert.ok(side*r.touches[1].pos.z>3)
+          assert.equal(r.ball.heldBy,null)
+          const rebound = r.frames.find(f=>f.tick===r.touches[1].tick+1)
+          assert.equal(rebound.mode,'recover')
+          assert.equal(rebound.committed,null)
+          assert.equal(rebound.side,0)
+          assert.equal(rebound.penaltySide,0)
+        } else {
+          assert.deepEqual(r.touches.map(t=>t.kind),['shot'])
+          assert.ok(side*r.crossed.z < -3 && Math.abs(r.crossed.z) < pitch.goalWidth/2-pitch.ballRadius)
+          assert.ok(r.crossed.y < pitch.goalHeight-pitch.ballRadius)
+        }
+      }
+    })
+  }
+
+  test(`an early penalty choice at the post still holds against team ${team}`, () => {
+    const side = team ? -1 : 1
+    const r = penaltyDive(team,side,-0.8*side,{releaseTick:46})
+    assert.equal(r.frames[0].z*side,3.55)
+    assert.equal(r.dives[0].side,side)
+    assert.ok(r.frames.every(f=>f.z*side===3.55))
+    assert.deepEqual(r.touches.map(t=>t.kind),['shot'])
+    assert.ok(r.crossed.z*side < -3)
+  })
+
+  test(`penalty by team ${team} leaves neutral and cancelled keepers free to react`, () => {
+    for (const side of [-1,1]) {
+      const wrong = penaltyDive(team,-side,side*0.45)
+      assert.deepEqual(wrong.touches.map(t=>t.kind),['shot'])
+      assert.ok(side*wrong.crossed.z > 1.8)
+      const right = penaltyDive(team,side,side*0.45)
+      assert.deepEqual(right.touches.map(t=>t.kind),['shot','parry'])
+      const contact = right.frames.find(f=>f.tick===right.touches[1].tick)
+      assert.equal(contact.side,side)
+      assert.ok(side*contact.hand.z>0 && side*contact.vz>0)
+    }
+    const ai = playShot(team,{penalty:true,charge:30,cornerZ:-2})
+    assert.equal(ai.dives[0].side,-1)
+    assert.deepEqual(ai.touches.map(t=>t.kind),['shot','parry'])
+    for (const [side,cancel] of [[null,false],[0,false],[1,true]]) {
+      const r = penaltyDive(team,side,-0.45,{cancel})
+      assert.equal(r.lastRestart.dive,side===0?0:undefined)
+      assert.equal(r.dives[0].side,-1)
+      assert.deepEqual(r.touches.map(t=>t.kind),['shot','parry'])
+    }
+  })
+
+  test(`shootout team ${team} respects a tackle dive and resets on a retake`, () => {
+    const r = penaltyDive(team,-1,0.8,{shootout:true,action:'tackle'})
+    assert.equal(r.lastRestart.dive,-1)
+    assert.equal(r.dives[0].side,-1)
+    assert.ok(r.crossed.z>3)
+    const s = fixture({keeperX:52.5,x:41.5,y:pitch.ballRadius,vx:0,vy:0})
+    const p = s.players[0]
+    p.team = 1-team
+    s.phase = 'shootout'
+    s.shootout = {attempt:team+1}
+    s.tick = r.tick
+    s.lastRestart = r.lastRestart
+    p.keeper = structuredClone(r.frames.find(f=>f.mode==='dive'))
+    s.restart = {kind:'penalty',team,takerId:'FW',pos:{x:41.5,z:0}}
+    tick(s)
+    assert.equal(p.keeper.mode,'set')
+    assert.equal(p.keeper.side,0)
+    assert.equal(p.keeper.penaltySide,0)
+    assert.equal(p.keeper.committed,null)
+    // The following kick has no selected side, even with stale restart history.
+    s.restart = null
+    s.ball.vel = {x:25,y:3.5,z:5}
+    for (let i=0; i<15; i++) {
+      const ctx = tick(s)
+      stepBall(s,ctx)
+    }
+    assert.equal(p.keeper.mode,'dive')
+    assert.equal(p.keeper.side,1)
+    assert.equal(p.keeper.penaltySide,0)
   })
 }
 

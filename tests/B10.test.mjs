@@ -195,3 +195,96 @@ test('stable A03 face, build and hair produce a repeatable model across rematche
   for (const model of [a, b, other]) model.dispose()
   assert.equal(released, 1)
 })
+
+// B10_CHROMIUM=$(command -v chromium) node --test tests/B10.test.mjs
+// Run with the integrated A03/B09 modules and the project's Playwright install.
+if (process.env.B10_CHROMIUM) test('B09 crests, names and numbers on 22 rendered torsos', async t => {
+  const { chromium } = await import('playwright')
+  // Keep headless SwiftShader independent of an inaccessible desktop display.
+  const env = { ...process.env }
+  delete env.DISPLAY
+  const browser = await chromium.launch({
+    env,
+    executablePath: process.env.B10_CHROMIUM,
+    args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader']
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.route('**/*', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' })
+    if (!/^\/(athlete|identity|roster|node_modules\/three\/build)\/[\w.-]+\.m?js$/.test(path)) return route.abort()
+    return route.fulfill({ path: new URL('..' + path, import.meta.url).pathname, contentType: 'text/javascript' })
+  })
+  await page.goto('http://athlete.test/')
+  const ids = await page.evaluate(async () => {
+    const T = await import('/node_modules/three/build/three.module.js')
+    const { clubs } = await import('/roster/index.mjs')
+    const { chooseKits, kitTexture } = await import('/identity/index.mjs')
+    const { createAthlete } = await import('/athlete/index.mjs')
+    const kits = chooseKits(...clubs)
+    const scene = new T.Scene()
+    scene.add(new T.AmbientLight(0xffffff, Math.PI))
+    const renderer = new T.WebGLRenderer()
+    renderer.setSize(320, 320)
+    const ctx = new OffscreenCanvas(320, 320).getContext('2d', { willReadFrequently: true })
+    const ray = new T.Raycaster()
+    const ids = []
+    for (const [team, club] of clubs.slice(0, 2).entries()) {
+      for (const id of club.xi) {
+        const player = club.players.find(p => p.id === id)
+        const keeper = player.position === 'GK'
+        const kit = team ? (keeper ? kits.awayKeeper : kits.away) : (keeper ? kits.homeKeeper : kits.home)
+        const texture = kitTexture(T, club, kit, player)
+        const { root, dispose } = createAthlete(T, { player, club, kit, texture })
+        const mesh = root.getObjectByProperty('isSkinnedMesh', true)
+        if (mesh.material[1].map !== texture) throw Error(id + ' missing B09 shirt')
+        scene.add(root)
+        // One pixel per thousandth of stature, showing y=.85 down to .53.
+        const h = player.height
+        const camera = new T.OrthographicCamera(-.16 * h, .16 * h, .85 * h, .53 * h, .1, 5)
+        camera.position.z = 2
+        function render(yaw) {
+          root.rotation.y = yaw
+          renderer.render(scene, camera)
+          ctx.drawImage(renderer.domElement, 0, 0)
+        }
+
+        // Trace the visible fabric back to B09 canvas pixels. Check axes as
+        // well as placement so mirrored lettering cannot pass on contrast.
+        function check(label, x, y, w, h, atlasX, atlasY) {
+          function sample(px, py) {
+            ray.setFromCamera({ x: px / 160 - 1, y: 1 - py / 160 }, camera)
+            const hit = ray.intersectObject(mesh, false)[0]
+            if (hit?.face.materialIndex !== 1) throw Error(id + ' obscured ' + label)
+            return texture.transformUv(hit.uv).multiply(new T.Vector2(512, 256))
+          }
+          const center = sample(x, y)
+          if (Math.abs(center.x - atlasX) > 10 || Math.abs(center.y - atlasY) > 5 ||
+              sample(x + 10, y).x <= center.x || sample(x, y + 10).y <= center.y) {
+            throw Error(id + ' misplaced or flipped ' + label)
+          }
+          const { data } = ctx.getImageData(x - w / 2, y - h / 2, w, h)
+          const light = []
+          for (let i = 0; i < data.length; i += 4) {
+            light.push(.2126 * data[i] + .7152 * data[i + 1] + .0722 * data[i + 2])
+          }
+          light.sort((a, b) => a - b)
+          const margin = Math.floor(light.length * .05)
+          if (light.at(-1 - margin) - light[margin] < 60) throw Error(id + ' faint ' + label)
+        }
+        render(0)
+        check('left chest crest', 218, 90, 46, 46, 174, 65)
+        render(Math.PI)
+        check('shirt name', 160, 78, 140, 32, 384, 55)
+        check('squad number', 160, 184, 116, 140, 384, 147)
+        ids.push(id)
+        dispose()
+        texture.dispose()
+      }
+    }
+    renderer.dispose()
+    return ids
+  })
+  assert.deepEqual(ids, [...home.xi, ...away.xi])
+})

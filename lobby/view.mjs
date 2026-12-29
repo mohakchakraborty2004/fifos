@@ -57,7 +57,7 @@ function rules(settings, locked) {
   </div>`
 }
 
-function duel({clubs, room, seat, practice, phase, paired}, selecting) {
+function duel({clubs, room, seat, practice, phase, paired, reconnecting, expired}, selecting) {
   const local = !room
   const sides = [0, 1].map(i => {
     const id = local ? practice.clubs[i] : room.seats[i]?.clubId
@@ -72,7 +72,8 @@ function duel({clubs, room, seat, practice, phase, paired}, selecting) {
     const emptySeat = paired ? 'Seat closed' : 'Waiting for friend'
     const name = local ? (i ? 'Computer' : 'You') : (player?.nickname || emptySeat)
     let state = player?.ready ? 'Ready' : 'Choosing'
-    if (player && !player.connected) state = 'Disconnected'
+    if (reconnecting) state = me ? (expired ? 'Disconnected' : 'Reconnecting…') : 'Unknown'
+    else if (player && !player.connected) state = 'Disconnected'
     else if (phase === 'loading') state = player?.loaded ? 'Loaded' : 'Loading'
     else if (!selecting) state = player?.rematch ? 'Rematch' : 'Connected'
     const side = i ? 'Away' : 'Home'
@@ -82,7 +83,7 @@ function duel({clubs, room, seat, practice, phase, paired}, selecting) {
       <div class="player">
         <span class="kicker">${side}${me && !local ? ' / You' : ''}</span>
         <strong dir="auto" title="${escape(name)}">${escape(name)}</strong>
-        ${player ? `<span class="${player.connected && player.ready ? 'accent' : ''}">${state}</span>` : ''}
+        ${player ? `<span class="${!reconnecting && player.connected && player.ready ? 'accent' : ''}">${state}</span>` : ''}
       </div>
       <div class="colours">
         ${strip(i ? away : home, club.crest)}

@@ -372,6 +372,43 @@ test('invite, recovery messages, local options, visibility and disposal', async 
   assert.equal(await c.page.locator('.fifos-lobby').count(),0)
 })
 
+test('local retries mask both stale seats until a fresh room arrives for host or guest', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  const c = await client(browser)
+  const now = 1700000000000
+  await c.page.clock.setFixedTime(new Date(now))
+  const labels = () => c.page.locator('.team .player span:last-child').allTextContents()
+  const connection = c.page.locator('[data-connection]')
+  for (const seat of [0,1]) {
+    const room = {...fixture().room,phase:'live',hostSeat:0,matchId:'live'}
+    room.seats.forEach(p => { p.ready = true })
+    await c.update({room,seat,ping:33})
+    assert.deepEqual(await labels(),['Connected','Connected'])
+    await c.update({status:{phase:'reconnecting',until:now+37500}})
+    const expected = seat === 0 ? ['Reconnecting…','Unknown'] : ['Unknown','Reconnecting…']
+    assert.deepEqual(await labels(),expected)
+    assert.equal(await connection.textContent(),'Reconnecting…')
+    assert.equal(await c.page.locator('[data-count]').textContent(),'38s')
+    assert.equal(await c.page.locator('.player .accent').count(),0)
+    await c.update({ping:18})
+    await c.update({status:'Connected'})
+    assert.deepEqual(await labels(),expected)
+    assert.equal(await connection.textContent(),'Reconnecting…')
+
+    await c.update({room,seat})
+    assert.deepEqual(await labels(),['Connected','Connected'])
+    assert.equal(await c.page.locator('[data-count]').textContent(),'')
+    assert.match(await connection.textContent(),/^Connected/)
+    room.seats[1-seat].connected = false
+    await c.update({room,status:{type:'disconnect',seat:1-seat,until:now+42500}})
+    assert.deepEqual(await labels(),seat === 0 ? ['Connected','Disconnected'] : ['Disconnected','Connected'])
+    assert.equal(await c.page.locator('[data-count]').textContent(),'43s')
+    await c.update({room:fixture().room})
+    assert.deepEqual(await labels(),['Choosing','Choosing'])
+  }
+})
+
 test('private invite, lineup, disconnect, forfeit and confirmed leave controls', async t => {
   const browser = await browserFor(t)
   if (!browser) return

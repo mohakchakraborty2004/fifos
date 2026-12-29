@@ -1,4 +1,5 @@
 import { createPlayback } from './playback.mjs'
+import { createCarry } from './carry.mjs'
 import { createReception } from './reception.mjs'
 import { createStrike } from './strike.mjs'
 import { createMatcher } from './matching.mjs'
@@ -59,7 +60,7 @@ function createSolver(THREE, { root, joints }) {
   let contactFloor = -Infinity
   let leanIn = 0, guard = 0, anticipate = 0, activity = 0, gaze = 0, disposed = false
 
-  function startContact(event, s, lateral, yaw) {
+  function startContact(event, s, lateral, yaw, reset) {
     const kind = event.save || event.type === 'save' ? 'save' : event.kind ?? event.action ?? event.type
     const pos = event.pos ?? s.ball.pos
     point.set(pos.x, pos.y ?? .11, pos.z)
@@ -72,20 +73,22 @@ function createSolver(THREE, { root, joints }) {
       Math.abs(side) > .05 ? legs[Number(side < 0)] :
       legs[Number(legs[0].target.y <= legs[1].target.y)]
     const standing = kicking === legs[0] ? legs[1] : legs[0]
-    supportYaw = reception.anchor(standing,kicking,support)
+    const brace = kind === 'cutback' && !reset ? carry.anchor(standing,support) : undefined
+    supportYaw = brace ?? reception.anchor(standing,kicking,support)
     const fore = (point.x - origin.x) * sin(yaw) + (point.z - origin.z) * cos(yaw)
     kickYaw = yaw + clamp(atan2(side - kicking.sign * .095, Math.max(.22, fore)), -.94, .94)
     boot.place(kicking,point,event.contactPoint,kickYaw)
     const power = shots.has(kind) ? 1 : passes.has(kind) || kind === 'kick' ? .74 :
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     contact = {
-      tick: event.tick, fraction: event.t ?? 1, power, kind,
+      tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
       // A passive deflection is a recoil, not a second kick.
       foot: !upperBody.has(kind) && kind !== 'block' && !event.outcome,
       side: Math.sign(side || lateral || 1)
     }
   }
 
+  const carry = createCarry(THREE,legs)
   const reception = createReception(THREE,legs)
   const previous = {}
   const between = {pos:{}, vel:{}, facing:{}}
@@ -113,6 +116,7 @@ function createSolver(THREE, { root, joints }) {
       const startStride = stride
       const travel = (p.stride - stride + 1) % 1
       frame.matchId = s.matchId
+      frame.end = s.tick
       frame.players = s.players
       frame.ball = s.ball
       frame.events = s.events
@@ -235,11 +239,12 @@ function createSolver(THREE, { root, joints }) {
     }
     const event = latestContact(p, s)
     if (event && event.tick >= contactFloor && s.tick - event.tick < 25 && (!contact || event.tick > contact.tick)) {
-      startContact(event, s, lateral, yaw)
+      startContact(event, s, lateral, yaw, reset)
     }
     // A replay, paused tick or repeated snapshot must never restart the swing.
     const age = contact ? (s.tick - contact.tick + 1 - contact.fraction) / HZ : Infinity
     const envelope = 1 - smooth((age - .055) / .34)
+    const dribble = contact?.kind === 'dribble'
     const tackle = contact?.kind === 'tackle' || contact?.kind === 'slide'
     // Extend into a challenge over several ticks. The boot alone meets
     // confirmed kicks immediately, with torso and arm momentum trailing it.
@@ -258,10 +263,13 @@ function createSolver(THREE, { root, joints }) {
       const travel = origin.distanceTo(root.position)
       const release = Math.max(smooth((age - .14) / .185), smooth((travel - .18) / .5))
       const standing = kicking === legs[0] ? legs[1] : legs[0]
-      const reposition = smooth(standing.target.distanceTo(support)/.10)
-      standing.pose(support, supportYaw, 0, 1 - release)
-      // Lift over the grass when stepping from the brace back to gait.
-      standing.target.y += .038 * sin(PI*release) * reposition
+      // A running dribble keeps its regular stance lock. Only a strike
+      // transfers weight onto a separate brace, which lifts on release.
+      if (!dribble) {
+        const reposition = smooth(standing.target.distanceTo(support)/.10)
+        standing.pose(support, supportYaw, 0, 1 - release)
+        standing.target.y += .038 * sin(PI*release) * reposition
+      }
       // Meet the near face of a 22 cm ball with the boot, then sweep through
       // along the direction recorded at impact, even if the ball moves away.
       const sweep = follow * contact.power * (tackle ? .29 : 1)
@@ -279,6 +287,14 @@ function createSolver(THREE, { root, joints }) {
         anticipate,ready,guard,blend(15))
     } else reception.clear()
 
+    const preparing = (!strike || dribble) && !held && hands < .01
+    // A skipped frame shares the later ball snapshot unless it precedes
+    // an impact. Align the local approach with the reconstructed runner.
+    const lag = p === between && s.ball !== incoming ? (frame.end-s.tick)/HZ : 0
+    const front = ahead - lag*(s.ball.vel.x*sin(yaw)+s.ball.vel.z*cos(yaw))
+    const across = sideBall - lag*(s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw))
+    const stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
+      preparing ? age : 0,reset,dribble)
     for (const leg of legs) leg.constrain(dt, strike && kicking === leg, reset)
 
     const time = s.tick / HZ
@@ -296,6 +312,9 @@ function createSolver(THREE, { root, joints }) {
     hips.position.y -= response.sink + .098*wind
     hips.position.x += .026 * wave - kickSide * strike * .048 + response.side * response.brace * .053
     hips.position.z += response.fore * response.brace * .065 + leanIn
+    const overrun = contact?.braced && age < .24 ? smooth((forward-3)/2) *
+      (1-smooth((age-.018)/.16)) : 0
+    hips.position.z += stretch*.142 + overrun*Math.max(0,.202-.72*origin.distanceTo(root.position))
     const dive = gloves.dive
     const bank = gloves.side * dive
     const faceGoal = wrap(gloves.yaw-yaw)
@@ -334,7 +353,7 @@ function createSolver(THREE, { root, joints }) {
     for (const leg of legs) drop = Math.max(drop, leg.dropNeeded(root, hips))
     if (!reset) drop = Math.max(drop, hips.position.y - height - dt * 1.1)
     drop = Math.min(drop, rest.y * .165)
-    if (!reset && strike) drop = Math.min(drop, Math.max(0, hips.position.y - height + dt * 3.8))
+    if (!reset && strike && !overrun) drop = Math.min(drop, Math.max(0, hips.position.y - height + dt * 3.8))
     hips.position.y -= drop
     height = hips.position.y
     // Move the entire skeleton for aerial contact. The root stays on the pitch.

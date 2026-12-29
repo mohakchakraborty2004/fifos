@@ -1028,3 +1028,27 @@ test('practice slide has no triangle crossings in either B10 detail level', {
     }
   }
 })
+
+test('cutback run meets all accepted dribble and reverse kick surfaces on the numbered tick', async t => {
+  const { scanBootContacts } = await import('../sim-qa/boot-contacts.mjs')
+  for (const seed of [42,20260054]) {
+    const { contacts,goalTick } = await scanBootContacts(seed)
+    assert.equal(goalTick,415)
+    assert.equal(contacts.length,13)
+    let gap = 0, point = 0, estimate = 0
+    for (const {hit,close,broadcast} of contacts) {
+      // The dribble collider has no wire foot. Inspect the anatomical
+      // side of the approach even if the other boot is closer to the ball.
+      const side = hit.foot ?? (hit.playerId === 'CBA-orl' ? 'L' : 'R')
+      for (const level of [close,broadcast]) {
+        const sample = level[side]
+        gap = Math.max(gap,Math.abs(sample.gapMm))
+        point = Math.max(point,sample.pointDistanceMm)
+        estimate = Math.max(estimate,Math.abs(sample.estimatedGapMm))
+        assert.ok(Math.abs(sample.gapMm) < 10 && sample.pointDistanceMm < 10,
+          hit.kind+' '+hit.tick+' '+side)
+      }
+    }
+    t.diagnostic(`seed ${seed}, worst sphere gap ${gap.toFixed(2)} mm, surface point ${point.toFixed(2)} mm, linear estimate ${estimate.toFixed(2)} mm`)
+  }
+})

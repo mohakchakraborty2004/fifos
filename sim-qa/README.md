@@ -158,18 +158,65 @@ speed is an equal-mass energy proxy. Player masses are unavailable. The
 stoppage in the red-card case freezes movement until restart preparation.
 Dismissed models disappear as in the production scene.
 
-The impact tests require a world unit vector, a positive strength up to 1,
-a positive tick duration and a stable impact throughout its active window.
+The impact tests require a world unit vector, strength in [0,1],
+a positive tick duration and a stable impact until age reaches duration.
+An explicit restart reposition may clear the impact early.
 The missed slide, glancing stumble, dangerous fall and shoulder pressure
 are expected to fail on the original baseline, which has no impact field.
 The clean and contested cases must avoid spurious falls.
 
-The motion tests drive B10 and C06 directly. They inspect world-space bone
-lengths, knee flexion and local elbow and ankle angles on each frame. The
-provisional upper bounds are 2.65, 2.7 and π/2 radians respectively. Skin
-all bind-pose boot vertices up to 6% of height. Allow 2 cm of turf tolerance
-and require both boots to settle. A slide or fall should lower the pelvis
-below 32% of height for at least 80 ms, then rise by at least 12% of height.
-Allow up to 5% of height difference in minimum pelvis height across rendering
-schedules. These are input replays with headless skeletal measurements.
-They do not exercise network interpolation, video capture or the goal replay UI.
+The motion tests drive B10 and C06 directly. Measure thigh and shin lengths
+at 0.24 and 0.235 of player height. Check local knee X in [0,2.60] and the
+forearm quaternion angle up to 2.45 radians. Outside a fall or slide, compose
+hips and upper leg in root space and check YZX pitch in [−2.18,0.86], yaw
+within ±0.85 and roll within ±0.95 radians. Ankle angle is diagnostic.
+Repeated draws of an identical state allow 0.01 mm of joint drift.
+
+At 60 FPS the outfield players in these drills keep ordinary ankle pivots at
+least 0.045 of player height above ground and toe pivots above ground. During
+falls and slides omit those pivot checks. Instead report whole-mesh floor,
+hips and head heights at the nearest tick to 46% of impact duration. C06's
+controlled ground reference is within 1 mm of the turf with hips below 0.28 m
+and head below 0.65 m. Record departures in match play separately.
+
+At every frame measure both skinned boots. Allow up to 2 cm penetration,
+require a grounded support boot at rest and allow a 44 mm receiving-foot lift
+within 1.55 m of the ball. For a slide or fall, require the pelvis below 32%
+of height for at least 80 ms and a rise of at least 12% of height. Minimum
+pelvis height may differ by up to 5% of height across rendering schedules.
+These are input replays with headless skeletal measurements. They do not
+exercise video capture or the goal replay UI.
+
+### Record a slide using ordinary practice controls
+
+Use the default CBA–VGR opening drill, seed 42, default 16:9 broadcast camera.
+Leave controls idle for ticks 1–58. Hold D and Left Shift on ticks 59–97,
+tap L on tick 97 and release everything on tick 98. Allow play to continue
+through tick 180. The camera basis matters. Use the actual camera direction
+before sampling input and refresh attacking context every third tick.
+
+```sh
+D02_STRICT=1 node --test --test-name-pattern 'keyboard slide' tests/D02.test.mjs
+```
+
+`playPracticeSlide(42, (command, state) => {})` from `sim-qa/index.mjs`
+drives this sequence with real keyboard events, camera and practice simulation.
+Read the callback state immediately or clone it to retain a frame. The test
+also sends production snapshots and deltas through both 20 Hz sync views in
+memory and compares impact and recovery to the authoritative values.
+
+### Diagnostic comparison
+
+The original `4fb2fa4` baseline passed 69/76 with the expanded harness.
+Four impact cases and the practice slide lacked impact data. Neither the
+missed slide nor the fouled runner went to ground. All previous law,
+scoring and opening cases passed.
+
+With `b41fb2e` and only C07 `736d8f7` overlaid, 73/76 passed. Sarlo won
+a slide at tick 97 and recovered at tick 154. Glancing contact gave Orlen
+a 16-tick stumble and the shoulder gave him nine ticks of pressure. After
+the dangerous tackle, Orlen's fall cleared at restart placement on tick 32.
+Dismissed Blune still carried an expired slide at tick 58. The old motion
+controller missed the ground phase for both the slide and the fall. At the
+46% checkpoint the measured hips/head heights were 0.682/1.293 m and
+0.793/1.374 m respectively. Final combined motion verification is pending.

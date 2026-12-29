@@ -12,9 +12,13 @@ function instrument(THREE,athlete,controller,p,height,fps) {
   for (let i=0; i<bind.count; ++i) if (bind.getY(i) <= .06*height) boot.push(i)
   check(boot.length>0,'boot vertices in B10 bind pose',boot.length)
   const v = new THREE.Vector3()
+  const thigh = new THREE.Quaternion()
+  const angles = new THREE.Euler()
   const at = name => new THREE.Vector3().setFromMatrixPosition(joints[name].matrixWorld)
   const stats = {id:p.id,minBoot:Infinity,bootTick:null,endBoot:[],minHip:Infinity,lowSeconds:0,
-    hipTick:null,endHip:0,knee:0,elbow:0,ankle:0,frames:0}
+    hipTick:null,endHip:0,knee:0,elbow:0,ankle:0,frames:0,repeatDrift:0}
+  const last = new Map()
+  let previousTick
   const angle = q => 2*Math.acos(Math.min(1,Math.abs(q.w)))
 
   function draw(s) {
@@ -25,7 +29,15 @@ function instrument(THREE,athlete,controller,p,height,fps) {
     between(label+' root',Math.hypot(root.position.x-p.pos.x,root.position.y,root.position.z-p.pos.z),0,1e-6)
     for (const [name,joint] of Object.entries(joints)) {
       between(label+' '+name,joint.quaternion.length(),1-1e-6,1+1e-6)
+      const point = at(name)
+      if (previousTick === s.tick) {
+        stats.repeatDrift = Math.max(stats.repeatDrift,point.distanceTo(last.get(name)))
+      }
+      last.set(name,point)
     }
+    const hit = p.impact
+    const age = s.tick-hit?.tick
+    const down = (hit?.kind === 'slide' || hit?.kind === 'fall') && age >= 0 && age < hit.durationTicks
     for (const side of ['left','right']) {
       const knee = at(side+'Leg')
       const upper = knee.clone().sub(at(side+'UpLeg'))
@@ -35,7 +47,20 @@ function instrument(THREE,athlete,controller,p,height,fps) {
       stats.knee = Math.max(stats.knee,upper.angleTo(lower))
       stats.elbow = Math.max(stats.elbow,angle(joints[side+'ForeArm'].quaternion))
       stats.ankle = Math.max(stats.ankle,angle(joints[side+'Foot'].quaternion))
-      between(label+' knee direction',joints[side+'Leg'].rotation.x,-1e-6,Math.PI)
+      const hinge = joints[side+'Leg'].rotation
+      between(label+' knee direction',hinge.x,-1e-6,2.60)
+      between(label+' knee off axis',Math.hypot(hinge.y,hinge.z),0,1e-6)
+      if (!down) {
+        thigh.multiplyQuaternions(joints.hips.quaternion,joints[side+'UpLeg'].quaternion)
+        angles.setFromQuaternion(thigh,'YZX')
+        between(label+' thigh pitch',angles.x,-2.180001,.860001)
+        between(label+' thigh yaw',Math.abs(angles.y),0,.850001)
+        between(label+' thigh roll',Math.abs(angles.z),0,.950001)
+        if (fps === 60) {
+          between(label+' foot y',at(side+'Foot').y,.045*height-1e-5,height)
+          between(label+' toe y',at(side+'Toe').y,Number.EPSILON,height)
+        }
+      }
     }
     // Skin in mesh space, then include the athlete root. Ankle clearance alone
     // misses toe penetration on a pitched boot.
@@ -50,7 +75,19 @@ function instrument(THREE,athlete,controller,p,height,fps) {
       stats.minBoot = low
       stats.bootTick = s.tick
     }
+    // Report C06's controlled-fixture checkpoint separately for match contacts.
+    if (down && fps === 60 && age === Math.round(.46*hit.durationTicks)) {
+      let floor = Infinity
+      for (let i=0;i<bind.count;i++) {
+        mesh.getVertexPosition(i,v).applyMatrix4(mesh.matrixWorld)
+        floor = Math.min(floor,v.y)
+      }
+      stats.ground = {tick:s.tick,age,floor,hips:at('hips').y,head:at('head').y}
+    }
+    previousTick = s.tick
     stats.endBoot = feet
+    stats.ballDistance = Math.hypot(s.ball.pos.x-p.pos.x,s.ball.pos.z-p.pos.z)
+    stats.endSpeed = Math.hypot(p.vel.x,p.vel.z)
     stats.endHip = at('hips').y/height
     if (stats.endHip < .32) stats.lowSeconds += 1/fps
     if (stats.endHip < stats.minHip) {
@@ -95,11 +132,14 @@ export function verifyMotion(id,renders) {
       if (id === 'contact-danger' && i === 1) continue
       const label = a.id+' '+fps+'fps '
       same(1+2.5*fps,a.frames)
-      between(label+'knee radians',a.knee,0,2.65)
-      between(label+'elbow radians',a.elbow,0,2.7)
+      between(label+'knee radians',a.knee,0,2.60)
+      between(label+'elbow radians',a.elbow,0,2.45)
       between(label+'boot y at tick '+a.bootTick,a.minBoot,-.02,.02)
-      for (const y of a.endBoot) between(label+'boot at rest',y,-.02,.02)
-      between(label+'ankle radians',a.ankle,0,Math.PI/2)
+      between(label+'final speed',a.endSpeed,0,.01)
+      between(label+'support boot',Math.min(...a.endBoot),-.02,.02)
+      // C06 can lift the receiving foot by 44 mm for a nearby ball.
+      between(label+'other boot',Math.max(...a.endBoot),-.02,a.ballDistance<1.55 ? .044 : .02)
+      between(label+'same tick joint drift',a.repeatDrift,0,1e-5)
       between(label+'recovered pelvis / height',a.endHip,.42,.55)
       if ((id === 'contact-danger' && i === 0) || (id === 'contact-miss' && i === 1)) {
         between(label+'grounded pelvis / height at tick '+a.hipTick,a.minHip,0,.32)

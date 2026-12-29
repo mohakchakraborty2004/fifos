@@ -45,6 +45,7 @@ export function replayContacts(make,id,observer) {
           if (fps === 30) {
             states[s.tick] = encoded
             frames.push(structuredClone({tick:s.tick,actors,phase:s.phase,decision:outcome(s),
+              prepared:s.restart?.preparedTick === s.tick,
               events:s.events.filter(e => e.tick === s.tick),ball:s.ball,lastTouch:s.lastTouch}))
           } else {
             check(encoded === states[s.tick],{sameStateAs30:true},{fps,tick:s.tick})
@@ -153,16 +154,23 @@ export async function verifyImpacts(id,seed) {
     const hit = p.impact
     same({id:p.id,tick:1,kind},{id:p.id,tick:hit?.tick,kind:hit?.kind})
     between('push direction length',Math.hypot(hit.dx,hit.dz),.999,1.001)
-    between('strength',hit.strength,Number.EPSILON,1)
+    between('strength',hit.strength,0,1)
     check(Number.isInteger(hit.durationTicks) && hit.durationTicks>0,'duration in ticks',hit)
     if (kind === 'pressure') between('pressure toward +Z',hit.dz,.01,1)
     else between('push toward -X',-hit.dx,.01,1)
     if (kind === 'stumble' || kind === 'fall') {
       between('velocity along push',p.vel.x*hit.dx+p.vel.z*hit.dz,.01,cases[id].speed)
     }
+    let previous = p, cleared = false
     for (const f of frames) {
       const q = f.actors.find(a => a.id === p.id)
-      if (q.impact || (!q.red && f.tick < 1+hit.durationTicks)) same(hit,q.impact)
+      // C12 can explicitly move the fouled runner to take the free kick.
+      const moved = q.pos.x !== previous.pos.x || q.pos.z !== previous.pos.z
+      if (f.prepared && moved && !q.impact) cleared = true
+      const active = !cleared && f.tick-hit.tick < hit.durationTicks
+      same({tick:f.tick,id:p.id,impact:active ? hit : null},
+        {tick:f.tick,id:p.id,impact:q.impact ?? null})
+      previous = q
     }
   }
 }

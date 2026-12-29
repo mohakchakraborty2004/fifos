@@ -50,3 +50,53 @@ for (const {id,seed} of listCases().filter(c => c.id.startsWith('contact-'))) {
     verifyMotion(id,renders)
   })
 }
+
+test('D02 practice keyboard slide and recovery across both 20 Hz views seed=42', {
+  skip:pending && 'integration/simulation.mjs pending'
+}, async t => {
+  const {playPracticeSlide} = await import('../sim-qa/index.mjs')
+  const {createSync,encodeSnapshot} = await import('../sync/index.mjs')
+  let now = 0, prior = null, onset, recovered, stride
+  const views = [0,1].map(seat => createSync({seat,now:() => now,send:() => {}}))
+  const sarlo = s => s.players.find(p => p.id === 'CBA-sar')
+  const challenges = []
+  try {
+    await playPracticeSlide(42,(command,s) => {
+      const p = sarlo(s)
+      challenges.push(...s.events.filter(e => e.tick === s.tick && e.type === 'tackle' && e.playerId === p.id))
+      if (s.tick === 97) {
+        assert.deepEqual([command.action,command.edge,s.selected[0]],['slide','press',p.id])
+        assert.deepEqual([s.lastTouch?.tick,s.lastTouch?.playerId,s.lastTouch?.kind],[s.tick,p.id,'slide'])
+        assert.equal(p.impact?.kind,'slide')
+        onset = structuredClone(p.impact)
+        stride = p.stride
+      }
+      if (onset && !recovered) {
+        const age = s.tick-onset.tick
+        if (age < onset.durationTicks) {
+          assert.deepEqual(p.impact,onset)
+          assert.equal(p.stride,stride,'running stride during slide at tick '+s.tick)
+          assert.ok(p.recovery>0)
+        } else {
+          assert.ok(!p.impact && !p.recovery,'slide still locked at tick '+s.tick)
+          recovered = s.tick
+        }
+      }
+      if (s.tick%3 !== 0) return
+      now = s.tick*1000/60
+      const packet = encodeSnapshot(s,prior,command.seq,now)
+      prior = structuredClone(s)
+      for (const view of views) {
+        assert.ok(view.receive(packet))
+        const sample = view.sample()
+        assert.deepEqual([sample.tick,sarlo(sample).impact,sarlo(sample).recovery],[s.tick,p.impact,p.recovery])
+      }
+    })
+    assert.deepEqual(challenges.map(e => [e.tick,e.kind,e.deliberate]),[[97,'slide',true]])
+    assert.ok(recovered>onset.tick)
+    assert.deepEqual([prior.phase,prior.score],['live',[0,0]])
+    t.diagnostic(JSON.stringify({onset,recovered}))
+  } finally {
+    for (const view of views) view.dispose()
+  }
+})

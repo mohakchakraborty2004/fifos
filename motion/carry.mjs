@@ -268,7 +268,8 @@ export function createCarry(THREE, legs) {
     if (accept && range<.74 && abs(across)>.095) {
       const other=legs[Number(across>0)]
       if (other!==kicking || age>.065) {
-        const x=other.sign*.146
+        // Do not aim a drop step through the ball as the pelvis turns.
+        const x=other.sign*.146-clamp(lateralSpeed*.052,-.09,.09)*smooth((speed-3.5)/.9)
         target.set(p.pos.x+c*x+p.vel.x*.052,other.sole,p.pos.z-z*x+p.vel.z*.052)
         other.pose(target,yaw,0,accept)
       }

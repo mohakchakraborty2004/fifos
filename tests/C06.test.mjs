@@ -2107,3 +2107,26 @@ test('named carrier cuts reach the accepted foot on both meshes and clear the di
   if (!count) return t.skip('legacy dribbles have no anatomical foot')
   t.diagnostic(JSON.stringify({count,peak,overlap}))
 })
+
+test('the heel clears a reversing roll through the two frames after impact',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {inspectTurnContacts}=await import('../sim-qa/turn-display.mjs')
+  if (!inspectTurnContacts) return t.skip('requires skinned contact probe')
+  let count=0
+  for(const angle of [-135,180]) {
+    const trace={mode:'practice',gear:'jog',angle,from:210,to:210}
+    for(const fps of [30,60]) {
+      const [hit]=inspectTurnContacts(trace,{fps})
+      if (!hit?.foot) continue
+      assert.ok(hit.drawn)
+      const after=hit.adjacent.filter(([tick])=>tick>hit.tick)
+      assert.equal(after.length,fps/30)
+      for (const [tick,levels] of after) for (const pair of levels) {
+        count++
+        assert.ok(Math.min(...pair)>=-10,JSON.stringify({angle,fps,tick,pair}))
+      }
+    }
+  }
+  if (!count) return t.skip('requires the named short roll')
+})

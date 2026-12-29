@@ -473,7 +473,7 @@ function createSolver(THREE, { root, joints }) {
     pivot.sample(p,yaw,spin,dt,reset,moving,gait.room,range,age,contact)
     const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
     for (const leg of legs) {
-      if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball)
+      if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball, moving && dribble && contact.named && age<.4 && contact.running)
       const firstStep = recovery.releasing(leg)
       const recoverMiss = contact?.missed && age<.1
       const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||

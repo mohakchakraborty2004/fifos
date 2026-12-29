@@ -1,12 +1,37 @@
 # FIFOS release checks
 
-## Local network baseline
+## Verified runtime 4cb5116
 
-D01 used [the online test suite](../online-qa/README.md) at `8fc42e2`
-with game revision `e5aa312` plus `2ca5090`. Two local WebSocket clients
-finished 3–1. The Chromium socket run finished 1–2. **The current
-transport recheck is pending.** All runs stayed on one machine. WAN
-play remains untested.
+The broad suite passed **764 tests** with zero failures. All **24 opt-in
+checks** passed in separate runs, covering 13 network scenarios, six
+browser integration checks and five production-server checks.
+
+D01 ran each long match once. **All five met the original open-play
+scoring criterion.** The separate cooperative own goal is excluded.
+
+| Local connection | Score (home–away) |
+| --- | --- |
+| Direct WebSockets | 5–0 |
+| Chromium WebSockets | 0–3 |
+| Simulated 50 ms round trip | 2–0 |
+| Simulated 100 ms round trip | 4–0 |
+| Simulated 180 ms round trip | 2–0 |
+
+At 180 ms, seed `2112702111` produced an open-play goal at tick 9942
+and a restart at tick 10122. The rate limiter and input queue rejected
+no presses, releases or cancels across the five runs. At 180 ms, the
+limiter rejected 57 hold or movement samples.
+
+All connections stayed on one machine. The delay profiles used ±20%
+jitter per direction and 2% simulated message loss. WAN play remains
+untested. See [D01's per-run measurements](../online-qa/evidence.md)
+and the [test procedure](../online-qa/README.md).
+
+## Earlier network baseline
+
+D01 used test revision `8fc42e2` with game revision `e5aa312` plus
+`2ca5090`. Two local WebSocket clients finished 3–1. The Chromium socket
+run finished 1–2. These measurements describe that earlier build only.
 
 The following runs simulated round-trip delay with ±20% jitter per
 direction and 2% message loss. The simulator dropped disposable movement
@@ -22,7 +47,7 @@ The timing and position columns report the 95th percentile.
 Mean JSON payload per seat was about 295–307 kB/s downstream and
 16–17 kB/s upstream, excluding WebSocket framing.
 
-**The 180 ms run failed the goal criterion** on seed `2678397023`.
+**The earlier 180 ms run failed the goal criterion** on seed `2678397023`.
 The server rejected 24 inputs for exceeding its rate limit, including
 two action transitions after the last shot. The data do not establish
 why the match ended scoreless.
@@ -46,24 +71,42 @@ ticks, median processing time was 0.434 ms and the 95th percentile was
 
 ## Software rendering and kickoff input
 
-Integration reported these results for two SwiftShader clients on `328164b`.
+**Use Automatic for normal play.** Switch to **Overhead · 2D** if input
+feels slow. In two 30-second SwiftShader runs on `628540b`, D04 measured
+about 3 fps on High even at 540p. High missed most key releases.
+
+| Sustained run | High releases recorded | Automatic peer releases recorded |
+| --- | --- | --- |
+| 1 | 8 of 31 | 28 of 31 |
+| 2 | 5 of 30 | 24 of 30 |
+
+Integration also reported these earlier results for two SwiftShader
+clients on `328164b`.
 
 | Graphics quality | Drawing buffer | Result |
 | --- | --- | --- |
 | Automatic | 960 × 540 | All six release checks passed. |
 | Forced High · 3D | 1920 × 1080 | Rendering dropped below 1 fps and kickoff input was missed. |
 
-Use **Automatic** or **Overhead · 2D** on software renderers. Revision
-`628540b` changed input handling and added resolution scaling for slow
-online High sessions. The forced High kickoff case needs a retest.
+In a separate short check on `628540b`, the home client used **High** and
+the away client used **Automatic**, both on SwiftShader. Both reached live play and registered
+movement and all six J/K press and release pairs per seat. The clients
+made one check for fresh server state during the inputs. No server errors
+were reported.
+
+The High client's drawing buffer narrowed from 1920 to 960 and then
+640 pixels. The longest observed frame took **6,283 ms**. These mixed
+tests leave two simultaneous High clients unverified after the changes.
 
 ## Replay coverage
 
-The [integration board](../docs/board.md#continuous-pitchside-playback)
-records Pitchside framing checks at 30, 60 and 120 Hz. Revision `af6cd81`
-added corrections to joint poses and ball rotation after replay seeks.
-The earlier multiplayer results below predate Pitchside and do not establish
-end-to-end coverage of this angle.
+The unpacked `4cb5116` build included the [Pitchside camera](../camera/pitchside.mjs)
+from `c3559a2`, the [replay module](../replay/index.mjs) and the seek
+corrections from `af6cd81`. All 30 focused camera, replay and seek checks
+passed. A separate Chromium test against the unpacked server confirmed
+that a goal replay used the close view, retained live control directions
+and returned to Broadcast. This check used a practice goal. End-to-end
+Pitchside playback in a two-player room remains unverified.
 
 ## Earlier multiplayer and graphics rehearsal
 
@@ -199,12 +242,13 @@ path if necessary.
 
 ```sh
 c=/usr/local/bin/chromium
-node --test tests/integration-pitchside.test.mjs
+node --test tests/B11.test.mjs tests/C16.test.mjs \
+  tests/integration-pitchside.test.mjs tests/integration-seek.test.mjs
 env -u DISPLAY FIFOS_QA_CHROMIUM="$c" FIFOS_QA_URL=http://127.0.0.1:7315 \
   node --test tests/integration-render.test.mjs
 env -u DISPLAY B07_CHROMIUM="$c" B08_CHROMIUM="$c" B09_CHROMIUM="$c" \
   B10_CHROMIUM="$c" B11_CHROME="$c" node --test --test-concurrency=1 \
   tests/A03.test.mjs tests/B02-visual.test.mjs tests/B07.test.mjs \
   tests/B08.test.mjs tests/B09.test.mjs tests/B10.test.mjs \
-  tests/B11.test.mjs tests/B11-film.test.mjs
+  tests/B11-film.test.mjs
 ```

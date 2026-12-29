@@ -51,10 +51,10 @@ terminal to restore the defaults after setting PowerShell variables.
 
 ## 2. Create and join
 
-**Using software rendering?** Before kickoff, open **Settings → Graphics
-quality** and leave it on **Automatic**. If controls feel delayed, switch
-to **Overhead · 2D**. In the two-player SwiftShader test on `328164b`,
-forcing **High · 3D** at 1080p caused missed kickoff input.
+**Start with Automatic.** Before kickoff, check **Settings → Graphics
+quality**. If controls feel delayed, switch to **Overhead · 2D**.
+Forcing **High · 3D** on a software renderer can cause long pauses, even
+when the game reduces resolution.
 
 1. **Host** · Keep the terminal running. Open the game URL, click **Create
    Room**, enter a nickname and click **Create Room** again.
@@ -123,8 +123,8 @@ Each player chooses their own **Graphics quality**.
   Otherwise it requests High.
 - **High · 3D** requests stadium reflections, floodlight glow and richer
   shadows even in a small window. Effects depend on hardware support.
-  During online play, the game can reduce resolution if frames take
-  too long to draw while keeping High effects enabled.
+  During online play, the game can reduce resolution to keep High
+  effects enabled when frames take too long to draw.
 - **Low · 3D** keeps the stadium, moving nets and animated players while
   reducing graphics work.
 - **Overhead · 2D** shows the pitch from above. Camera height, zoom and

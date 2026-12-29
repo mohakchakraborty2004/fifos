@@ -15,6 +15,7 @@ class PackageTests(unittest.TestCase):
         allowed = {
             'camera/film.mjs', 'camera/film-shaders.mjs', 'camera/film.md',
             'ball/visual.mjs', 'lighting/materials.mjs', 'stadium/cloth.mjs',
+            'online-qa/evidence.md',
             'athlete/anatomy.mjs', 'athlete/surface.mjs', 'athlete/MAKEHUMAN.md',
             'athlete/PROVENANCE.md',
             'athlete/LICENSE.txt', 'athlete/NOTICE', 'athlete/ASSET_CREDITS.md',
@@ -28,6 +29,7 @@ class PackageTests(unittest.TestCase):
             'camera/private-trace.mjs', 'perf/secret.mjs', 'online-qa/trace.jsonl',
             'test-results/trace.zip', 'visual-qa/raw.webm', 'reference/footage.mp4',
             'docs/private.md', 'docs/results.json', 'contracts/notes.md',
+            'online-qa/private.md', 'online-qa/evidence.json',
         }
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()

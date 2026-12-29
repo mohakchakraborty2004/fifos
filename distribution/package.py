@@ -64,6 +64,9 @@ def sources():
         paths.add('athlete/MAKEHUMAN.md')
     if 'camera/film.mjs' in paths:
         paths.update({'camera/film-shaders.mjs', 'camera/film.md'})
+    # D01 publishes an aggregate report separately from the runtime.
+    if (ROOT / 'online-qa/evidence.md').is_file():
+        paths.add('online-qa/evidence.md')
     return sorted(paths)
 
 

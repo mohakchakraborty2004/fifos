@@ -1,4 +1,4 @@
-import { markingVertices } from './markings.mjs'
+import { filterMarkings, markingVertices } from './markings.mjs'
 
 /** @typedef {{x: number, z: number}} V2 */
 /** @typedef {{x: number, y: number, z: number}} V3 */
@@ -128,11 +128,17 @@ export function createPitch(THREE, scene, options = {}) {
 
   // Offset depth only, keeping every painted vertex on the ground plane.
   const paint = new THREE.BufferGeometry()
-  paint.setAttribute('position', new THREE.Float32BufferAttribute(markingVertices(pitch), 3))
+  const edges = []
+  paint.setAttribute('position', new THREE.Float32BufferAttribute(markingVertices(pitch, edges), 3))
+  paint.setAttribute('paintEdge', new THREE.Float32BufferAttribute(edges, 3))
   paint.computeVertexNormals()
   const lines = new THREE.Mesh(paint, new THREE.MeshStandardMaterial({
-    color: 0xffffff, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
+    color: 0xffffff, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
   }))
+  lines.material.onBeforeCompile = filterMarkings
+  // Blend paint before the transparent ball and player contact shadows.
+  lines.renderOrder = -1
   lines.name = 'lines'
   lines.receiveShadow = true
 

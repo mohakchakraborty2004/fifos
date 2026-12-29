@@ -150,3 +150,73 @@ test('restart locations are legal, mirrored and safe to copy into mutable state'
     assert.notEqual(restartPosition('corner', exit).x, 0)
   }
 })
+
+// In the integrated checkout, set B01_CHROMIUM to a Chromium executable.
+// Measure paint alpha directly so turf, shadows and players cannot mask gaps.
+test('WebGL paint remains continuous at 540p and sharp at 1080p without MSAA', {
+  skip: !process.env.B01_CHROMIUM
+}, async t => {
+  const { chromium } = await import('playwright')
+  const { fileURLToPath } = await import('node:url')
+  const browser = await chromium.launch({
+    executablePath: process.env.B01_CHROMIUM,
+    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const files = new Map([
+    ['/three.module.js', import.meta.resolve('three')],
+    ['/three.core.js', new URL('three.core.js', import.meta.resolve('three'))],
+    ['/index.mjs', new URL('../pitch/index.mjs', import.meta.url)],
+    ['/markings.mjs', new URL('../pitch/markings.mjs', import.meta.url)]
+  ])
+  await page.route('http://paint.test/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<canvas></canvas>' })
+    if (!files.has(path)) return route.abort()
+    return route.fulfill({ contentType: 'text/javascript', path: fileURLToPath(files.get(path)) })
+  })
+  await page.goto('http://paint.test/')
+  const result = await page.evaluate(async () => {
+    const T = await import('/three.module.js')
+    const { createPitch, pitch } = await import('/index.mjs')
+    const renderer = new T.WebGLRenderer({ alpha: true, antialias: false })
+    const gl = renderer.getContext()
+    const { lines } = createPitch(T, new T.Scene())
+    const scene = new T.Scene()
+    scene.add(lines, new T.AmbientLight(0xffffff))
+    const camera = new T.PerspectiveCamera(16, 16 / 9, 0.2, 300)
+    camera.position.set(0, 25, 92)
+    camera.lookAt(0, 0, -4.5)
+    function render(width, height) {
+      renderer.setSize(width, height)
+      renderer.render(scene, camera)
+      const pixels = new Uint8Array(width * height * 4)
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+      return (x, y) => pixels[4 * (y * width + x) + 3] / 255
+    }
+    const low = render(960, 540)
+    const project = (x, z) => new T.Vector3(x, 0, z).project(camera)
+    function alpha(x, z) {
+      const p = project(x, z)
+      return low(Math.floor(480 * (1 + p.x)), Math.floor(270 * (1 + p.y)))
+    }
+    let gaps = 0
+    const radius = pitch.circleRadius - pitch.lineWidth / 2
+    for (let i = 0; i < 1000; i++) {
+      const angle = i * Math.PI / 500
+      if (alpha(radius * Math.cos(angle), radius * Math.sin(angle)) < 0.1) gaps++
+      if (alpha(i * 0.05 - 25, -pitch.halfWidth + pitch.lineWidth / 2) < 0.1) gaps++
+    }
+    const high = render(1920, 1080)
+    const row = Array.from({ length: 32 }, (_, i) => high(944 + i, 540))
+    const expected = 1920 * project(pitch.lineWidth / 2, -4.5).x
+    return { gaps, expected, width: row.reduce((a, b) => a + b),
+      partial: row.filter(a => a > 0 && a < 1).length, calls: renderer.info.render.calls }
+  })
+  t.diagnostic(JSON.stringify(result))
+  assert.equal(result.gaps, 0)
+  assert.equal(result.calls, 1)
+  assert.ok(result.partial <= 2)
+  assert.ok(Math.abs(result.width - result.expected) < 0.05)
+})

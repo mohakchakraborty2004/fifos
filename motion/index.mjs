@@ -3,6 +3,7 @@ import { createCarry } from './carry.mjs'
 import { createReception } from './reception.mjs'
 import { createStrike } from './strike.mjs'
 import { createMatcher } from './matching.mjs'
+import { createDuel } from './duel.mjs'
 import { createDynamics } from './dynamics.mjs'
 import { createGround } from './ground.mjs'
 import { createGloves } from './gloves.mjs'
@@ -43,6 +44,8 @@ function createSolver(THREE, { root, joints }) {
   const rest = hips.position.clone()
   const legs = [createLeg(THREE, joints, 'left', 1), createLeg(THREE, joints, 'right', -1)]
   const dynamics = createDynamics()
+  const duel = createDuel(joints,legs)
+  let duelActive = false
   const boot = createStrike(THREE,root)
   const matchPose = createMatcher()
   const ground = createGround(THREE, root, joints)
@@ -94,7 +97,7 @@ function createSolver(THREE, { root, joints }) {
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     contact = {
       tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
-      landingYaw:yaw, oldYaw, transfer, running:kind === 'dribble' && speed > 3,
+      missed:event.outcome === 'miss', landingYaw:yaw, oldYaw, transfer, running:kind === 'dribble' && speed > 3,
       // A passive deflection is a recoil, not a second kick.
       foot: !upperBody.has(kind) && kind !== 'block' && !event.outcome,
       side: Math.sign(side || lateral || 1)
@@ -138,6 +141,7 @@ function createSolver(THREE, { root, joints }) {
       between.id = p.id
       between.number = p.number
       between.team = p.team
+      between.position = p.position
       const impulsive = hypot(p.vel.x - previous.vx, p.vel.z - previous.vz) > 11 * gap / HZ
       const onset = impulsive && p.impact?.tick > first && p.impact.tick <= s.tick ? p.impact.tick : null
       // An expired impact can still cover an intermediate missing tick.
@@ -391,6 +395,16 @@ function createSolver(THREE, { root, joints }) {
     neck.rotation.set(-drive * .43, .32 * gaze, -.21 * roll)
     head.rotation.set(-drive * .32 + .2 * near + .25 * header, .68 * gaze, -.25 * roll)
 
+    // Keep keeper reach and the surface-constrained fall/slide solver
+    // independent of outfield upper-body phases.
+    const upright = p.position !== 'GK' && !hands && !header && !throwing &&
+      !response.slide && p.impact?.kind !== 'fall'
+    if (upright) {
+      duel.sample(p,s,yaw,dt,reset || !duelActive,forward,lateral,spin,phase,front,across,contact,age,kickSide)
+      duel.body()
+    }
+    duelActive = upright
+
     let drop = 0
     for (const leg of legs) drop = Math.max(drop, leg.dropNeeded(root, hips))
     if (!reset) drop = Math.max(drop, hips.position.y - height - dt * 1.1)
@@ -418,6 +432,7 @@ function createSolver(THREE, { root, joints }) {
       const relaxed = run * (1 - response.brace) * (1 - hands) * (1 - strike)
       joints[side + 'Hand'].rotation.set(.08*pump + relaxed*(.23 - .13*pump),
         sign*(.1 + .26*relaxed),sign*(.06*load - .18*relaxed))
+      if (upright) duel.arm(side,sign)
       if (hands > .001) gloves.aim(side, sign, yaw, hands)
       if (!reset && hands > .001) {
         arm.quaternion.copy(previousArm.rotateTowards(arm.quaternion, 27 * dt))

@@ -5,18 +5,18 @@ const LIMIT = 235
 // practice match mutates its snapshots in place. The serialized input doubles
 // as an exact key for same-tick corrections and a recipe for a changed branch.
 function input(p, s) {
-  const {id, team, number, pos, vel, facing, stride, balance, recovery, impact, keeper} = p
+  const {id, team, number, position, pos, vel, facing, stride, balance, recovery, impact, keeper} = p
   const {matchId, tick, phase, possession, lastTouch, ball} = s
   const players = []
   for (const q of s.players) {
     // At most 1.8 m of motion can be reconstructed across a packet gap.
     // Shield and landing checks have a further reach of less than 1.7 m.
     if (!q.red && q.id !== id && Math.hypot(q.pos.x-pos.x,q.pos.z-pos.z) < 3.6) {
-      players.push({team:q.team,pos:q.pos})
+      players.push({team:q.team,pos:q.pos,vel:q.vel})
     }
   }
   return JSON.stringify([
-    {id, team, number, pos, vel, facing, stride, balance, recovery, impact,
+    {id, team, number, position, pos, vel, facing, stride, balance, recovery, impact,
       keeper:keeper && {mode:keeper.mode,sign:keeper.sign,hand:keeper.hand,target:keeper.target}},
     {matchId, tick, phase, possession, lastTouch, players,
       ball:{pos:ball.pos,vel:ball.vel,heldBy:ball.heldBy},

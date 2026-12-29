@@ -1181,3 +1181,48 @@ test('rear reception clears both boots and transfers to the named through-pass f
       assert.deepEqual(hits,hz===30 ? (odd ? [33,45] : [44]) : [33,44,45])
   }
 })
+
+test('mirrored receipt, planted cut, missed challenge and release use both shoulders and gaze', async t => {
+  const {matchFactory} = await import('../sim-qa/match.mjs')
+  const {place,launch,xy,xyz} = await import('../sim-qa/support.mjs')
+  const make = await matchFactory(42)
+  for (const dir of [-1,1]) {
+    const {s,runner,marker,tick} = make()
+    place(runner,0,0)
+    place(marker,3.9,1.3*dir)
+    launch(s,xyz(3.35,.11,.14*dir),xyz(-8,0,0))
+    const attacker = modelFor(runner), defender = modelFor(marker)
+    t.after(()=>{attacker.dispose(); defender.dispose()})
+    const poses = [], frames = []
+    for (let i=1;i<=95;i++) {
+      const move = i<=23 ? xy(.24) : i<=42 ? xy(.82,.36*dir) : i<=68 ? xy(.16,-.95*dir) : xy(.9)
+      tick({move,aim:xy(1,-.03*dir),sprint:i>=25,action:i===78?'pass':'none',
+        edge:i===78?'release':'hold',held:.32},
+      {move:i<40?xy(-.45,-.08*dir):xy(-.25,-.68*dir),aim:xy(-1),
+        action:i===51?'tackle':'contain',edge:i===51?'press':'hold'})
+      frames.push(structuredClone(s))
+      attacker.draw(s,60,{replay:true},runner)
+      defender.draw(s,60,{replay:true},marker)
+      const a=attacker.joints,b=defender.joints
+      poses.push(anglesOf(b))
+      if (i===20) {
+        assert.equal(s.lastTouch.playerId,runner.id)
+        assert.ok(Math.abs(a.leftShoulder.rotation.z)+Math.abs(a.rightShoulder.rotation.z)>.08)
+        assert.ok(a.head.rotation.x>.19)
+      }
+      if (i===40) assert.ok(b.hips.position.y < .49*clubs[1].players.find(q=>q.id===marker.id).height)
+      if (i===51) assert.ok(s.events.some(e=>e.tick===51 && e.outcome==='miss'))
+      if (i===78) assert.equal(s.lastTouch.kind,'pass')
+      for (const j of [a,b]) for (const side of ['left','right']) {
+        const elbow = j[side+'ForeArm'].rotation.x
+        assert.ok(elbow<0 && elbow>=-2.28)
+      }
+    }
+    assert.ok(angularStep(poses[57],poses[81])>.35)
+    for (const i of [60,38,51,77,94]) {
+      const frame=frames[i]
+      defender.draw(frame,60,{replay:true},frame.players.find(p=>p.id===marker.id))
+      close(angularStep(poses[i],anglesOf(defender.joints)),0)
+    }
+  }
+})

@@ -622,7 +622,7 @@ function createSolver(THREE, { root, joints }) {
       hips.position.z += (-.151-hips.position.z)*carry.crouch
       hips.position.y += (rest.y*.836-hips.position.y)*carry.crouch
     }
-    hips.rotation.set(.035 * run, -.1 * weight - twist * .48, .055 * wave, 'XYZ')
+    hips.rotation.set(.035 * run + gloves.hinge, -.1 * weight - twist * .48, .055 * wave, 'XYZ')
     if (dive) {
       hips.rotation.set(hips.rotation.x, hips.rotation.y*(1-dive) + faceGoal*dive,
         hips.rotation.z*(1-dive) - bank*.24, 'YXZ')
@@ -697,7 +697,7 @@ function createSolver(THREE, { root, joints }) {
       if (upright) duel.arm(side,sign)
       if (moving) gait.arm(side,sign)
       if (moving) pivot.arm(side,sign)
-      if (hands > .001) gloves.aim(side, sign, yaw, hands)
+      if (hands > .001) gloves.aim(side, sign, yaw, hands,reset?null:previousArm,reset?null:previousElbow)
       if (!reset && hands > .001) {
         arm.quaternion.copy(previousArm.rotateTowards(arm.quaternion, 27 * dt))
         elbow.quaternion.copy(previousElbow.rotateTowards(elbow.quaternion, 30 * dt))

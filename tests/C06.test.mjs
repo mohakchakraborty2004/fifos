@@ -2380,3 +2380,85 @@ test('a defender assigned keeper duty braces and settles in live play and replay
     } finally { acting.dispose(); reference.dispose() }
   }
 })
+
+// A glove can meet the ball between the coarser LOD's vertices.
+function gloveSurface(mesh) {
+  const {index,attributes:{skinIndex}}=mesh.geometry
+  const vertices=new Map(), faces=[], nearest=vector()
+  for (let i=0;i<skinIndex.count;i++) {
+    if (mesh.skeleton.bones[skinIndex.getX(i)].name.endsWith('Hand')) vertices.set(i,vector())
+  }
+  for (let i=0;i<index.count;i+=3) {
+    const points=[0,1,2].map(j=>vertices.get(index.getX(i+j)))
+    if (points.every(Boolean)) faces.push(new THREE.Triangle(...points))
+  }
+  assert.ok(faces.length)
+  return centre=>{
+    for (const [i,v] of vertices) mesh.getVertexPosition(i,v).applyMatrix4(mesh.matrixWorld)
+    let gap=Infinity
+    for (const face of faces)
+      gap=Math.min(gap,face.closestPointToPoint(centre,nearest).distanceTo(centre))
+    return gap-.11
+  }
+}
+
+// These shot trajectories require the gameplay build with the B02 gather.
+test('scoop, overhead catch, moving gather and low parry use the swept and held ball centres', {
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+}, async t=>{
+  const {matchFactory}=await import('../sim-qa/match.mjs')
+  const {place,launch,xyz,xy}=await import('../sim-qa/support.mjs')
+  const make=await matchFactory(20260064)
+  let impact=0, follow=0, step=0, rebound=0
+  for (const [weather,action,x,z,held,save] of [
+    ['dry','shot',25,.3,.3,91], ['rain','chip',35,.85,.3,113],
+    ['dry','chip',35,1.5,.45,97], ['dry','placed',35,2.7,.45,49],
+    ['dry','loft',40,2.7,.15,61], ['rain',null,35,1.45,0,44]
+  ]) for (const turn of action?[false,true]:[false]) {
+    const {s,teams,tick}=make({weather})
+    const p=place(teams[1].find(q=>q.position==='GK'),51,0)
+    const shooter=place(teams[0].find(q=>q.id==='CBA-orl'),x,0)
+    if (action) {
+      s.selected[0]=shooter.id
+      launch(s,xyz(x+.55,.11,.13))
+    } else {
+      place(shooter,12,-21)
+      s.selected[1]=p.id
+      launch(s,xyz(x,1.3,z),xyz(26,-4.5,0),xyz(0,0,19))
+    }
+    const views=[[30,0],[30,1],[60],[120]].map(([hz,phase])=>{
+      const m=modelFor(p), meshes=surfaces(m.root)
+      return {hz,phase,m,gaps:meshes.map(gloveSurface),motions:meshes.map(gloveProbe)}
+    })
+    try {
+      for (let i=1;i<=save+12;i++) {
+        tick(i===1 && action ? {action,edge:'release',held,aim:xy(1,z/(51-x))} : undefined,
+          turn && i>save ? {move:xy(0,1)} : undefined)
+        for (const {hz,phase,m,gaps,motions} of views) {
+          if (hz===30 && i%2!==phase) continue
+          m.draw(s,hz,{tickFraction:1,replay:hz===120})
+          if (i<save-6) continue
+          for (const measure of motions) step=Math.max(step,measure(i))
+          if (i<save) continue
+          const centre=vector().copy(s.ball.pos)
+          if (i===save) {
+            assert.equal(s.lastTouch.tick,i)
+            assert.equal(s.lastTouch.playerId,p.id)
+            assert.equal(s.lastTouch.kind,action?'catch':'parry')
+            for (const gap of gaps) {
+              impact=Math.max(impact,Math.abs(gap(vector().copy(s.lastTouch.pos))))
+              if (!action) rebound=Math.min(rebound,gap(centre))
+            }
+          }
+          if (action) {
+            assert.equal(s.ball.heldBy,p.id)
+            for (const gap of gaps) follow=Math.max(follow,Math.abs(gap(centre)))
+          } else if (i>save) for (const gap of gaps) assert.ok(gap(centre)>-.01)
+        }
+      }
+    } finally { for (const {m} of views) m.dispose() }
+  }
+  t.diagnostic('Peak mm for contact, gather, glove travel/tick and separate parry endpoint '+
+    [impact,follow,step,rebound].map(v=>(v*1000).toFixed(2)))
+  assert.ok(impact<.025 && follow<.025 && step<.26)
+})

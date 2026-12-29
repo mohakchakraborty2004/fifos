@@ -194,6 +194,81 @@ for (const kind of ['throw','goalKick']) {
   })
 }
 
+const impact = kind => ({kind,tick:0,dx:1,dz:0,strength:0.9,durationTicks:60})
+
+test('a fallen taker can take an immediate free kick only after placement',()=>{
+  const s = state('direct')
+  const taker = s.players[9]
+  s.restart.takerId = taker.id
+  taker.impact = impact('fall')
+  taker.recovery = 0.8
+  taker.yellow = 1
+  const injured = s.players[1]
+  recordInjury(s,{playerId:injured.id,reason:'strain'})
+  injured.impact = impact('fall')
+  injured.recovery = 0.6
+  const before = structuredClone({injured,personnel:s.personnel})
+  s.phase = 'stoppage'
+  const ctx = frame(s)
+  input(s,ctx)
+  s.phase = 'restart'
+  assert.equal(executeRestart(s,ctx),null)
+  assert.deepEqual(ctx.contacts,[])
+  assert.equal(taker.recovery,0.8)
+  assert.deepEqual(taker.impact,impact('fall'))
+
+  prepareRestart(s,ctx)
+  assert.equal(Object.hasOwn(taker,'impact'),false)
+  assert.equal(taker.recovery,0)
+  assert.equal(taker.yellow,1)
+  assert.equal(executeRestart(s,ctx).playerId,taker.id)
+  stepBall(s,ctx)
+  assert.equal(confirmRestart(s,ctx),true)
+  assert.equal(taker.recovery,0.2)
+  assert.deepEqual({injured,personnel:s.personnel},before)
+})
+
+test('restart corrections clear impact only on placed players and preserve unrelated recovery',()=>{
+  const s = state('throw')
+  const [keeper,defender] = s.players.filter(p=>p.team===1)
+  keeper.impact = impact('fall')
+  keeper.recovery = 0.7
+  defender.impact = impact('stumble')
+  defender.recovery = 0.3
+  const ctx = frame(s)
+  assert.deepEqual(defender.impact,impact('stumble'))
+  defender.pos = {...s.restart.pos}
+  executeRestart(s,ctx)
+  assert.equal(Object.hasOwn(defender,'impact'),false)
+  assert.equal(defender.recovery,0.3)
+  assert.deepEqual(keeper.impact,impact('fall'))
+  assert.equal(keeper.recovery,0.7)
+  s.phase = 'live'
+  s.restart = null
+  const players = structuredClone(s.players)
+  const live = frame(s)
+  executeRestart(s,live)
+  confirmRestart(s,live)
+  assert.deepEqual(s.players,players)
+})
+
+test('shoot-out placement clears impacts and matches the unaffected lineup',()=>{
+  const clean = tiedAfterExtraTime()
+  // An unrelated cooldown on a player without an impact must survive placement.
+  clean.players[0].recovery = 0.3
+  const s = structuredClone(clean)
+  for (const [i,p] of s.players.entries()) {
+    if (i===0) continue
+    p.impact = impact(['slide','fall','pressure','stumble'][i%4])
+    if (i%4<2) p.recovery = 0.8
+  }
+  frame(clean)
+  frame(s)
+  assert.equal(clean.players[0].recovery,0.3)
+  assert.deepEqual(s,clean)
+  assert.ok(clean.players.every(p=>!Object.hasOwn(p,'impact')))
+})
+
 test('kickoff, goal kick, throw and corner positions remain legal after movement',()=>{
   for (const kind of ['kickoff','goalKick','throw','corner']) {
     const s = state(kind)

@@ -393,9 +393,12 @@ function createSolver(THREE, { root, joints }) {
       impact ? (point.x-p.pos.x)*cos(yaw)-(point.z-p.pos.z)*sin(yaw) : across,
       s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
       age,reset,dribble,kicking)
+    carry.circle(p,s.ball,yaw,front,across,s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
+      s.ball.vel.x*sin(yaw)+s.ball.vel.z*cos(yaw)-forward,age,reset,dribble,kicking)
     reach.approach(p,s,yaw,front,across,spin,speed,contact,age,reset)
     const moving = p.position!=='GK' && !hands && !header && !throwing && !p.impact
     if (moving) gait.sample(p,s,yaw,cadence,dt,reset,activity,forward,lateral,turn,brake,range,age,contact)
+    carry.backstep(p,s.ball,yaw,forward,lateral,front,across,age,reset || !moving,contact)
     const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
     for (const leg of legs) {
       if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball)
@@ -449,6 +452,10 @@ function createSolver(THREE, { root, joints }) {
     if (carry.loading) {
       hips.position.z += (-.128-hips.position.z)*carry.loading
       hips.position.y -= .09*carry.loading
+    }
+    if (carry.crouch) {
+      hips.position.z += (-.151-hips.position.z)*carry.crouch
+      hips.position.y += (rest.y*.836-hips.position.y)*carry.crouch
     }
     hips.rotation.set(.035 * run, -.1 * weight - twist * .48, .055 * wave, 'XYZ')
     if (dive) {

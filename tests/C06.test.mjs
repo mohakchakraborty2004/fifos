@@ -1672,3 +1672,54 @@ test('a speed-limited landing bears weight at the ankle actually reached', async
     close(leg.target.y,leg.sole)
   }
 })
+
+test('heel transfer follows observed travel before release, including a no-pass continuation', {
+  skip:!existsSync(new URL('../sim-qa/locomotion-inputs.mjs',import.meta.url))
+}, async t => {
+  const {playLocomotion} = await import('../sim-qa/locomotion-inputs.mjs')
+  const history = new Map()
+  const observed = new Set()
+  let gap = 0, point = 0
+  for (const [route,id,contacts] of [
+    ['stride','CBA-sar',{33:'right',44:'right',45:'left'}],
+    ['pass','CBA-sar',{33:'right',38:'right'}],
+    ['stride','CBA-orl',{127:'left'}],
+    ['jockey','CBA-sar',{74:'right',94:'left'}],
+    ['cutback','CBA-sar',{376:'right',379:'right'}]
+  ]) {
+    const end = Math.max(...Object.keys(contacts).map(Number))
+    const tracks = [[30,0],[30,1],[60,0],[120,0]].map(([hz,phase])=>({hz,phase}))
+    await playLocomotion(42,route,(_,s)=>{
+      if (s.tick>end) return
+      const p = s.players.find(q=>q.id===id)
+      for (const track of tracks) {
+        const {hz,phase} = track
+        if (hz===30 && s.tick%2!==phase) continue
+        const m = track.model ??= modelFor(p)
+        const side = contacts[s.tick]
+        const touch = side && s.lastTouch
+        const options = {replay:hz===120,tickFraction:touch ? touch.t : 1}
+        m.draw(s,hz,options,p)
+        if (id==='CBA-sar' && s.tick>=33 && s.tick<=37 && ['stride','pass'].includes(route)) {
+          const key = [hz,phase,s.tick].join('/')
+          const pose = JOINTS.map(name=>m.joints[name].matrixWorld.toArray())
+          if (route==='stride') history.set(key,pose)
+          else assert.deepEqual(pose,history.get(key))
+        }
+        if (!touch) continue
+        assert.equal(touch.tick,s.tick)
+        assert.equal(touch.playerId,id)
+        observed.add(s.tick)
+        for (const mesh of surfaces(m.root)) {
+          gap = Math.max(gap,Math.abs(bootDistance(mesh,side,touch.pos)-.11))
+          point = Math.max(point,bootDistance(mesh,side,touch.contactPoint))
+        }
+        m.draw(s,hz,{...options,tickFraction:1},p)
+      }
+    })
+    for (const track of tracks) track.model.dispose()
+  }
+  t.diagnostic(JSON.stringify({gap,point}))
+  assert.equal(observed.size,9)
+  assert.ok(gap<.01 && point<.01)
+})

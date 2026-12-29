@@ -8,7 +8,9 @@ export function createCarry(THREE, legs) {
   const target = new THREE.Vector3()
   const plant = new THREE.Vector3()
   const transfer = new THREE.Vector3()
-  let receiving, load = 0
+  const pivot = new THREE.Vector3()
+  let pivotYaw
+  let receiving, load = 0, sweep = false, crouch = 0
   let weight = 0, side = 0, brace, plantedYaw
   function anchor(leg,out) {
     if (brace !== leg) return
@@ -19,6 +21,39 @@ export function createCarry(THREE, legs) {
   // Let the free foot arc around it while the cushioning leg takes weight.
   // Keep the winding leg available across another short same-side touch.
   function ready(leg) { return receiving === leg && load > .35 }
+  // A low diagonal cushion may be played with the heel or carried
+  // through to the other foot. Circle the ball with the receiving
+  // boot, then return to the approach lane if it is still rolling.
+  function circle(p,ball,yaw,ahead,across,cross,forward,age,reset,dribble,kicking) {
+    if (reset || p.impact) {
+      sweep = false
+      crouch = 0
+    }
+    if (!dribble || p.impact || age>.18) sweep = false
+    else if (age<=1/60) {
+      sweep = ahead<-.31 && ahead>-.53 && abs(across)>.255 && abs(across)<.46 &&
+        kicking.sign*cross<-.48 && forward>0 && ball.pos.y<.2
+    }
+    crouch=clamp(crouch+(sweep && age<.10 ? .205 : -.124),0,1)
+    if (!sweep || age<=1/60) {
+      pivotYaw = undefined
+      return
+    }
+    const back = clamp(age/.070,0,1)
+    const through = clamp((age-.070)/.067,0,1)
+    const stride = smooth(hypot(p.vel.x,p.vel.z)/1.52)
+    const side = kicking.sign
+    const x = across+side*(-.23+.176*back*stride+.16*sin(through*PI*.72))
+    const z = ahead+.10-.426*smooth(back)+.538*smooth(through)
+    const lift = (.092+.030*stride)*(1-through)+.124*stride*sin(PI*back)+.17*sin(PI*through)
+    target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,kicking.sole+lift,
+      p.pos.z - sin(yaw)*x + cos(yaw)*z)
+    const pitch = -.15*sin(PI*through)
+    kicking.pose(target,yaw+side*(.35+.63*(1-back))*(1-through),pitch,1-smooth((through-.75)/.25))
+    const other = legs[Number(side>0)]
+    if (age<.04) pivotYaw = other.anchor(pivot)
+    if (pivotYaw!==undefined) other.pose(pivot,pivotYaw,0,1-smooth((age-.103)/.062))
+  }
   function rear(p,ball,yaw,ahead,across,cross,age,reset,dribble,kicking) {
     if (reset || p.impact) { load = 0; receiving = null }
     const close = dribble && !p.impact && ahead < -.2 && ahead > -.5 &&
@@ -43,6 +78,33 @@ export function createCarry(THREE, legs) {
       const weight = smooth(load/.28)*(1-smooth((load-.75)/.22))
       kicking.pose(transfer,yaw,0,weight)
     }
+  }
+  // Cushion with the unweighted heel when shuffling backwards over
+  // a slow, central ball. Let the landing take over before preparing
+  // the other heel. Leave the shuffle in control of the support foot.
+  let free, catchWeight = 0
+  function backstep(p,ball,yaw,forward,lateral,ahead,across,age,reset,contact) {
+    if (reset || age<=1/60 || p.impact || contact?.kind!=='dribble') {
+      free = null
+      catchWeight = 0
+      return
+    }
+    const closure = ball.vel.x*sin(yaw)+ball.vel.z*cos(yaw)-forward
+    const alignment = smooth((-forward-.45)/.72)*smooth((.21-abs(across))/.15)*
+      smooth((.26-ball.pos.y)/.1)*smooth((.84-abs(lateral))/.5)
+    const approach = alignment*smooth((ahead+.71)/.11)*smooth((-ahead-.32)/.14)*
+      smooth((closure+.06)/.15)*smooth((age-.20)/.105)
+    catchWeight += clamp(approach-catchWeight,-.16,.22)
+    if (!catchWeight) {
+      free = null
+      return
+    }
+    free ??= legs[Number(legs[0].target.y<=legs[1].target.y)]
+    const x = across + free.sign*.024
+    const z = ahead + .212
+    target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,free.sole+.092+.035*sin(PI*catchWeight),
+      p.pos.z - sin(yaw)*x + cos(yaw)*z)
+    free.pose(target,yaw-free.sign*.44,0,catchWeight)
   }
   function prepare(p, ball, yaw, forward, lateral, ahead, across, age, reset, dribble, kicking, accel, rearTouch) {
     // When the runner is overtaking a short push, the next swing goes
@@ -123,12 +185,25 @@ export function createCarry(THREE, legs) {
     const tuck = dribble && age > 1/60 && !p.impact && ball.pos.y < .23 ?
       smooth((-ahead-.10)/.22) * smooth((ahead+.73)/.21) * smooth((.5-abs(across))/.19) *
       smooth(age/.055) * (1-smooth((age-.18)/.12)) : 0
+    // If the ball is slowing alongside the hip, the next preparation
+    // must blend through the tail of the cushion, even with a small tuck.
+    const wrap = weight && dribble && side===kicking.sign && forward>.8 && !p.impact ?
+      smooth((ahead+.25)/.15)*smooth((.05-ahead)/.12)*smooth((abs(across)-.21)/.14)*
+      smooth((age-.085)/.075)*smooth((.245-age)/.07) : 0
     if (tuck) {
       const leg = kicking
       const x = across*.58, z = ahead + .20 - .017*smooth((age-.08)/.09)
       target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,leg.sole+.10,
         p.pos.z - sin(yaw)*x + cos(yaw)*z)
       leg.pose(target,yaw,0,tuck)
+      if (!wrap) return 0
+    }
+    if (wrap) {
+      const turn = clamp(atan2(across-side*.095,.22),-1,1)
+      const x = across - side*.277, z = ahead-.095
+      target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,kicking.sole+.10+.096*sin(PI*wrap),
+        p.pos.z - sin(yaw)*x + cos(yaw)*z)
+      kicking.pose(target,yaw+turn,0,wrap)
       return 0
     }
     if (!weight) return 0
@@ -141,5 +216,5 @@ export function createCarry(THREE, legs) {
     leg.pose(target,yaw+angle*(1-heel),0,weight)
     return 0
   }
-  return {prepare,anchor,rear,ready,get loading(){return smooth(load)}}
+  return {circle,get crouch(){return smooth(crouch)},backstep,prepare,anchor,rear,ready,get loading(){return smooth(load)}}
 }

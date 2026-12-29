@@ -92,7 +92,7 @@ export function createStride(THREE,joints,legs) {
 
     // The leading leg steps out. The following foot closes the gap without
     // crossing. Use a short double-support transfer while travelling back.
-    const orient = smooth((clearance-.72)/.28)*(carry ? smooth(age/.088) : hit)*(1-smooth((abs(turn)-1)/2))
+    const orient = age<=1/60 ? 0 : smooth((clearance-.72)/.28)*(carry ? smooth(age/.088) : hit)*(1-smooth((abs(turn)-1)/2))
     if (shuffle<.06) shufflePhase=abs(lateral)>.42 ? (lateral>0 ? .43 : .93) : phase
     else shufflePhase=(shufflePhase+dt*speed/(1.59-.36*flank))%1
     marking = orient*shuffle

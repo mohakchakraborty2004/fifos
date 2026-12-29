@@ -24,8 +24,8 @@ export function createStadium(THREE, scene, {quality, renderer} = {}) {
   const technical = touchline(THREE, root, materials, random, compact)
   north.add(technical)
   const reflect = compact ? null : windscreens(THREE, scene, root, technical, renderer)
-  const west = hangNet(THREE, root, -1)
-  const east = hangNet(THREE, root, 1)
+  const west = hangNet(THREE, root, -1, compact)
+  const east = hangNet(THREE, root, 1, compact)
   scene.add(root)
 
   const recent = new Map()

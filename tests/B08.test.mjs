@@ -578,7 +578,7 @@ test('B02 fast shots, glances and outside contacts push both nets away from the 
 })
 
 test('cord constraints keep seams joined and attachments still while a wave spreads and relaxes', t => {
-  const {draw, net} = fixture(t, 'low')
+  const {draw, net} = fixture(t, 'high')
   const xyz = net('East'), rest = xyz.slice()
   const back = (i,j) => 3*(61*j+i)
   const top = (i,j) => back(i,j+21)
@@ -675,4 +675,144 @@ test('goal tail rebuilds by exact ID at 30/60/120 Hz, on late delivery, rewind a
   const version = attribute.version
   frame(570)
   assert.equal(attribute.version,version)
+})
+
+function maxMotion(xyz, rest, region = () => true) {
+  let peak = 0
+  for (let i=0; i<xyz.length; i+=3) {
+    if (!region(Math.abs(rest[i]),rest[i+1],rest[i+2])) continue
+    peak = Math.max(peak,Math.hypot(xyz[i]-rest[i],xyz[i+1]-rest[i+1],xyz[i+2]-rest[i+2]))
+  }
+  return peak
+}
+
+test('11v11 high shot transmits tension to roof and side before the second impact on either end', async t => {
+  const {create,step} = await import('../integration/simulation.mjs')
+  const high = fixture(t,'high'), low = fixture(t,'low')
+  for (const sign of [-1,1]) {
+    const end = sign < 0 ? 'West' : 'East'
+    const s = create({matchId:'B'+sign,seed:42,clubs:['CBA','VGR']})
+    assert.equal(s.players.length,22)
+    s.phase = 'live'
+    s.restart = null
+    s.countdown = 0
+    s.ball = {pos:{x:51*sign,y:1.75,z:1.18},vel:{x:43*sign,y:4.2,z:16},spin:{x:0,y:0,z:0}}
+    const fine = high.net(end), coarse = low.net(end), rest = fine.slice()
+    const geometry = f => f.root.getObjectByName(end+' net').geometry
+    assert.equal(geometry(low).index.count * 4,geometry(high).index.count)
+    let peak = 0, roof = 0, side = 0, rebound = 0
+    while (s.tick < 110) {
+      step(s)
+      const before = structuredClone(s.ball)
+      high.draw(s)
+      low.draw(s)
+      assert.deepEqual(s.ball,before)
+      const motion = maxMotion(fine,rest)
+      assert.ok(motion < .65)
+      if (s.tick < 5) assert.equal(motion,0)
+      peak = Math.max(peak,motion)
+      if (s.tick < 20) {
+        roof = Math.max(roof,maxMotion(fine,rest,(x,y) => x<53.6 && y>2.3))
+        side = Math.max(side,maxMotion(fine,rest,(x,y,z) => x<53.6 && z>3.68 && y<2.2))
+      }
+      if (s.tick === 24) rebound = maxMotion(fine,rest,(_,y,z) => z>3.68 && y<2.2)
+      if (s.tick === 9) {
+        // A new interpolated position within a tick may shear the pocket,
+        // but must not inject momentum or affect the next solver step.
+        const sliding = fine.slice()
+        const contact = s.events.find(e=>e.type==='net')
+        const pos = {...s.ball.pos,z:contact.pos.z}
+        high.draw({...s,ball:{...s.ball,pos}})
+        let slip = 0
+        for (let i=2;i<fine.length;i+=3) slip = Math.max(slip,sliding[i]-fine[i])
+        assert.ok(slip>.025 && slip<.08)
+        high.draw(s)
+        assert.deepEqual(fine,sliding)
+      }
+      if (![9,17,24,110].includes(s.tick)) continue
+      // The low mesh drops intermediate samples but keeps the same knots.
+      let base = 0, k = 0
+      for (const [w,h] of [[60,20],[60,16],[16,20],[16,20]]) {
+        for (let j=0;j<=h;j+=2) for (let i=0;i<=w;i+=2) {
+          const a = base + 3*(j*(w+1)+i)
+          for (let c=0;c<3;c++) assert.equal(coarse[k++],fine[a+c])
+        }
+        base += 3*(w+1)*(h+1)
+      }
+      assert.equal(k,coarse.length)
+    }
+    assert.deepEqual(s.events.filter(e=>e.type==='net').map(e=>[e.tick,e.part]),[[5,'back'],[20,'side']])
+    assert.deepEqual(s.score,sign>0?[1,0]:[0,1])
+    assert.ok(peak>.4 && roof>.07 && side>.01 && rebound>.06)
+    assert.deepEqual(fine,rest)
+    t.diagnostic(JSON.stringify({end,peak,roof,side,rebound}))
+  }
+})
+
+test('slow B02 roll transfers little energy, wide miss leaves cloth untouched', t => {
+  const {draw,net} = fixture(t,'high')
+  const xyz = net('East'), rest = xyz.slice()
+  for (const miss of [true,false]) {
+    const s = state(0)
+    const vx = miss ? 26 : .5
+    s.ball = {pos:miss?{x:51,y:1.5,z:4.4}:{x:54.32,y:.11,z:.5},
+      vel:{x:vx,y:0,z:0},spin:{x:0,y:0,z:-vx/.11}}
+    let peak = 0
+    for (s.tick=1;s.tick<=95;s.tick++) {
+      stepBall(s,{dt,contacts:[],emit(type,data) {
+        const e = {id:String(s.events.length),tick:s.tick,type,...data}
+        s.events.push(e)
+        return e
+      }})
+      draw(s)
+      peak = Math.max(peak,maxMotion(xyz,rest))
+    }
+    assert.deepEqual(xyz,rest)
+    if (miss) assert.equal(peak,0)
+    else {
+      assert.equal(s.events.filter(e=>e.type==='net').length,2)
+      assert.ok(peak>.002 && peak<.025)
+      t.diagnostic('Slow roll peak '+peak.toFixed(4)+' m')
+    }
+  }
+})
+
+test('seed 42 outside finish matches sparse C16 playback, seeks, repeated contacts and reset', async t => {
+  const {playDuel} = await import('../sim-qa/duel-inputs.mjs')
+  const {createReplay} = await import('../replay/index.mjs')
+  const replay = createReplay({seat:0,send:assert.fail})
+  t.after(replay.dispose)
+  const {draw,net} = fixture(t,'high')
+  const xyz = net('East'), rest = xyz.slice()
+  const live = new Map()
+  const result = await playDuel(42,'outside',(_,s)=>{
+    draw(s)
+    if (s.tick<248) assert.deepEqual(xyz,rest)
+    if (s.tick%3===0) {
+      replay.record(s)
+      if (s.tick>=237) live.set(s.tick,xyz.slice())
+    }
+  })
+  const hits = result.events.filter(e=>e.type==='net')
+  assert.equal(result.events.find(e=>e.type==='goal').tick,237)
+  assert.deepEqual(hits.map(e=>e.tick),[248,291,292,292])
+  assert.equal(new Set(hits.map(e=>e.id)).size,4)
+  const peak = maxMotion(live.get(252),rest)
+  assert.ok(peak>.11 && peak<.22)
+  assert.ok(maxMotion(live.get(294),rest)<.012)
+  assert.equal(replay.sample(0).tick,87)
+  for (const tick of [252,246,252,294,291,294,237,321]) {
+    const frame = replay.sample((tick-87-60)*1000/60)
+    assert.equal(frame.tick,tick)
+    const original = structuredClone(frame)
+    draw(frame)
+    assert.deepEqual(frame,original)
+    assert.deepEqual(xyz,live.get(tick))
+    draw(frame)
+    assert.deepEqual(xyz,live.get(tick))
+  }
+  assert.equal(replay.sample(3000),null)
+  draw(state(500))
+  assert.deepEqual(xyz,rest)
+  t.diagnostic('Outside tick 252 peak '+peak.toFixed(3)+' m')
 })

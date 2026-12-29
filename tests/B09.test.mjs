@@ -107,9 +107,16 @@ test('shared knit has periodic unit normals, tailored seams and independently ow
   const body = sample(128, 128)
   assert.ok(body.slope > .005 && body.slope < .05)
   assert.ok(sample(16, 128).finish > body.finish)
-  for (const [u, v] of [[128, 37.5], [384, 16.5], [128, 246], [38, 128]]) {
+  for (const [u, v] of [[128, 37.5], [384, 22], [128, 246], [38, 128], [7, 128], [128, 28]]) {
     const seam = sample(u, v)
     assert.ok(seam.slope > 2 * body.slope && seam.finish < body.finish)
+  }
+  // The cloth pulls diagonally at the arm and gathers at the waistband,
+  // but does not become glossier at the crests of these folds.
+  for (const [x, y] of [[51, 110], [64, 211]]) {
+    const fold = sample(x, y)
+    assert.ok(fold.slope > 2 * body.slope)
+    assert.equal(fold.finish, body.finish)
   }
   // The left and right sides must continue the vent repeat across U=0.
   const row = width * height / 2
@@ -241,7 +248,7 @@ if (process.env.B09_CHROMIUM) test('B10 knit detail under grazing light fades at
     const { createAthlete } = await import('/athlete/index.mjs')
     const renderer = new T.WebGLRenderer()
     const scene = new T.Scene()
-    const camera = new T.OrthographicCamera(-1, 1, 1, -1, .1, 5)
+    const camera = new T.OrthographicCamera(-1, 1, 1, -1, .1, 300)
     camera.position.set(0, .69, 3)
     const key = new T.DirectionalLight(0xffffff, 3.8)
     key.position.set(-4, 1, 1)
@@ -256,28 +263,38 @@ if (process.env.B09_CHROMIUM) test('B10 knit detail under grazing light fades at
     for (const club of clubs.slice(0, 2)) {
       const player = club.players.find(p => p.id === club.captain)
       const texture = kitTexture(T, club, club.home, player)
-      const athlete = createAthlete(T, { club, player, kit: club.home, texture })
+      const athlete = createAthlete(T, { club, player, kit: club.home, texture, surface })
       const mesh = athlete.root.getObjectByProperty('isSkinnedMesh', true)
       const material = mesh.material.find(m => m.map === texture)
+      if (material.normalMap !== surface.normalMap || material.roughnessMap !== surface.roughnessMap ||
+          material.normalScale.x !== .55 || material.normalScale.y !== .55 || material.roughness !== .94) {
+        throw Error('B10 surface binding changed')
+      }
       athlete.root.scale.setScalar(1 / player.height)
       scene.add(athlete.root)
       function frame(detail, size, stature, offset) {
         renderer.setSize(size, size)
         camera.zoom = 2 * stature / size
+        // Three LOD divides camera distance by zoom. Exercise the actual
+        // broadcast geometry for the far samples, including the 64px case.
+        camera.position.z = stature <= 64 ? 180 : 3
         camera.position.x = offset / stature
         camera.updateProjectionMatrix()
         material.normalMap = detail ? surface.normalMap : null
         material.roughnessMap = detail ? surface.roughnessMap : null
-        material.normalScale.set(.55, .55)
         material.needsUpdate = true
         renderer.render(scene, camera)
+        if (athlete.root.getCurrentLevel() !== Number(stature <= 64) || renderer.info.render.calls !== 2) {
+          throw Error('Unexpected shirt LOD or draw count')
+        }
         if (renderer.getContext().getError()) throw Error('Shirt render failed')
         ctx.drawImage(renderer.domElement, 0, 0)
         return ctx.getImageData(0, 0, size, size).data
       }
       // Compare paired frames so motion of a silhouette or number does not
       // count as fabric shimmer. Move across a pixel in four subpixel steps.
-      for (const stature of [2400, 64, 25, 14]) {
+      for (const facing of ['front', 'back']) for (const stature of [2400, 64, 25, 14]) {
+        athlete.root.rotation.y = facing === 'back' ? Math.PI : 0
         const size = stature > 64 ? 512 : 32
         let peak = 0, sum = 0, count = 0
         for (const offset of size === 512 ? [0] : [0, .25, .5, .75]) {
@@ -294,7 +311,7 @@ if (process.env.B09_CHROMIUM) test('B10 knit detail under grazing light fades at
             if (diff) count++
           }
         }
-        stats.push({ club: club.id, stature, peak, mean: sum / (count || 1), count })
+        stats.push({ club: club.id, facing, stature, peak, mean: sum / (count || 1), count })
       }
       athlete.dispose()
       texture.dispose()
@@ -304,8 +321,8 @@ if (process.env.B09_CHROMIUM) test('B10 knit detail under grazing light fades at
     renderer.dispose()
     return stats
   })
-  for (const { club, stature, peak, mean, count } of stats) {
-    t.diagnostic(`${club} at ${stature}px, peak RGB channel change ${peak}, mean over changed pixels ${mean.toFixed(2)}`)
+  for (const { club, facing, stature, peak, mean, count } of stats) {
+    t.diagnostic(`${club} ${facing} at ${stature}px, peak RGB channel change ${peak}, mean over changed pixels ${mean.toFixed(2)}`)
     if (stature > 64) assert.ok(peak >= 10 && count > 10000)
     else assert.ok(peak <= 6)
   }

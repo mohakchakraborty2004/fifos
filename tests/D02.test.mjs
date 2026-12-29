@@ -147,8 +147,10 @@ test('D02 turning jockey support and 20Hz encoded reversal',{skip:pending},async
 // Opt in when evaluating C03 named touches with C06 boot placement.
 if (process.env.D02_TURN_CONTACTS==='1') {
   for (const trace of [
+    // Both walk arcs share this uninterrupted approach before the cut at 101.
+    {mode:'lane',gear:'walk',angle:0,from:1,to:100},
     ...[-25,25].map(angle=>({mode:'lane',gear:'walk',angle,from:101,to:220})),
-    {mode:'practice',gear:'jog',angle:-45,from:199,to:255}
+    ...[-45,-90,90,-180,180].map(angle=>({mode:'practice',gear:'jog',angle,from:199,to:255}))
   ]) test(`D02 carrier surface ${trace.mode} ${trace.angle} seed=42`,async()=>{
     const {inspectTurnContacts} = await import('../sim-qa/turn-display.mjs')
     const misses = []

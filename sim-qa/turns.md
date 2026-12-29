@@ -80,7 +80,9 @@ timing or video capture are involved. Inspect class outcomes as well as test cou
 ## Boot placement at accepted turns
 
 ```sh
+node sim-qa/turn-report.mjs contacts '{"gear":"walk","angle":0,"from":1,"to":100}'
 node sim-qa/turn-report.mjs contacts '{"gear":"walk","angle":25,"from":133,"to":133}'
+node sim-qa/turn-report.mjs contacts '{"mode":"practice","angle":180,"from":199,"to":255}'
 node sim-qa/turn-report.mjs contacts '{"mode":"practice","angle":-45,"from":199,"to":255}'
 D02_TURN_CONTACTS=1 node --test --test-name-pattern='D02 carrier surface' tests/D02.test.mjs
 ```
@@ -92,7 +94,9 @@ impact uses a fresh motion history with identical prior visible endpoints and
 a single final update at touch.t. Endpoint uses tickFraction 1, the actual
 ball centre and the continuous display history. Adjacent rows give tick and
 endpoint distances. Skipped ticks are marked drawn=false. The probe tests
-both ±25° walking arcs and a live −45° jog. It checks the named boot within
+the shared walking approach through tick 100, both ±25° walking arcs, and
+live jog turns at −45°, ±90° and ±180°. The reversals use the one-tick
+direction cue described above. It checks the named boot within
 10 mm of the sphere at impact, the opposite boot for penetration over 10 mm
 at impact, and both boots for penetration over 10 mm at the endpoint. Positive follow-through clearance
 is expected. It does not impose a target contact tick or a fixed foot.

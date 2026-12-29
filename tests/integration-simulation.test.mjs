@@ -217,3 +217,11 @@ test('a dismissed player loses the impact on its exact expiry tick, including in
   while (s.tick<150) tick()
   assert.equal(marker.impact,undefined)
 })
+
+test('both local modes use the implemented ground and reject unsupported stadiums',()=>{
+  for (const mode of ['drill','offline']) {
+    assert.equal(createPractice({mode}).getState().settings.stadium,'Harbour')
+    assert.equal(createPractice({mode,settings:{stadium:'Harbour'}}).reset().settings.stadium,'Harbour')
+    assert.throws(()=>createPractice({mode,settings:{stadium:'Elsewhere'}}),/Unsupported stadium/)
+  }
+})

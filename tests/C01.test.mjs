@@ -5,6 +5,7 @@ import { createInput } from '../input/index.mjs'
 import { createDirectory } from '../rooms/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
 import { movePlayer } from '../movement/index.mjs'
+import { prepareRestart } from '../restarts/index.mjs'
 import { createReplay } from '../replay/index.mjs'
 import { createBuffer } from '../sync/interpolation.mjs'
 import { createSync, encodeSnapshot } from '../sync/index.mjs'
@@ -420,6 +421,101 @@ test('a lost release ages out independently of newer ordered inputs and a late r
   assert.deepEqual(local(client.sample(time + 100)).pos, replay.pos)
   assert.deepEqual(client.sample().events, [])
 })
+
+// The restart is awarded before C12 moves the taker, wall and ball. The
+// placement at 151 first reaches a 20 Hz client in the delta at 153.
+function freeKickFrames() {
+  const { live } = samples()
+  const award = { ...live, tick: 150, phase: 'restart',
+    restart: { kind: 'direct', team: 0, pos: { x: 30.46, z: 18.1 } } }
+  award.ball.heldBy = null
+  const placed = advance(award, 1)
+  prepareRestart(placed, { dt: 1 / 60, commands: {}, emit(type, data) {
+    const e = { id: live.matchId + ':1', tick: placed.tick, type, ...data }
+    placed.events.push(e)
+    return e
+  } })
+  assert.equal(placed.restart.preparedTick, 151)
+  assert.equal(placed.restart.wall.length, 3)
+  return { award, prepared: advance(placed, 2) }
+}
+
+for (const seat of [0, 1]) {
+  test(`seat ${seat} presents a prepared free kick atomically, then interpolates normal motion`, () => {
+    const { award, prepared } = freeKickFrames()
+    const { command } = samples()
+    let now = 0
+    const sent = []
+    const client = createSync({ seat, send: m => sent.push(m.command.seq), now: () => now })
+    assert.ok(client.receive(full(award, 3)))
+    const ready = event(prepared.events[0])
+    assert.ok(client.receive(ready))
+    assert.ok(client.input({ ...command, tick: 151 }))
+    now = 50
+    const delta = encodeSnapshot(prepared, award, 4, epoch + now)
+    assert.equal(delta.type, 'delta')
+    assert.ok(client.receive(delta))
+    assert.equal(client.receive(ready), false)
+    assert.equal(client.receive(delta), false)
+    for (let frame = 0; frame < 3; frame++) {
+      const shown = client.sample(now + frame * 1000 / 60)
+      assert.deepEqual(shown.ball, prepared.ball)
+      assert.deepEqual(shown.players, prepared.players)
+      assert.deepEqual(shown.events, prepared.events)
+    }
+
+    const next = advance(prepared)
+    const runner = next.players.find(p => !next.selected.includes(p.id) && p.position === 'MF')
+    const x = runner.pos.x
+    runner.pos.x += 0.25
+    next.restart.executedTick = next.tick
+    now += 50
+    assert.equal(client.receive(encodeSnapshot(next, prepared, 3, epoch + now)), false)
+    assert.ok(client.receive(encodeSnapshot(next, prepared, 4, epoch + now)))
+    const middle = client.sample(now + 25)
+    assert.ok(Math.abs(middle.players.find(p => p.id === runner.id).pos.x - x - 0.125) < 1e-8)
+    assert.deepEqual(middle.events, prepared.events)
+    assert.deepEqual(sent, [4])
+    client.dispose()
+  })
+
+  test(`seat ${seat} recovers missed placement and replays only unacknowledged live input`, () => {
+    const { award, prepared } = freeKickFrames()
+    const { command } = samples()
+    let now = 0
+    const requests = [], sent = []
+    const client = createSync({ seat, now: () => now, send: m => sent.push(m.command.seq),
+      onResync: id => requests.push(id) })
+    assert.ok(client.receive(full(award, 3)))
+    const recovered = advance(prepared)
+    now = 100
+    // Losing the 153 frame breaks this delta. Its ACK is not yet usable.
+    assert.equal(client.receive(encodeSnapshot(recovered, prepared, 5, epoch + now)), false)
+    assert.deepEqual(requests, [award.matchId])
+    assert.deepEqual(client.sample(), award)
+    assert.ok(client.receive(encodeSnapshot(recovered, null, 4, epoch + now)))
+    assert.deepEqual(client.sample(), recovered)
+    assert.equal(client.receive(event(prepared.events[0])), false)
+    assert.equal(client.receive(encodeSnapshot(prepared, award, 4, epoch + 50)), false)
+
+    const live = { ...advance(recovered), phase: 'live', restart: null }
+    now += 50
+    assert.ok(client.receive(encodeSnapshot(live, recovered, 4, epoch + now)))
+    assert.equal(client.input(command), false)
+    const pending = { ...command, tick: live.tick + 1, seq: 6, action: 'none' }
+    assert.ok(client.input({ ...pending, seq: 5 }))
+    assert.ok(client.input(pending))
+    const next = advance(live)
+    now += 50
+    assert.ok(client.receive(encodeSnapshot(next, live, 5, epoch + now)))
+    const expected = structuredClone(local(next, seat))
+    movePlayer(expected, pending, { dt: 1 / 60, tick: next.tick + 1 })
+    assert.deepEqual(local(client.sample(now + 100), seat).pos, expected.pos)
+    assert.deepEqual(sent, [5, 6])
+    assert.deepEqual(client.sample().events, prepared.events)
+    client.dispose()
+  })
+}
 
 test('remote playout uses monotonic ms, adapts to jitter and never delays contact or score', () => {
   const { live, goal } = samples()

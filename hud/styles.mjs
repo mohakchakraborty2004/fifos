@@ -27,6 +27,12 @@ export const styles = `
 .home { border-radius:50%; background:var(--paper) }
 .away { background:var(--ink); outline:1px solid var(--ink) }
 #score { background:var(--paper); color:var(--ink); padding:0 .55em; font-weight:900; white-space:pre }
+#penalties,#finalPenalties {
+  color:var(--lime); background:#1b3046; white-space:nowrap; font-weight:850;
+  border-radius:.25em; padding:.32em .6em
+}
+#penalties { width:fit-content; margin-top:.2em }
+#finalPenalties { font-size:.8em }
 #calls { margin-top:.3em; font-size:max(10px,.8em) }
 #calls div,#network,#name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 #calls div { background:var(--glass); width:fit-content; max-width:100%; padding:.44em .8em; margin-top:.15em; border-left:.3em solid var(--lime) }
@@ -112,6 +118,7 @@ li { height:auto; line-height:var(--row); overflow-wrap:anywhere; padding-inline
   }
   :host(.inline) .result { grid-area:1/1; padding:0 .6em; gap:.3em; font-size:12px }
   :host(.inline) #finalScore { margin-inline:auto }
+  :host(.inline) #finalPenalties { font-size:10px; padding:.3em .4em; margin-left:auto }
   :host(.inline) .heading { grid-area:1/2; padding:0 .6em; gap:.4em }
   :host(.inline) #details { grid-area:2/1/3/3 }
   :host(.inline) #statsTitle { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }

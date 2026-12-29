@@ -1,6 +1,6 @@
 # FIFOS 1.0 integration board
 
-**Release held for review.** The [heartbeat and local play corrections](#heartbeat-and-local-play) follow the [room recovery update](#room-recovery-update) at `d6816a5`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
+**Release held for review.** See the [clock and restart corrections](#clock-and-restart-corrections) following `c6e3fd9`. The [heartbeat and local play corrections](#heartbeat-and-local-play) follow the [room recovery update](#room-recovery-update) at `d6816a5`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
 
 The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix below. Each owner supplies the listed directory and `tests/ID.test.mjs`. Ready for integration means an owner revision is available for integrated checks, including those already in the tree. Verified applies only to the acceptance evidence listed. A module smoke alone does not qualify.
 
@@ -14,15 +14,15 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B02 | ball | 38c04db9 | B01 | verified | 743dcf7 panel rotation and 08249af shared flight, D02 strict and seek checks |
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
 | B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 0e31428 bounded movement, f9d4187 accepted tactics only, 030c00b heartbeat, 1cf9f44 overlapping resume and paired history |
-| B06 | lobby | 10b11376 | A03 B05 | verified | 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 5fffc81 monotonic budgets, 395d011 Harbour, 0e31428 bounded movement, f9d4187 accepted tactics only, 030c00b heartbeat, 1cf9f44 overlapping resume and paired history |
+| B06 | lobby | 10b11376 | A03 B05 | verified | d0ef9b6 reconnect labels, 703db3e Harbour, 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
 | B07 | lighting | 53fb93e0 | B01 | verified | 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
 | B08 | stadium | c860cc09 | B01–02 | verified | 6aa1582 supporter groups and reactions, connected nets, real goal tail seeks and kickoff reset |
 | B09 | identity | 93180a53 | A03 | verified | a6213a6 22 players shared fabric maps, one disposal per map |
 | B10 | athlete | f0f526a5 | A03 B09 | verified | cc9bac9 close hair over 46f4e9d, 184 roster entries and near/far transitions checked |
 | B11 | camera | 09dac2c5 | A01 B01 B07 B08 | verified | ef1a13b live framing with c3559a2 Pitchside, control and strict tests |
 | B12 | match | b8591aa0 | A03 C10 C11 | verified | 6940bca period-end cards, eligibility and stats, d528248 control-share audit |
-| C01 | sync | a148b098 | B03 B05 | verified | fd5072e bounded presentation, delayed replay and predicted impacts |
+| C01 | sync | a148b098 | B03 B05 | verified | a520e92 restart placement, fd5072e bounded presentation, delayed replay and predicted impacts |
 | C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e real retries through heartbeat detection, old tab and expiry isolated from local play |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | e4f0ae8 shared charge transfer and linear chip, both seats checked |
@@ -35,7 +35,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C11 | referee | 06f101cc | B01–02 C09–10 | verified | 3e526a7 touch at first crossing, 3e2d8f2 slide and shot tests across period boundaries |
 | C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | b7908b0 shorter charge on both seats, consumed-command cases pass alongside 9e313a9 |
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
-| C14 | hud | f63ae291 | A03 B11 | verified | f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
+| C14 | hud | f63ae291 | A03 B11 | verified | cdcc15d live and final penalties on both seats, f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
 | C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
 | C16 | replay | e6a84264 | B12 C01 | verified | 44571e5 confirmed poses through missed frames, 22 rigs and ball matched |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | verified | 639d1ae live substitution and reload at 0a6d17f, HT Escape and kickoff checked at 628540b |
@@ -343,3 +343,14 @@ On `afa2dc1`, suppressing traffic in Chromium while leaving the WebSocket OPEN d
 - **Event history.** C01 `fd5072e` keeps 64 official events and allows 128 additional recent events. Seed 42 generated 1,331 events across 43,740 ticks in a full-length AI match. In a separate stream of 14,585 snapshots and deltas plus event envelopes, the full-time sample fell from 1,331 events to 64. No duplicate IDs appeared in 739 sample checks. Median Node sampling time over 60 full-time draws fell from 5.03 ms to 0.31 ms in these runs. This measures client state sampling only. The timing excludes rendering and varies with CPU load.
 
 **Joint verification.** The Node 22 strict run with two test workers, real heartbeat timers and no per-module WebGL overrides passed 838 checks, with zero failures and 43 opt-in skips. Separate Chromium integration runs passed 13/13 recovery and controls checks plus 8/8 reload, rendering and replay checks. The deferred replay reached tick 264 with 22 poses and zero measured pose or ball rotation difference. The full-length C01 test also passed with `FIFOS_C01_MATCH=1 node --expose-gc --test --test-name-pattern=seed-42 tests/C01.test.mjs`. Its final 64 events occupied 18,426 bytes. These runs do not repeat the earlier simulated latency profiles or establish hardware GPU performance.
+
+## Clock and restart corrections
+
+- **Timing.** Moving the real loopback host clock back three seconds originally left both Chromium clients waiting after their pongs. Relearning the offset restored drawing, but input budgets based on wall time rejected 122 and 128 samples in the first rerun. B05 now measures elapsed time with a monotonic clock. In a second stress case the browser stalled for 2.4 seconds at the first pong. The queued frame had already aged beyond the 1.3-second limit. The client now repeats the probe before accepting a new clock offset. In Chromium the steady seat drew tick 222 then 405, advancing from sequence 32 to 163 with ACK 162. The other seat batched three samples, stalled, completed a second probe and drew tick 411 with ACK 63 on sequence 64. Both stayed on their original sockets. Neither sent input while awaiting freshness or received errors.
+- **Recovery.** The recovering browser hides Lineup and Menu, closes an open dialog and stops sending inputs. It labels its own seat as reconnecting and the other as unknown. The connected peer keeps controls and sees the declining AI grace timer. Checks cover 1280×720 and 480×270, then restored field focus and acknowledged input.
+- **Goal kicks.** A disconnected keeper used to wait until the other side received a corner at tick 781. For each seat a six-tick connected gap retained the pass charge. On handoff the AI took one loft at tick 61 and reconnecting produced no second kick.
+- **Restart placement.** In the seed 42 fall scenario, placement occurred at tick 151. Both clients previously showed up to 16.188 m of position error for other players at tick 153 or 8.094 m on the tick 156 keyframe after a dropped update. The first prepared frame now had zero measured error for the wall and ball in all four cases. Control sequences progressed, and the stoppage triggered no replay.
+- **Venue.** Harbour is the only playable ground. Online, Offline and Practice show a fixed stadium. The host rejects other IDs and invalid types. The local entry point also rejects unsupported stadiums. Club ground names remain available as roster details.
+- **Shootout.** In the live seed 42 knockout, both HUDs showed a VGR miss at tick 1696 and a CBA goal at tick 1828 with penalties 4–2. The final kick at tick 1882 gave CBA a 5–3 shootout win. The match score remained 0–0. Chromium checked these states for both seats at 1280×720 and 480×270. Both manual and AI integration tests compare the HUD to the ruling on every kick, including the final one.
+
+**Verification.** Node 22 passed 856 checks with zero failures using two test workers, strict C05 and D02, real C02 timing and Chromium for the lobby. The 44 opt-ins were 21 integration browser checks, 14 D01 profiles, five D05 release checks and four module graphics checks. A separate B05, B06, C01, integration movement and simulation run with the full-length C01 stream passed 103/103. It generated 1,331 events and showed the authoritative 64 at full time. The HUD and integrated penalty run passed 20/20. Older D01 results retain their original scope. These checks do not establish WAN or hardware GPU performance.

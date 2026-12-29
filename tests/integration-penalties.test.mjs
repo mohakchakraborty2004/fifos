@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {create,step} from '../integration/simulation.mjs'
+import {present} from '../hud/presentation.mjs'
+import {clubs} from '../roster/index.mjs'
 import {matchFactory} from '../sim-qa/match.mjs'
 import {command,place,launch,xy,xyz,radius} from '../sim-qa/support.mjs'
 
@@ -32,7 +34,9 @@ test('a dangerous slide in the area leads to a playable penalty and a single str
 for (const mode of ['manual','AI']) {
   test(mode+' shootout uses both sides, a shared goal and an actual winner',t=>{
     const s = create({clubs:['CBA','VGR'],matchId:'shot',seed:42,settings:{halfSeconds:1,knockout:true}})
+    const roster = new Map(clubs.flatMap(c=>c.players.map(p=>[p.id,p])))
     const strikes = []
+    let scores = 0
     // This guard only bounds the test. The simulation always plays until
     // full time and has no special tie breaker or synthetic outcome.
     while (s.phase!=='fulltime' && s.tick<18000) {
@@ -44,6 +48,18 @@ for (const mode of ['manual','AI']) {
         action:'shot',edge:'release',held:.5,aim:team?xy(1):xy(.6,.8)
       })
       step(s,inputs,[manual,manual])
+      if (s.shootout?.kicks.at(-1)?.tick===s.tick) {
+        scores++
+        for (const seat of [0,1]) {
+          const {broadcast} = present(s,roster,seat,{})
+          assert.deepEqual(broadcast.score,[0,0])
+          assert.equal(broadcast.period,'Shootout')
+          assert.equal(broadcast.penalties,'Penalties '+s.shootout.score.join(' – '))
+          const result = s.shootout.kicks.at(-1)
+          const line = broadcast.summary?.events[0] ?? broadcast.lines[0]
+          assert.ok(line.startsWith('Shootout '+result.decision+' · '+s.clubs[result.team]),line)
+        }
+      }
       if (s.shootout && s.lastTouch?.tick===s.tick && s.lastTouch.kind==='shot') {
         assert.equal(s.lastTouch.team,team)
         assert.equal(s.lastTouch.playerId,s.shootout.takerId)
@@ -55,6 +71,7 @@ for (const mode of ['manual','AI']) {
     }
     const so = s.shootout
     assert.ok(so)
+    assert.equal(scores,so.kicks.length)
     t.diagnostic('tick '+s.tick+', '+so.kicks.length+' attempts, '+so.score.join('–'))
     assert.equal(s.phase,'fulltime','did not finish before test timeout')
     assert.equal(s.endReason,'shootout')

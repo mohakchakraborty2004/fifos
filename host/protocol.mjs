@@ -45,8 +45,9 @@ export function settingsPatch(patch, shortHalves) {
     check(Number.isInteger(patch.halfSeconds) && between(patch.halfSeconds, shortHalves ? 1 : 60, 3600))
   }
   if ('knockout' in patch) check(typeof patch.knockout === 'boolean')
-  for (const key of ['weather', 'stadium']) {
-    if (key in patch) check(typeof patch[key] === 'string' && /^[\p{L}\d][\p{L}\d .'-]{0,47}$/u.test(patch[key]))
+  if ('stadium' in patch) check(patch.stadium === 'Harbour')
+  if ('weather' in patch) {
+    check(typeof patch.weather === 'string' && /^[\p{L}\d][\p{L}\d .'-]{0,47}$/u.test(patch.weather))
   }
   return patch
 }
@@ -91,13 +92,17 @@ export function tactics(msg, matchId, lastSeq, club, state, seat) {
   return { xi, formation, width }
 }
 
+// Elapsed milliseconds only. Wall clock corrections must never refill or
+// freeze an input budget, even if a player reconnects during the correction.
+export const elapsedMs = () => performance.now()
+
 /** Token bucket with limited headroom for packet bunching. */
-export function limiter(rate, burst) {
+export function limiter(rate, burst, clock = elapsedMs) {
   let credit = burst
-  let then = Date.now()
+  let then = clock()
   return () => {
-    const now = Date.now()
-    credit = Math.min(burst, credit + Math.max(0, now - then) * rate / 1000)
+    const now = Math.max(then, clock())
+    credit = Math.min(burst, credit + (now - then) * rate / 1000)
     then = now
     check(credit >= 1, 'RATE_LIMITED', 'Slow down and retry.')
     credit--

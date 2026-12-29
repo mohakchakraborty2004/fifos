@@ -18,7 +18,7 @@ import { createScene } from './scene.mjs'
 import { createOverview } from './overview.mjs'
 
 const element = id => document.getElementById(id)
-let socket, challenge, opponentUntil
+let socket, challenge, opponentGrace
 let room, local, sync, latest, input, editor, hud, replay
 let seat = 0, attacking = true, power = 0, ping, sequence = 0
 let noticeTimer, noticeCode, lastFrame = 0
@@ -61,6 +61,10 @@ const recovery = createRecovery({send:transmit,connect,storage,onStatus(status) 
   // seat retry, so restart the ordinary lobby connection in that gap.
   if (status.type === 'expired' && !socket) connect()
   if (status.type === 'reconnecting') {
+    // The lobby owns focus until a resumed match is actually confirmed.
+    element('tools').hidden = true
+    editor?.close()
+    for (const dialog of document.querySelectorAll('dialog.panel[open]')) dialog.close()
     lobby.update({status:{phase:'reconnecting',until:status.until}})
     lobby.setVisible(true)
   }
@@ -159,19 +163,20 @@ function releaseInput() {
 // frames can arrive in a burst. A pong on this ordered socket separates
 // the backlog from the next authoritative update generated after our ping.
 const maxFrameGap = 1300
-let frameAt, probe, suspended, sequenceMatch, serverOffset = Infinity
+let frameAt, probe, probeDeadline, suspended, sequenceMatch, serverOffset = Infinity
 function waitForFrame() {
-  if (probe != null || suspended) return
+  if (probe != null) return
   power = 0
-  if (input) {
+  if (input && !suspended) {
     input.suspend()
     suspended = {continuous:true}
   }
+  probeDeadline = performance.now()+maxFrameGap
   probe = Date.now()+.5
   challenge(probe)
 }
 function resetViews() {
-  frameAt = probe = opponentUntil = null
+  frameAt = probe = probeDeadline = opponentGrace = null
   serverOffset = Infinity
   releaseInput()
   hud?.dispose()
@@ -237,7 +242,7 @@ function openPanel(open) {
 
 function confirm(state) {
   latest = state
-  if (state.phase === 'fulltime') opponentUntil = null
+  if (state.phase === 'fulltime') opponentGrace = null
   if (state.phase === 'fulltime' && noticeCode === 'NOT_PLAYING') notice('')
   const side = state.restart?.team ?? state.possession ?? state.lastTouch?.team
   if (side != null) attacking = side === seat
@@ -276,7 +281,9 @@ function receive(msg) {
     return
   }
   if (msg.type === 'disconnect') {
-    if (msg.seat !== seat && room?.matchId) opponentUntil = msg.until
+    if (msg.seat !== seat && room?.matchId) {
+      opponentGrace = {until:msg.until,deadline:performance.now()+RECONNECT_MS}
+    }
     lobby.update({status:msg})
     return
   }
@@ -297,7 +304,7 @@ function receive(msg) {
   if (msg.room) {
     room = msg.room
     if (room.seats[1-seat]?.connected !== false || ['lobby','forfeit','fulltime'].includes(room.phase)) {
-      opponentUntil = null
+      opponentGrace = null
     }
     if (room.phase === 'lobby' && latest) begin(seat)
     if (room.phase === 'lobby') editor?.update(room)
@@ -313,12 +320,23 @@ function receive(msg) {
   if (!sync?.receive(msg)) return
   if (msg.type === 'snapshot' || msg.type === 'delta') {
     const now = performance.now()
+    // The first accepted frame after the exact pong can establish a new
+    // wall-clock offset. A second stall can age even this frame in transit.
+    if (probe == null && probeDeadline != null) {
+      if (now > probeDeadline) waitForFrame()
+      else {
+        serverOffset = Infinity
+        probeDeadline = null
+      }
+    }
     // A busy renderer may drain old messages one by one without any single
     // long gap. Estimate each frame's age relative to the fastest delivery.
     // Never use this estimate to change a command tick or advance the match.
     serverOffset = Math.min(serverOffset,now-msg.serverTime)
     const received = msg.serverTime+serverOffset
-    if (input && (now-frameAt > maxFrameGap || now-received > maxFrameGap)) waitForFrame()
+    if ((input && frameAt != null && now-frameAt > maxFrameGap) || now-received > maxFrameGap) {
+      waitForFrame()
+    }
     frameAt = received
     const state = msg.type === 'snapshot' ? msg.state : {...latest,...msg.patch,tick:msg.tick}
     if (suspended) {
@@ -384,7 +402,7 @@ function step() {
 // No accumulated movement or hold samples are replayed after a stalled render.
 let lastSample = 0
 function networkInput() {
-  if (local || !sync || !latest || !input || suspended || probe != null || latest.phase === 'fulltime' ||
+  if (local || !sync || !latest || !input || suspended || probeDeadline != null || latest.phase === 'fulltime' ||
       room?.phase === 'paused' || room?.phase === 'forfeit' ||
       socket?.readyState !== WebSocket.OPEN || panelOpen()) {
     lastSample = 0
@@ -410,10 +428,11 @@ function resetRenderBudget() {
 }
 
 function opponentWarning(now) {
-  if (!opponentUntil || latest.phase === 'fulltime') return
-  // Map the server deadline to the monotonic frame clock. The offset can
-  // only decrease, even when a delayed frame drains or the wall clock jumps.
-  const remaining = Math.min(RECONNECT_MS,opponentUntil+serverOffset-now)
+  if (!opponentGrace || latest.phase === 'fulltime') return
+  // A restore can precede the first time sample. Tighten the local deadline
+  // when the offset is known, without extending it when a probe resets it.
+  opponentGrace.deadline = Math.min(opponentGrace.deadline,opponentGrace.until+serverOffset)
+  const remaining = opponentGrace.deadline-now
   if (remaining > 0) return `Opponent offline · AI ${Math.ceil(remaining/1000)}s`
 }
 

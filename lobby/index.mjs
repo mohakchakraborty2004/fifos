@@ -1,7 +1,7 @@
 import { icon, wordmark } from './artwork.mjs'
-import { view } from './view.mjs'
+import { STADIUM, view } from './view.mjs'
 
-const defaults = {halfSeconds: 360, knockout: false, weather: 'dry', stadium: 'Harbour'}
+const defaults = {halfSeconds: 360, knockout: false, weather: 'dry', stadium: STADIUM}
 const recovery = {
   INVALID_CODE: 'Invalid room code. Check all six characters. Codes never contain I, L, O, 0 or 1.',
   ROOM_EXPIRED: 'Room unavailable or expired. Ask for a fresh invite or create a room.',
@@ -57,7 +57,7 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     clubs, code, nickname: '', screen: code ? 'join' : 'home', room: null, seat: null,
     status: '', ping: null, error: '', phase: '', confirming: false, pending: false,
     clipboard: !!clipboard?.writeText && /^https?:$/.test(url.protocol), lineup: !!onLineup,
-    paired: false, creator: null, settings: {...defaults},
+    paired: false, reconnecting: false, creator: null, settings: {...defaults},
     practice: {mode: 'drill', clubs: clubs.slice(0, 2).map(c => c.id), settings: {...defaults}},
   }
   let disposed = false
@@ -69,6 +69,10 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
 
   function network() {
     const {status, ping, room} = model
+    if (model.reconnecting) {
+      connection.textContent = model.expired ? 'Disconnected' : 'Reconnecting…'
+      return
+    }
     const text = typeof status === 'string' ? status : status?.message || status?.connection
     const label = text || (room || Number.isFinite(ping) ? 'Connected' : 'Private session')
     connection.textContent = label + (Number.isFinite(ping) ? '  ·  ' + Math.round(ping) + ' ms' : '')
@@ -105,7 +109,10 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     const other = room.seats[1-seat]
     // A resumed client may never have seen the other seat occupied.
     model.paired = room.paired ?? (model.paired || !!other)
-    const dropped = /^(offline|reconnecting|disconnected)$/i.test(tag) || me?.connected === false
+    // Transport activity alone cannot confirm either seat after a local drop.
+    const dropped = model.reconnecting || me?.connected === false ||
+      /^(offline|reconnecting|disconnected)$/i.test(tag)
+    model.reconnecting = dropped
     const interrupted = room.phase !== 'forfeit' && (dropped || other?.connected === false || status?.type === 'disconnect')
     const missing = model.paired && !other
     if (interrupted) {
@@ -118,8 +125,8 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
 
   function render(focus) {
     if (disposed) return
-    network()
     matchStatus()
+    network()
     const key = model.room && model.phase === 'fulltime'
       ? JSON.stringify([model.room.code, model.room.matchId]) : null
     shell.dataset.screen = key ? 'fulltime' : model.room ? 'room' : model.screen
@@ -172,12 +179,16 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
         graceEnd = null
       }
       model.room = room
-      model.settings = {...defaults, ...room?.settings}
+      model.settings = {...defaults, ...room?.settings, stadium: STADIUM}
       if (room) model.code = ''
       // A load timeout is immediately followed by the server's lobby reset.
       if (!model.loadTimeout || !room) model.error = ''
       model.loadTimeout = false
-      if (!('status' in patch) && (typeof model.status === 'object' || phases.includes(model.status))) model.status = ''
+      if (!('status' in patch) &&
+          (model.reconnecting || typeof model.status === 'object' || phases.includes(model.status))) {
+        model.status = ''
+      }
+      model.reconnecting = false
     }
     if ('seat' in patch) model.seat = patch.seat
     if (model.room?.hostSeat != null) model.creator = model.room.hostSeat === model.seat
@@ -267,7 +278,12 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     }
   }
 
-  function change({target: {name, value}}) {
+  function change({target}) {
+    const {name, value} = target
+    if (name === 'stadium') {
+      target.value = STADIUM
+      return
+    }
     const local = !model.room
     if (name === 'mode') model.practice.mode = value
     else if (name.startsWith('club')) {

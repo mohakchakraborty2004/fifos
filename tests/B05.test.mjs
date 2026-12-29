@@ -148,6 +148,56 @@ test('forged writes, extra fields, stale inputs, duplicate actions and bursts ne
   assert.ok(steps.every(s => s.inputs[1] === null))
 })
 
+test('only Harbour is accepted and invalid venue patches preserve settings and readiness', t => {
+  const { pair } = setup(t)
+  const { a, b } = pair()
+  for (const peer of [a, b]) assert.equal(peer.last('welcome').room.settings.stadium, 'Harbour')
+  const patch = { halfSeconds: 240, knockout: true, weather: 'rain' }
+  a.post('settings', { settings: patch })
+  b.post('ready', { ready: true })
+  const before = b.last('lobby').room
+  assert.deepEqual(before.settings, { ...patch, stadium: 'Harbour' })
+  assert.equal(before.seats[1].ready, true)
+  assert.equal(b.post('settings', { settings: { stadium: 'Harbour' } }).code, 'FORBIDDEN')
+  const count = b.received.length
+  for (const stadium of [clubs[0].stadium, 'Other', 'Harbor', 'harbour', 'Harbour ', '', null, 1]) {
+    const error = a.post('settings', { settings: { stadium, weather: 'dry', halfSeconds: 360 } })
+    assert.equal(error.code, 'INVALID_MESSAGE')
+  }
+  assert.equal(b.received.length, count)
+  // Force a new projection of the authoritative room, including both ready flags.
+  assert.equal(a.post('settings', { settings: { stadium: 'Harbour' } }).type, 'lobby')
+  for (const peer of [a, b]) assert.deepEqual(peer.last('lobby').room, before)
+})
+
+test('both seats keep Harbour through match creation, rematch and Change Teams', t => {
+  const { pair, loops, simulation } = setup(t)
+  const { a, b, load } = pair()
+  simulation.step = state => {
+    state.tick++
+    state.phase = 'fulltime'
+  }
+  const settings = { stadium: 'Harbour', halfSeconds: 180, weather: 'rain', knockout: true }
+  a.post('settings', { settings })
+  const first = load()
+  for (const peer of [a, b]) assert.deepEqual(peer.last('snapshot').state.settings, settings)
+  loops[0].advance(1 / 60)
+  for (const peer of [a, b]) peer.post('rematch')
+  const { matchId } = a.last('load')
+  assert.notEqual(matchId, first)
+  for (const peer of [a, b]) {
+    assert.deepEqual(peer.last('load').room.settings, settings)
+    peer.post('loaded', { matchId })
+  }
+  loops[1].advance(1 / 60)
+  b.post('changeTeams')
+  for (const peer of [a, b]) {
+    assert.deepEqual(peer.last('snapshot').state.settings, settings)
+    assert.equal(peer.last('lobby').room.phase, 'lobby')
+    assert.deepEqual(peer.last('lobby').room.settings, settings)
+  }
+})
+
 test('loading barrier, mutual swap, creator settings and shared pause', t => {
   const { pair, loops, configs } = setup(t)
   const { a, b } = pair()
@@ -858,12 +908,122 @@ test('leave and shutdown disarm a pending heartbeat without manufacturing a disc
   assert.equal(host.rooms.size, 0)
 })
 
+test('both seats sustain 60 Hz across rollback, resume and wall clock recovery', t => {
+  let elapsed = 0, wall = 100000
+  t.mock.method(Date, 'now', () => wall)
+  t.mock.method(performance, 'now', () => elapsed)
+  const { pair, connect, loops, steps } = setup(t)
+  const { a, b, load } = pair()
+  const id = load()
+  const commands = [controls(id), controls(id)]
+  let peers = [a, b]
+  for (let tick = 1; tick <= 150; tick++) {
+    elapsed = Math.round((tick - 1) * 1000 / 60)
+    wall = 100000 + elapsed
+    if (tick > 30 && tick <= 90) wall -= tick <= 60 ? 3000 : 6000
+    if (tick === 31) {
+      for (const peer of peers) peer.close()
+      peers = peers.map((peer, seat) => {
+        const fresh = connect()
+        fresh.post('resume', { token: peer.last('welcome').token })
+        assert.equal(fresh.last('welcome').seat, seat)
+        const frame = fresh.last('snapshot')
+        assert.deepEqual([frame.ack, frame.inputSeq, frame.serverTime], [30, 30, wall])
+        return fresh
+      })
+    }
+    const expected = commands.map((cmd, seat) => {
+      const msg = tick === 60 ? cmd('pass', 'release', 0.4, { tick })
+        : tick === 61 ? cmd('none', 'hold', 0, { tick })
+        : cmd('pass', 'hold', 0.3, { tick, move: { x: seat ? -1 : 1, z: 0 } })
+      peers[seat].post('input', msg)
+      return msg.command
+    })
+    loops[0].advance(1 / 60)
+    for (const peer of peers) {
+      assert.equal(peer.last('error'), undefined, 'input ' + tick)
+      if (tick % 3 === 0) {
+        const frame = peer.received.findLast(m => m.type === 'snapshot' || m.type === 'delta')
+        assert.deepEqual([frame.ack, frame.serverTime], [tick, wall])
+      }
+    }
+    assert.deepEqual(steps.at(-1).inputs, expected)
+  }
+})
+
+test('wall clock changes cannot refill a burst, reopen edge loans or extend movement', t => {
+  let elapsed = 0, wall = 100000
+  t.mock.method(Date, 'now', () => wall)
+  const { pair, loops, steps } = setup(t, { monotonicNow: () => elapsed })
+  const { a, b, load } = pair()
+  const id = load()
+  const cmd = controls(id)
+  for (let i = 0; i < 18; i++) a.post('input', cmd('pass'))
+  a.post('input', cmd('pass', 'release'))
+  a.post('input', cmd('tackle', 'press'))
+  assert.equal(a.last('error'), undefined)
+  b.post('input', input(id, { move: { x: 1, z: 0 }, sprint: true }))
+  loops[0].advance(1 / 60)
+  function limited(msg) {
+    const count = a.received.length
+    assert.equal(a.post('input', msg).code, 'RATE_LIMITED')
+    assert.equal(a.received.length, count + 1)
+  }
+  for (wall of [97000, 100000, 97000, 100000, 103000]) {
+    limited(cmd())
+    limited(cmd('tackle', 'press'))
+  }
+  elapsed = 49
+  limited(cmd())
+  elapsed = 50
+  const stop = cmd()
+  a.post('input', stop)
+  loops[0].advance(3 / 60)
+  assert.deepEqual(steps.map(s => s.inputs[0]?.seq), [18, 19, 20, stop.command.seq])
+  assert.equal(a.last('delta').ack, 20)
+  elapsed = 99
+  wall = 97000
+  loops[0].advance(1 / 60)
+  assert.equal(steps.at(-1).carry[1]?.sprint, true)
+  elapsed = 100
+  wall = 100000
+  loops[0].advance(1 / 60)
+  assert.equal(steps.at(-1).carry[1], null)
+  assert.equal(a.last('delta').ack, stop.command.seq)
+  assert.equal(b.last('delta').ack, 1)
+})
+
+test('returning to an earlier wall timestamp cannot replenish source or socket budgets', t => {
+  let elapsed = 0, wall = 100000
+  t.mock.method(Date, 'now', () => wall)
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const { connect } = setup(t, { monotonicNow: () => elapsed })
+  const peer = connect()
+  const ping = () => peer.post('ping', { time: 1 })
+  const resume = () => connect().post('resume', { token: 'invalid' })
+  for (let i = 0; i < 120; i++) assert.equal(ping().type, 'pong')
+  for (let i = 0; i < 12; i++) assert.equal(resume().code, 'INVALID_TOKEN')
+  for (wall of [97000, 100000, 97000, 100000]) {
+    assert.equal(ping().code, 'RATE_LIMITED')
+    assert.equal(resume().code, 'RATE_LIMITED')
+  }
+  wall += 11000
+  t.mock.timers.tick(250) // A wall correction must not evict the source before it refills.
+  assert.equal(resume().code, 'RATE_LIMITED')
+  elapsed = 10
+  assert.equal(ping().type, 'pong')
+  assert.equal(ping().code, 'RATE_LIMITED')
+  elapsed = 200
+  assert.equal(resume().code, 'INVALID_TOKEN')
+  assert.equal(resume().code, 'RATE_LIMITED')
+})
+
 for (const size of [21, 26]) {
   test(`WS: through release and tackle press survive ${size}-frame bursts once per seat`, { timeout: 5000 }, async t => {
     t.mock.timers.enable({ apis: ['Date'], now: 100000 })
     const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/ws' })
     t.after(() => { wss.close() })
-    const { loops, simulation } = setup(t, {}, wss)
+    const { loops, simulation } = setup(t, { monotonicNow: Date.now }, wss)
     Object.assign(simulation, integrated)
     await once(wss, 'listening')
     const a = await wirePeer(t, wss.address().port)
@@ -911,7 +1071,7 @@ for (const size of [21, 26]) {
 
 test('a delayed kickoff release 20 uses the original charge once despite a second release 25', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
-  const { pair, loops, simulation } = setup(t)
+  const { pair, loops, simulation } = setup(t, { monotonicNow: Date.now })
   const consumed = []
   simulation.create = integrated.create
   simulation.step = (s, commands, connected) => {
@@ -954,7 +1114,7 @@ test('a delayed kickoff release 20 uses the original charge once despite a secon
 
 test('only validated action edges can borrow, and the next two refills repay the debt', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
-  const { pair, loops, steps } = setup(t)
+  const { pair, loops, steps } = setup(t, { monotonicNow: Date.now })
   const { a, b, load } = pair()
   const matchId = load()
   const cmd = controls(matchId)
@@ -990,7 +1150,7 @@ test('only validated action edges can borrow, and the next two refills repay the
 
 test('repeated bursts cannot sustain more than 60 samples per second after borrowing', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
-  const { pair, loops } = setup(t)
+  const { pair, loops } = setup(t, { monotonicNow: Date.now })
   const { a, load } = pair()
   const cmd = controls(load())
   let sent = 0
@@ -1015,7 +1175,7 @@ test('repeated bursts cannot sustain more than 60 samples per second after borro
 
 test('a borrowed edge cannot displace a queued action or overdraw the distinct action limit', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
-  const { pair, steps, loops } = setup(t)
+  const { pair, steps, loops } = setup(t, { monotonicNow: Date.now })
   const { a, load } = pair()
   const cmd = controls(load())
   for (let i = 0; i < 12; i++) a.post('input', cmd())
@@ -1033,7 +1193,7 @@ test('a borrowed edge cannot displace a queued action or overdraw the distinct a
 
 test('a fresh socket cannot reset debt or replay queued edges, a rematch starts fresh', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
-  const { pair, connect, steps, loops, simulation } = setup(t)
+  const { pair, connect, steps, loops, simulation } = setup(t, { monotonicNow: Date.now })
   const { a, b, load } = pair()
   const cmd = controls(load())
   for (let i = 0; i < 18; i++) a.post('input', cmd())
@@ -1065,7 +1225,7 @@ test('a fresh socket cannot reset debt or replay queued edges, a rematch starts 
 
 test('paced and retransmitted kickoff inputs yield one identical impulse and consumed ACKs', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
-  const { pair, loops, simulation } = setup(t)
+  const { pair, loops, simulation } = setup(t, { monotonicNow: Date.now })
   Object.assign(simulation, integrated)
 
   function kickoff(size, paced) {
@@ -1138,7 +1298,7 @@ test('coalescing keeps the newest values, cancel, neutral and distinct same-acti
 
 test('seed 42: paired and steady delivery produce the same 120-tick away sprint', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
-  const { pair, loops, simulation } = setup(t)
+  const { pair, loops, simulation } = setup(t, { monotonicNow: Date.now })
   let state
   Object.assign(simulation, integrated)
   simulation.create = config => {
@@ -1177,7 +1337,7 @@ test('seed 42: paired and steady delivery produce the same 120-tick away sprint'
 
 test('carry has only movement and sprint, expires at six gaps or 100 ms and never acknowledges an action', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
-  const { pair, loops, steps } = setup(t)
+  const { pair, loops, steps } = setup(t, { monotonicNow: Date.now })
   const { a, b, load } = pair()
   const matchId = load()
   const [home, away] = a.last('snapshot').state.selected
@@ -1315,7 +1475,7 @@ test('a fresh page keeps the restored sequence across a pong and a delta with an
 
 test('same-seat reconnect discards queued edges without advancing the consumed ACK', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
-  const { pair, connect, steps, loops } = setup(t)
+  const { pair, connect, steps, loops } = setup(t, { monotonicNow: Date.now })
   const { a, load } = pair()
   const matchId = load()
   const cmd = controls(matchId)
@@ -1344,7 +1504,7 @@ test('same-seat reconnect discards queued edges without advancing the consumed A
 
 test('coalescing does not bypass validation, distinct action limits or sustained flood protection', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
-  const { pair, steps, loops } = setup(t)
+  const { pair, steps, loops } = setup(t, { monotonicNow: Date.now })
   const { a, b, load } = pair()
   const id = load()
   const cmd = controls(id)

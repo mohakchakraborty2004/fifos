@@ -43,6 +43,16 @@ test('all supplied practice pairings render two strips and preserve roster data'
   assert.deepEqual(clubs, before)
 })
 
+test('only Harbour appears even with a former club stadium in the saved settings', () => {
+  const stale = {...settings,stadium:clubs[0].stadium}
+  const practice = {clubs:['CBA','VGR'],settings:stale,mode:'offline'}
+  for (const model of [fixture(), {...fixture(),settings:stale}, {...fixture(),seat:1,settings:stale},
+    {clubs,screen:'practice',practice}]) {
+    const stadium = view(model).match(/<select name="stadium"[^>]*>(.*?)<\/select>/)[1]
+    assert.equal(stadium,'<option value="Harbour" selected>Harbour</option>')
+  }
+})
+
 test('ready lock, loading, forfeit and rematch menus follow authority', () => {
   const model = fixture()
   model.room.seats.forEach(p => { p.ready = true })
@@ -295,6 +305,48 @@ test('a fresh lobby restores Change Teams for either survivor and resets on room
   }
 })
 
+test('fixed Stadium preserves readiness and canonical settings in rooms and practice', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  const c = await client(browser)
+  const stadium = c.field('Stadium')
+  const checkVenue = async () => {
+    assert.ok(await stadium.isVisible())
+    assert.ok(await stadium.isDisabled())
+    assert.deepEqual(await stadium.locator('option').allTextContents(),['Harbour'])
+    // A restored field may try to select a venue that is no longer available.
+    await stadium.evaluate((field,old) => {
+      field.value = old
+      field.dispatchEvent(new Event('change',{bubbles:true}))
+    },clubs[0].stadium)
+    assert.equal(await stadium.inputValue(),'Harbour')
+    assert.equal(await c.next(),undefined)
+  }
+  await c.click('Practice')
+  await checkVenue()
+  await c.click('Start Practice')
+  assert.deepEqual(await c.page.evaluate(()=>result.settings),settings)
+  await c.field('Practice mode').selectOption('offline')
+  await c.field('Conditions').selectOption('rain')
+  await c.field('Half duration').selectOption('180')
+  await c.field('Rules').selectOption('true')
+  await c.click('Start Practice')
+  assert.deepEqual(await c.page.evaluate(()=>result.settings),
+    {...settings,weather:'rain',halfSeconds:180,knockout:true})
+
+  const {room} = fixture()
+  room.settings = {...settings,stadium:clubs[1].stadium}
+  room.seats[1].ready = true
+  for (const seat of [1,0]) {
+    await c.update({room:{...room,hostSeat:0},seat})
+    await checkVenue()
+    assert.equal(await c.field('Conditions').isDisabled(),seat === 1)
+    assert.equal(await c.page.locator('.team').last().locator('.accent').textContent(),'Ready')
+  }
+  await c.field('Conditions').selectOption('rain')
+  assert.deepEqual(await c.next(),{v:1,type:'settings',settings:{...settings,weather:'rain'}})
+})
+
 test('invite, recovery messages, local options, visibility and disposal', async t => {
   const browser = await browserFor(t)
   if (!browser) return
@@ -318,6 +370,43 @@ test('invite, recovery messages, local options, visibility and disposal', async 
   assert.ok(await c.page.locator('.fifos-lobby').isHidden())
   await c.page.evaluate(()=>ui.dispose())
   assert.equal(await c.page.locator('.fifos-lobby').count(),0)
+})
+
+test('local retries mask both stale seats until a fresh room arrives for host or guest', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  const c = await client(browser)
+  const now = 1700000000000
+  await c.page.clock.setFixedTime(new Date(now))
+  const labels = () => c.page.locator('.team .player span:last-child').allTextContents()
+  const connection = c.page.locator('[data-connection]')
+  for (const seat of [0,1]) {
+    const room = {...fixture().room,phase:'live',hostSeat:0,matchId:'live'}
+    room.seats.forEach(p => { p.ready = true })
+    await c.update({room,seat,ping:33})
+    assert.deepEqual(await labels(),['Connected','Connected'])
+    await c.update({status:{phase:'reconnecting',until:now+37500}})
+    const expected = seat === 0 ? ['Reconnecting…','Unknown'] : ['Unknown','Reconnecting…']
+    assert.deepEqual(await labels(),expected)
+    assert.equal(await connection.textContent(),'Reconnecting…')
+    assert.equal(await c.page.locator('[data-count]').textContent(),'38s')
+    assert.equal(await c.page.locator('.player .accent').count(),0)
+    await c.update({ping:18})
+    await c.update({status:'Connected'})
+    assert.deepEqual(await labels(),expected)
+    assert.equal(await connection.textContent(),'Reconnecting…')
+
+    await c.update({room,seat})
+    assert.deepEqual(await labels(),['Connected','Connected'])
+    assert.equal(await c.page.locator('[data-count]').textContent(),'')
+    assert.match(await connection.textContent(),/^Connected/)
+    room.seats[1-seat].connected = false
+    await c.update({room,status:{type:'disconnect',seat:1-seat,until:now+42500}})
+    assert.deepEqual(await labels(),seat === 0 ? ['Connected','Disconnected'] : ['Disconnected','Connected'])
+    assert.equal(await c.page.locator('[data-count]').textContent(),'43s')
+    await c.update({room:fixture().room})
+    assert.deepEqual(await labels(),['Choosing','Choosing'])
+  }
 })
 
 test('private invite, lineup, disconnect, forfeit and confirmed leave controls', async t => {

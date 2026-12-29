@@ -1,4 +1,4 @@
-import { check, limiter, validateInput } from './protocol.mjs'
+import { check, elapsedMs, limiter, validateInput } from './protocol.mjs'
 
 const QUEUE_LIMIT = 8
 const BURST = 10
@@ -7,11 +7,11 @@ const MAX_BORROW = 2
 const CARRY_TICKS = 6
 const CARRY_MS = 100
 
-function controls() {
+function controls(clock) {
   return {
     seq: -1, tick: 0, ack: -1, revision: 0, pending: [], previous: null, motion: null,
-    limit: limiter(60, BURST),
-    credit: RAW_BURST, refilledAt: Date.now(), replaced: 0
+    clock, limit: limiter(60, BURST, clock),
+    credit: RAW_BURST, refilledAt: clock(), replaced: 0
   }
 }
 
@@ -25,7 +25,7 @@ function continuous(c) {
 // at most two action edges can spend future refills. They incur debt only
 // after validation and admission to the same bounded queue as other actions.
 function needsLoan(stream, command) {
-  const now = Math.max(Date.now(), stream.refilledAt)
+  const now = Math.max(stream.clock(), stream.refilledAt)
   stream.credit = Math.min(RAW_BURST, stream.credit + (now - stream.refilledAt) * 60 / 1000)
   stream.refilledAt = now
   if (stream.credit === RAW_BURST) stream.replaced = 0
@@ -67,9 +67,10 @@ function enqueue(stream, command, state) {
  * Seat order is locked by the lobby until this instance is discarded.
  * @param {object} config
  */
-export function createMatch({ simulation, createLoop, codec, config, seats, send, changed, failed, onStepMs }) {
+export function createMatch({ simulation, createLoop, codec, config, seats, send, changed, failed, onStepMs,
+  monotonicNow = elapsedMs }) {
   const state = simulation.create(structuredClone(config))
-  const streams = [controls(), controls()]
+  const streams = [controls(monotonicNow), controls(monotonicNow)]
   const delivered = new Set()
   let eventCount = 0
   let lastEvent
@@ -176,7 +177,7 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
       const score = state.score.slice()
       const inputs = streams.map(consume)
       const connected = seats.map(player => Boolean(player?.socket))
-      const now = Date.now()
+      const now = monotonicNow()
       const carry = streams.map((stream, side) => movement(stream, side, inputs[side], now))
       const start = onStepMs && performance.now()
       simulation.step(state, inputs, connected, carry)

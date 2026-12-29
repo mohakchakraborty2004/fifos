@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {step} from '../integration/simulation.mjs'
+import {create,step} from '../integration/simulation.mjs'
 import {createMatch} from '../host/match.mjs'
 import {createLoop} from '../runtime/index.mjs'
 import {encodeSnapshot} from '../sync/index.mjs'
@@ -18,7 +18,7 @@ test('paired movement samples preserve both sprints and acknowledge only real in
     const ack = []
     let loop
     const host = createMatch({
-      config:{},simulation:{create:()=>s,step},codec:{encodeSnapshot},
+      config:{},monotonicNow:()=>Date.now(),simulation:{create:()=>s,step},codec:{encodeSnapshot},
       seats:[{socket:1},{socket:2}],createLoop(options){return loop=createLoop(options)},
       send(socket,packet) { ack[socket-1]=packet.ack },
       changed:assert.fail,failed:assert.fail
@@ -86,3 +86,40 @@ test('only an unchanged live selection can use a movement gap, without affecting
     assert.deepEqual(switched,run())
   }
 })
+
+for (const team of [0,1]) {
+  test('goal kick charge stays with connected seat '+team+' but never blocks its AI replacement',()=>{
+    const s = create({clubs:['CBA','VGR'],matchId:'goal-kick',seed:42})
+    s.phase = 'restart'
+    s.restart = {kind:'goalKick',team,pos:xy(-47*s.attack[team],7)}
+    const inputs = [null,null]
+    inputs[team] = command(s,team,{action:'pass',edge:'press',held:.3})
+    step(s,inputs)
+    const {takerId,charge} = structuredClone(s.restart)
+    assert.equal(charge.held,.3)
+    const connected = [true,true]
+    connected[1-team] = false
+    for (let i=0;i<6;i++) step(s,undefined,connected)
+    assert.deepEqual(s.restart.charge,charge)
+    assert.equal(s.selected[team],takerId)
+
+    const manual = structuredClone(s)
+    inputs[team] = command(manual,team,{action:'pass',edge:'release'})
+    step(manual,inputs,connected)
+    assert.equal(manual.phase,'live')
+    assert.equal(manual.lastTouch.kind,'pass')
+    assert.equal(manual.events.filter(e=>e.type==='kick').length,1)
+
+    connected[team] = false
+    connected[1-team] = true
+    step(s,undefined,connected)
+    assert.equal(s.restart.charge,undefined)
+    while (s.phase==='restart' && s.tick<62) step(s,undefined,connected)
+    assert.equal(s.tick,61)
+    assert.equal(s.phase,'live')
+    assert.equal(s.lastTouch.playerId,takerId)
+    assert.equal(s.lastTouch.kind,'loft')
+    for (let i=0;i<12;i++) step(s)
+    assert.equal(s.events.filter(e=>e.type==='kick').length,1)
+  })
+}

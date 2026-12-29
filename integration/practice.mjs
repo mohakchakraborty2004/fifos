@@ -1,4 +1,5 @@
 import { create, step } from './simulation.mjs'
+import { DEFAULT_SETTINGS } from '../contracts/index.mjs'
 import { pitch } from '../pitch/index.mjs'
 
 // A drill is an initial condition. From tick one only the normal match pipeline runs.
@@ -44,6 +45,9 @@ function openingPass(s) {
 
 /** Same human seat and AI routing used by a host with one connected player. */
 export function createPractice({clubs=['CBA','VGR'],mode='drill',settings,seed=42}={}) {
+  if (settings?.stadium !== undefined && settings.stadium !== DEFAULT_SETTINGS.stadium) {
+    throw new RangeError('Unsupported stadium')
+  }
   const config = structuredClone({matchId:'local-'+mode,seed,settings,clubs})
   let state
   function reset() {

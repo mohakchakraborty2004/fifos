@@ -378,11 +378,21 @@ test('offline switches survive substitutions, Menu and Lineup and reset with the
   assert.equal(await page.evaluate(()=>window.commands[0].seq),1)
 })
 
-async function heartbeatPair(t,phase) {
+async function heartbeatPair(t,phase,endpoint=url) {
   const browser = await launch(t)
   const [home,away] = await Promise.all([browser.newPage(),browser.newPage()])
   for (const page of [home,away]) {
     page.setDefaultTimeout(7000)
+    if (endpoint!==url) await page.route('**/integration/overview.mjs',route=>route.fulfill({
+      contentType:'text/javascript',body:`
+        import {createOverview as real} from './overview.mjs?real'
+        export function createOverview(canvas) {
+          const view = real(canvas)
+          return {...view,draw(s,...args) {
+            view.draw(s,...args)
+            window.drawn = s.tick
+          }}
+        }`}))
     await page.addInitScript(() => {
       window.dials = []
       window.WebSocket = class extends WebSocket {
@@ -397,6 +407,16 @@ async function heartbeatPair(t,phase) {
           this.addEventListener('message',e => {
             if (this.silent) return e.stopImmediatePropagation()
             const msg = JSON.parse(e.data)
+            if (msg.type==='pong' && msg.time===window.probeTime) {
+              window.probed = true
+              if (window.delayOnce) {
+                window.delayOnce = false
+                const end = performance.now()+2400
+                while (performance.now()<end) {}
+              }
+            }
+            if (msg.ack!=null && window.probed) window.pendingProbe = false
+            if (msg.type==='error') (window.errors ??= []).push(msg.code)
             if (msg.room) window.room = msg.room
             if (msg.state) window.state = msg.state
             if (msg.patch) Object.assign(window.state,msg.patch)
@@ -413,7 +433,23 @@ async function heartbeatPair(t,phase) {
             window.restoreSeat = () => super.send(data)
             return
           }
-          if (msg.command) window.lastSent = msg.command.seq
+          if (msg.type==='ping' && !Number.isInteger(msg.time)) {
+            // Preserve socket ordering. A ping flushes earlier buffered bytes.
+            if (window.batch) for (const sample of window.batch.splice(0)) super.send(sample)
+            window.probes = (window.probes ?? 0)+1
+            window.probeTime = msg.time
+            window.probed = false
+            window.pendingProbe = true
+          }
+          if (msg.command) {
+            if (window.pendingProbe) window.leaked = true
+            window.lastSent = msg.command.seq
+            if (window.batch) {
+              window.batch.push(data)
+              if (window.batch.length===3) for (const sample of window.batch.splice(0)) super.send(sample)
+              return
+            }
+          }
           super.send(data)
         }
         close(...args) {
@@ -423,7 +459,7 @@ async function heartbeatPair(t,phase) {
       }
     })
   }
-  await Promise.all([home.goto(url),away.goto(url)])
+  await Promise.all([home.goto(endpoint),away.goto(endpoint)])
   const first = await create(home)
   await button(away,'Join Room').click()
   await away.getByLabel('Room code').fill(first)
@@ -446,6 +482,41 @@ async function heartbeatPair(t,phase) {
   return {home,away}
 }
 
+test('both browsers resume drawing and acknowledged input after a backward server clock step',options,async t=>{
+  const {start} = await import('../server.mjs')
+  const host = start({port:0,testMode:true})
+  t.after(host.close)
+  await new Promise(resolve=>host.server.once('listening',resolve))
+  const {home,away} = await heartbeatPair(t,'live','http://127.0.0.1:'+host.server.address().port)
+  const pages = [home,away]
+  for (const page of pages) await page.waitForFunction(()=>window.drawn>180 && window.ack>0)
+  // One seat keeps its usual cadence, the other delivers three samples together.
+  // Stall the batched client at the first pong. Frames queued behind it
+  // are already too old, so that client must verify freshness again.
+  await away.evaluate(()=>{window.batch=[]; window.delayOnce=true})
+  const before = await Promise.all(pages.map(page=>page.evaluate(()=>{
+    window.probed = false
+    window.probes = 0
+    return {sent:window.lastSent,drawn:window.drawn}
+  })))
+  // Only this test process hosts the room. Chromium clocks continue normally.
+  const realNow = Date.now
+  t.mock.method(Date,'now',()=>realNow()-3000)
+  for (const page of pages) await page.waitForFunction(()=>window.probed)
+  await Promise.all(pages.map(async (page,i)=>{
+    const {sent,drawn} = before[i]
+    await page.waitForFunction(({sent,drawn})=>window.lastSent>sent+30 &&
+      window.ack>sent+30 && window.drawn>drawn+180,{sent,drawn})
+    const after = await page.evaluate(()=>({sent:window.lastSent,ack:window.ack,
+      drawn:window.drawn,dials:window.dials.length,probes:window.probes,errors:window.errors??[],leaked:!!window.leaked}))
+    t.diagnostic(JSON.stringify({seat:i,before:before[i],after:{...after,errors:after.errors.length}}))
+    assert.equal(after.dials,1)
+    assert.ok(after.probes>=i+1)
+    assert.equal(after.leaked,false)
+    assert.deepEqual(after.errors,[])
+  }))
+})
+
 for (const phase of ['live','paused','lobby']) {
   test('silent OPEN browser socket recovers without close in '+phase,{...options,timeout:38000},async t=>{
     const {home,away} = await heartbeatPair(t,phase)
@@ -454,6 +525,11 @@ for (const phase of ['live','paused','lobby']) {
       window.dials[0].silent = true
       return {start:performance.now(),matchId:window.room.matchId,code:window.room.code}
     })
+    if (phase==='live') {
+      await away.waitForFunction(()=>window.lostPing!=null && !Number.isInteger(window.lostPing))
+      await button(away,'Lineup').click()
+      await away.getByRole('dialog').waitFor()
+    }
     await away.waitForFunction(()=>window.restoreSeat!==undefined,null,{timeout:18500})
     const {retired,lostPing,count} = await away.evaluate(()=>({
       retired:window.retired,lostPing:window.lostPing,count:window.dials.length
@@ -465,9 +541,22 @@ for (const phase of ['live','paused','lobby']) {
     const pending = await saved(away)
     assert.ok(pending.until && pending.token===original.token)
     await home.waitForFunction(()=>!window.room.seats[1].connected)
+    const lastSent = await away.evaluate(()=>window.lastSent)
+    for (const [width,height] of [[1280,720],[480,270]]) {
+      await away.setViewportSize({width,height})
+      await away.locator('#lobby').getByText(/Reconnecting/).first().waitFor()
+      assert.equal(await away.locator('#tools').isVisible(),false)
+      assert.equal(await away.getByRole('dialog').count(),0)
+      assert.equal(await away.locator('#lobby').getByText('Connected',{exact:true}).count(),0)
+      assert.equal(await away.locator('#lobby .player').getByText('Unknown',{exact:true}).count(),1)
+      await away.keyboard.press('KeyJ',{delay:80})
+    }
+    assert.equal(await away.evaluate(()=>window.lastSent),lastSent)
     const warning = home.locator('#network').filter({hasText:'Opponent offline'})
     if (matchId) {
       await warning.waitFor()
+      assert.ok(await button(home,'Menu').isVisible())
+      assert.ok(await button(home,'Lineup').isVisible())
       const first = await warning.textContent()
       assert.match(first,/AI 4[0-5]s$/)
       await home.locator('#network').filter({hasNotText:first}).waitFor()
@@ -487,6 +576,9 @@ for (const phase of ['live','paused','lobby']) {
       await away.waitForFunction(seq=>window.lastSent>seq && window.ack>seq,
         await away.evaluate(()=>window.lastSent))
       assert.equal(await away.evaluate(()=>window.state.matchId),matchId)
+      assert.ok(await button(away,'Menu').isVisible())
+      assert.ok(await button(away,'Lineup').isVisible())
+      await away.locator('#field:focus').waitFor()
     }
     t.diagnostic('Retired OPEN socket after '+Math.round(retired.at-start)+' ms')
   })

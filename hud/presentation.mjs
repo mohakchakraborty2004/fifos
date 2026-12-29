@@ -18,7 +18,7 @@ const restartNames = {
 const phaseNames = {
   setup: 'Warm-up', countdown: 'Starting soon', kickoff: 'Kick-off', stoppage: 'Stoppage',
   restart: 'Restart', goal: 'Goal', halftime: 'Half-time', extra: 'Extra time',
-  shootout: 'Shootout', fulltime: 'Full-time'
+  fulltime: 'Full-time'
 }
 
 /** B12 supplies game seconds within a period. No client wall clock or speed multiplier.
@@ -55,9 +55,23 @@ const highlights = {
   tackle: { label: 'Tackle', priority: 1 }
 }
 
+// Only the lifecycle's decision whistle settles a kick. The next taker's
+// whistle can arrive in the same snapshot, so keep the result above it.
+/** @param {MatchEvent} event */
+function isShootoutResult({ type, shootout, decision }) {
+  return type === 'whistle' && shootout === true && (decision === 'goal' || decision === 'miss')
+}
+
+/** @param {MatchEvent} event */
+function priority(event) {
+  return isShootoutResult(event) ? 6 : highlights[event.type]?.priority ?? 0
+}
+
 /** @param {MatchEvent} event @param {string[]} teams @param {Roster} roster */
-function eventText({ type, color, team, playerId }, teams, roster) {
+function eventText(event, teams, roster) {
+  const { type, color, team, playerId } = event
   let label = highlights[type].label
+  if (isShootoutResult(event)) label = 'Shootout ' + event.decision
   if (type === 'card' && (color === 'red' || color === 'yellow')) label = color + ' card'
   return [label, team == null ? null : teams[team], nameOf(roster, playerId)].filter(Boolean).join(' · ')
 }
@@ -68,14 +82,14 @@ function callouts(s, roster) {
   const recent = new Map()
   for (const event of s.events) {
     const age = s.tick - event.tick
-    const cue = highlights[event.type]
-    if (!cue || age < 0 || age >= (cue.priority >= 3 ? 180 : 90)) continue
+    const rank = priority(event)
+    if (!rank || age < 0 || age >= (rank >= 3 ? 180 : 90)) continue
     if (event.matchId != null && event.matchId !== s.matchId) continue
     if (event.type === 'goal' && s.phase !== 'goal') continue
     recent.set(event.id, event)
   }
   const ordered = [...recent.values()].sort((a, b) =>
-    highlights[b.type].priority - highlights[a.type].priority || b.tick - a.tick || (a.id < b.id ? -1 : 1)
+    priority(b) - priority(a) || b.tick - a.tick || (a.id < b.id ? -1 : 1)
   )
   const lines = []
   const countdown = s.discipline?.countdown
@@ -88,11 +102,12 @@ function callouts(s, roster) {
   } else if (s.restart && ['kickoff', 'stoppage', 'restart'].includes(s.phase)) {
     const { kind, team, takerId } = s.restart
     lines.push([restartNames[kind], s.clubs[team], nameOf(roster, takerId)].filter(Boolean).join(' · '))
-  } else if (s.phase !== 'live' && (s.phase !== 'goal' || ordered[0]?.type !== 'goal')) {
+  } else if (s.phase !== 'live' && s.phase !== 'shootout' && (s.phase !== 'goal' || ordered[0]?.type !== 'goal')) {
     lines.push(phaseNames[s.phase])
   }
   if (s.phase === 'live' && s.advantage) lines.push('Advantage')
-  for (const event of ordered.slice(0, 2 - lines.length)) lines.push(eventText(event, s.clubs, roster))
+  const limit = s.phase === 'shootout' ? 1 : 2
+  for (const event of ordered.slice(0, limit - lines.length)) lines.push(eventText(event, s.clubs, roster))
   return lines
 }
 
@@ -110,12 +125,10 @@ function resultText(s) {
   if (s.endReason === 'forfeit') {
     return s.winner == null ? 'Forfeit' : `${s.clubs[s.winner]} win by forfeit`
   }
-  const penalties = s.shootout?.score
-  const [a, b] = penalties ?? s.score
+  const [a, b] = s.shootout?.score ?? s.score
   const winner = s.winner ?? (a === b ? null : a > b ? 0 : 1)
   if (winner == null) return 'Full-time · Level'
-  const win = s.clubs[winner] + ' win'
-  return penalties ? `${win} · Penalties ${a} – ${b}` : 'Full-time · ' + win
+  return 'Full-time · ' + s.clubs[winner] + ' win'
 }
 
 /**
@@ -164,11 +177,12 @@ function summary(s, roster) {
   if (full) {
     for (const event of s.events) {
       if (event.tick > s.tick || (event.matchId != null && event.matchId !== s.matchId)) continue
-      if (highlights[event.type]?.priority >= 2) recent.set(event.id, event)
+      if (priority(event) >= 2) recent.set(event.id, event)
     }
   }
   const events = [...recent.values()]
-    .sort((a, b) => b.tick - a.tick || (a.id < b.id ? -1 : 1))
+    .sort((a, b) => b.tick - a.tick || Number(isShootoutResult(b)) - Number(isShootoutResult(a)) ||
+      (a.id < b.id ? -1 : 1))
     .map(event => eventText(event, s.clubs, roster))
   return { result: resultText(s), rows, events }
 }
@@ -183,10 +197,16 @@ function summary(s, roster) {
  */
 export function present(s, roster, seat, { ping = 0, status, power = 0, replayActive = false }) {
   const finished = s.phase === 'halftime' || s.phase === 'fulltime'
+  // A kick in flight has no restart. Both tallies come from the snapshot,
+  // including on reload, before the first kick and after the last one.
+  const shootout = s.phase === 'shootout' || (s.phase === 'fulltime' && !!s.shootout)
+  const penalties = shootout ? s.shootout?.score : null
   const broadcast = {
-    teams: [...s.clubs], score: [...s.score], attack: [...s.attack], period: periodNames[s.period - 1],
+    teams: [...s.clubs], score: [...s.score], attack: [...s.attack],
+    period: shootout ? 'Shootout' : periodNames[s.period - 1],
+    penalties: penalties ? 'Penalties ' + penalties.join(' – ') : '',
     clock: clockText(s.period, s.clock),
-    added: s.added > 0 ? '+' + Math.ceil(s.added / 60) : '',
+    added: !shootout && s.added > 0 ? '+' + Math.ceil(s.added / 60) : '',
     countingDown: !finished && !!s.discipline?.countdown,
     lines: finished ? [] : callouts(s, roster),
     summary: finished ? summary(s, roster) : null

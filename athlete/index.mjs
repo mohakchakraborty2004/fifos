@@ -1,3 +1,6 @@
+import { athleteGeometry } from './body.mjs'
+import { fallbackShirt } from './shirt.mjs'
+
 /**
  * FIFOS bind pose. Root at turf between ankles, facing +Z, +Y up, anatomical
  * left +X. Identity quaternions and unit scales throughout. Arms and legs hang
@@ -7,8 +10,10 @@
  * Offsets below are PARENT-LOCAL fractions of roster height. Bone positions
  * are in metres, including hips. Rest heights: hip sockets .52h, knees .28h,
  * ankles .045h, toe pivots .02h, shoulders .81h, wrists .49h.
+ * Pass B09's shirt atlas as texture (front left half, back right half,
+ * v=0 hem, v=1 shoulders). The caller retains ownership of that texture.
  * @param {typeof import('three')} THREE
- * @param {{player:object, club:object, kit?:object, texture?:import('three').Texture}} options
+ * @param {{player:import('../contracts/index.mjs').RosterPlayer, club:import('../contracts/index.mjs').Club, kit?:import('../contracts/index.mjs').Kit, texture?:import('three').Texture}} options
  */
 export function createAthlete(THREE, { player, club, kit, texture }) {
   const root = new THREE.Group()
@@ -43,8 +48,31 @@ export function createAthlete(THREE, { player, club, kit, texture }) {
   }
   root.updateMatrixWorld(true)
 
+  kit ??= player.position === 'GK' ? club.keeper : club.home
+  const geometry = athleteGeometry(THREE, joints, player, kit, id === club.captain)
+  const map = texture ?? fallbackShirt(THREE, player, kit)
+  const materials = [
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .8 }),
+    new THREE.MeshStandardMaterial({ map, roughness: .94 })
+  ]
+  const mesh = new THREE.SkinnedMesh(geometry, materials)
+  mesh.name = id + '-body'
+  mesh.castShadow = mesh.receiveShadow = true
+  root.add(mesh)
+  const skeleton = new THREE.Skeleton(Object.values(joints))
+  mesh.bind(skeleton)
+  // Include a fully extended reach in the culling volume even after a dive.
+  mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .53 * height, 0), height)
+
+  let disposed = false
   function dispose() {
+    if (disposed) return
+    disposed = true
     root.removeFromParent()
+    skeleton.dispose()
+    geometry.dispose()
+    for (const material of materials) material.dispose()
+    if (!texture) map.dispose()
   }
   return { root, joints, dispose }
 }

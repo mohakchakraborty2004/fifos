@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { evaluateFouls, finalizeSanctions } from '../discipline/index.mjs'
 import { decide } from '../referee/index.mjs'
-import { createMatch, stepMatch, substitute, recordInjury, endGoalHold, PHASE_SECONDS } from '../match/index.mjs'
+import { createMatch, stepMatch, trackPenalty, substitute, recordInjury, endGoalHold, PHASE_SECONDS } from '../match/index.mjs'
 
 const dt = 1 / 60
 const ids = ['CBA', 'VGR']
@@ -737,4 +737,127 @@ test('an extended penalty only settles at completion, never on a retake or movin
   assert.equal(s.penaltyExtended, false)
   assert.deepEqual(s.events.slice(-2).map(e => e.type), ['card', 'fulltime'])
   assert.equal(s.stats[0].yellowCards, 1)
+})
+
+// C12 confirms a penalty and stamps lastRestart on the release tick. Exercise
+// the pre-ruling projection independently of C11's physical completion tests.
+function penaltyFlight(period, remaining) {
+  const s = nearWhistle(period, remaining)
+  s.lastRestart = { kind: 'penalty', team: 0, takerId: 'CBA1', tick: s.tick + 1,
+    t: 0.1, pos: { x: 41.5 * s.attack[0], z: 0 }, otherTouched: false }
+  return s
+}
+
+function flightTick(s, extended, ruling = null) {
+  s.tick++
+  const ctx = context(s)
+  const before = [s.clock, s.added, s.penaltyExtended]
+  trackPenalty(s, ctx)
+  assert.equal(ctx.penaltyExtended, extended)
+  assert.deepEqual(ctx.pendingPenalty, { tick: s.lastRestart.tick })
+  trackPenalty(s, ctx)
+  assert.deepEqual([s.clock, s.added, s.penaltyExtended], before)
+  stepMatch(s, ruling, ctx)
+  stepMatch(s, ruling, ctx)
+  assert.doesNotMatch(JSON.stringify(s.events), /pendingPenalty|penaltyExtended|lifecycle/)
+}
+
+const caught = { type: 'play', team: 0, reason: 'caught', penaltyComplete: true }
+
+test('a penalty in flight at expiry reaches its ruling in all four periods', () => {
+  for (const period of [1, 2, 3, 4]) {
+    const s = penaltyFlight(period, 2)
+    const limit = (period > 2 ? 900 : 2700) + s.added
+    flightTick(s, false)
+    assert.equal(s.clock, limit - 3)
+    const repeated = context(s)
+    trackPenalty(s, repeated)
+    assert.equal(repeated.penaltyExtended, false)
+    assert.equal(s.penaltyExtended, false)
+    flightTick(s, true)
+    assert.equal(s.phase, 'live')
+    assert.equal(s.clock, limit)
+    assert.equal(s.penaltyExtended, true)
+    s.lastRestart.otherTouched = true // a parry does not settle a moving kick
+    const copy = JSON.parse(JSON.stringify(s))
+    for (const match of [s, copy]) {
+      flightTick(match, true)
+      assert.equal(match.clock, limit)
+      assert.equal(match.phase, 'live')
+      flightTick(match, true, { ...goal(0), penaltyComplete: true })
+      assert.equal(match.lifecycle.pendingPenalty, null)
+      assert.equal(match.penaltyExtended, false)
+      assert.equal(match.phase, 'goal')
+      assert.equal(match.restart, null)
+      assert.equal(match.events.at(-1).restart, null)
+      wait(match, 180)
+      assert.equal(match.phase, period % 2 ? 'halftime' : 'fulltime')
+      assert.deepEqual(match.score, [1, 0])
+      assert.deepEqual(match.events.map(e => e.type), ['goal', period % 2 ? 'half' : 'fulltime'])
+    }
+    assert.deepEqual(copy, s)
+  }
+})
+
+test('completion on either side of expiry never revives a settled kick', () => {
+  for (const remaining of [1, 2, 3]) {
+    const s = penaltyFlight(1, remaining)
+    flightTick(s, remaining === 1)
+    flightTick(s, remaining <= 2, caught)
+    assert.equal(s.penaltyExtended, false)
+    assert.equal(s.lifecycle.pendingPenalty, null)
+    if (remaining === 3) {
+      assert.equal(s.phase, 'live')
+      const ctx = context(s)
+      trackPenalty(s, ctx)
+      assert.equal(ctx.pendingPenalty, null)
+      s.tick++
+      trackPenalty(s, ctx)
+      assert.equal(ctx.pendingPenalty, null)
+      assert.equal(ctx.penaltyExtended, false)
+      stepMatch(s, null, ctx)
+    }
+    assert.equal(s.phase, 'halftime')
+    assert.deepEqual(s.score, [0, 0])
+  }
+})
+
+test('retakes get a fresh origin, and a missed extended penalty ends the period without a restart', () => {
+  const s = penaltyFlight(2, 1)
+  flightTick(s, true, foul('penalty'))
+  assert.equal(s.phase, 'stoppage')
+  assert.equal(s.lifecycle.pendingPenalty, null)
+  assert.equal(s.penaltyExtended, true)
+  wait(s, 30)
+  take(s)
+  assert.equal(s.lastRestart.tick, 32)
+  flightTick(s, true)
+  flightTick(s, true, { ...foul('goalKick'), reason: 'goalLine', penaltyComplete: true })
+  assert.equal(s.phase, 'fulltime')
+  assert.equal(s.restart, null)
+  assert.equal(s.penaltyExtended, false)
+  assert.equal(s.lifecycle.pendingPenalty, null)
+  assert.deepEqual(s.score, [0, 0])
+})
+
+test('release-tick completion, pre-expiry restart, ordinary kicks and shootouts leave no pending kick', () => {
+  for (const ruling of [caught, foul('corner'), goal(0)]) {
+    const s = penaltyFlight(1, 3)
+    flightTick(s, false, ruling)
+    const ctx = context(s)
+    trackPenalty(s, ctx)
+    assert.equal(ctx.pendingPenalty, null)
+    assert.equal(s.lifecycle.pendingPenalty, null)
+    if (ruling.type === 'goal') assert.equal(s.restart.kind, 'kickoff')
+  }
+  for (const s of [nearWhistle(1, 1), knockout()]) {
+    if (s.phase === 'shootout') take(s)
+    s.tick++
+    const ctx = context(s)
+    trackPenalty(s, ctx)
+    assert.equal(ctx.pendingPenalty, null)
+    assert.equal(ctx.penaltyExtended, false)
+    stepMatch(s, null, ctx)
+    assert.equal(s.phase, s.shootout ? 'shootout' : 'halftime')
+  }
 })

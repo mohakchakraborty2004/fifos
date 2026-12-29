@@ -29,13 +29,15 @@ export function createMatch({ matchId, seed, settings, clubs, competition }) {
     restart: kickoff(rules.firstKick), advantage: null, offside: null, events: [], stats: [createStats(), createStats()],
     competition: rules, personnel: [createPersonnel(), createPersonnel()],
     penaltyExtended: false, shootout: null, winner: null, endReason: null,
-    lifecycle: { lastTick: -1, elapsed: 0, started: false, stop: 0, stoppedAt: 0, goalIds: [], shotTeam: null }
+    lifecycle: { lastTick: -1, elapsed: 0, started: false, stop: 0, stoppedAt: 0,
+      goalIds: [], shotTeam: null, pendingPenalty: null }
   }
 }
 
 function transition(s, phase, restart = null) {
   s.phase = phase
   s.lifecycle.elapsed = 0
+  s.lifecycle.pendingPenalty = null
   s.restart = restart
   s.possession = s.advantage = s.offside = null
 }
@@ -95,17 +97,45 @@ function beginStop(s, ctx) {
   admitWaiting(s, ctx)
 }
 
-function confirmGoal(s, decision, ctx) {
+function confirmGoal(s, decision, ctx, endsPeriod) {
   const { team, id, reason, playerId } = decision
   if (id != null) s.lifecycle.goalIds.push(id)
   s.score[team]++
   s.stats[team].goals = s.score[team]
-  transition(s, 'goal', kickoff(1 - team))
+  transition(s, 'goal', endsPeriod ? null : kickoff(1 - team))
   ctx.emit('goal', {
     team, ...(playerId != null && { playerId }), pos: { ...(decision.pos ?? s.ball.pos) },
     decision: 'goal', reason, score: [...s.score], period: s.period,
     restart: structuredClone(s.restart)
   })
+}
+
+// The referee needs the same expiry boundary as the clock, including on the
+// tick the ball first becomes live. Only stepMatch commits this projection.
+function projectClock(s, dt) {
+  const length = s.period <= 2 ? 2700 : 900
+  const delta = dt * 2700 / s.settings.halfSeconds
+  const nextClock = s.phase === 'live' ? s.clock + delta : s.clock
+  return { length, delta, nextClock, expired: nextClock - s.added >= length - 1e-8 }
+}
+
+/**
+ * After confirmRestart and before arbitration. A retained lastRestart can
+ * outlive the kick, so only its release tick may open a new attempt.
+ * @param {ReturnType<typeof createMatch>} s
+ * @param {import('../contracts/index.mjs').Context} ctx
+ */
+export function trackPenalty(s, ctx) {
+  const m = s.lifecycle
+  const origin = s.lastRestart
+  const active = s.phase === 'live' && !s.shootout && !s.restart && origin?.kind === 'penalty'
+  if (!active || m.pendingPenalty?.tick !== origin.tick) m.pendingPenalty = null
+  if (active && origin.tick === s.tick && s.tick > m.lastTick && !m.pendingPenalty) {
+    m.pendingPenalty = { tick: origin.tick }
+  }
+  ctx.pendingPenalty = m.pendingPenalty
+  ctx.penaltyExtended = active && (s.penaltyExtended ||
+    (m.pendingPenalty != null && s.tick > m.lastTick && projectClock(s, ctx.dt).expired))
 }
 
 /**
@@ -132,17 +162,15 @@ export function stepMatch(s, decision, ctx) {
   const live = s.phase === 'live'
   const preparing = s.phase === 'kickoff' || s.phase === 'restart'
 
-  // Project once, then use the same boundary for sanctions and the whistle.
+  // Use the referee's clock boundary for sanctions and the whistle.
   // C10 owns pending advantage and queued sanctions. Settle them before a
   // transition clears advantage, freezes stats or picks shoot-out participants.
-  const length = s.period <= 2 ? 2700 : 900
-  const delta = ctx.dt * 2700 / s.settings.halfSeconds
-  const nextClock = live ? s.clock + delta : s.clock
-  const expired = nextClock - s.added >= length - 1e-8
+  const { length, delta, nextClock, expired } = projectClock(s, ctx.dt)
   // Advantage may carry a provisional restart for a later recall.
   const restart = decision?.type === 'restart' || decision?.type === 'card' ? decision.restart : null
-  const endsPeriod = live && expired && restart?.kind !== 'penalty' &&
-    (!s.penaltyExtended || restart || decision?.penaltyComplete || decision?.type === 'goal')
+  const unresolved = (m.pendingPenalty != null || s.penaltyExtended) &&
+    !restart && !decision?.penaltyComplete && decision?.type !== 'goal'
+  const endsPeriod = live && expired && restart?.kind !== 'penalty' && !unresolved
   const activeDecision = live || preparing || s.shootout ? decision : null
   const settled = endsPeriod ? settlePeriodSanctions(s, activeDecision, ctx) : activeDecision
   const enough = updatePersonnel(s, settled, ctx)
@@ -164,6 +192,8 @@ export function stepMatch(s, decision, ctx) {
   }
 
   if (live) {
+    if (decision?.penaltyComplete) m.pendingPenalty = null
+    s.penaltyExtended = expired && !endsPeriod
     m.started = true
     s.clock = expired ? length + s.added : nextClock
   } else if (m.started && !expired) {
@@ -189,18 +219,15 @@ export function stepMatch(s, decision, ctx) {
 
   s.restart = null
   if (decision?.type === 'goal') {
-    s.penaltyExtended = false
     beginStop(s, ctx)
-    confirmGoal(s, decision, ctx)
+    confirmGoal(s, decision, ctx, endsPeriod)
     return
   }
 
   if (endsPeriod) {
-    s.penaltyExtended = false
     endPeriod(s, ctx)
     return
   }
-  if (expired && restart?.kind === 'penalty') s.penaltyExtended = true
   if (restart) {
     beginStop(s, ctx)
     transition(s, 'stoppage', structuredClone(restart))

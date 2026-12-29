@@ -148,6 +148,56 @@ test('forged writes, extra fields, stale inputs, duplicate actions and bursts ne
   assert.ok(steps.every(s => s.inputs[1] === null))
 })
 
+test('only Harbour is accepted and invalid venue patches preserve settings and readiness', t => {
+  const { pair } = setup(t)
+  const { a, b } = pair()
+  for (const peer of [a, b]) assert.equal(peer.last('welcome').room.settings.stadium, 'Harbour')
+  const patch = { halfSeconds: 240, knockout: true, weather: 'rain' }
+  a.post('settings', { settings: patch })
+  b.post('ready', { ready: true })
+  const before = b.last('lobby').room
+  assert.deepEqual(before.settings, { ...patch, stadium: 'Harbour' })
+  assert.equal(before.seats[1].ready, true)
+  assert.equal(b.post('settings', { settings: { stadium: 'Harbour' } }).code, 'FORBIDDEN')
+  const count = b.received.length
+  for (const stadium of [clubs[0].stadium, 'Other', 'Harbor', 'harbour', 'Harbour ', '', null, 1]) {
+    const error = a.post('settings', { settings: { stadium, weather: 'dry', halfSeconds: 360 } })
+    assert.equal(error.code, 'INVALID_MESSAGE')
+  }
+  assert.equal(b.received.length, count)
+  // Force a new projection of the authoritative room, including both ready flags.
+  assert.equal(a.post('settings', { settings: { stadium: 'Harbour' } }).type, 'lobby')
+  for (const peer of [a, b]) assert.deepEqual(peer.last('lobby').room, before)
+})
+
+test('both seats keep Harbour through match creation, rematch and Change Teams', t => {
+  const { pair, loops, simulation } = setup(t)
+  const { a, b, load } = pair()
+  simulation.step = state => {
+    state.tick++
+    state.phase = 'fulltime'
+  }
+  const settings = { stadium: 'Harbour', halfSeconds: 180, weather: 'rain', knockout: true }
+  a.post('settings', { settings })
+  const first = load()
+  for (const peer of [a, b]) assert.deepEqual(peer.last('snapshot').state.settings, settings)
+  loops[0].advance(1 / 60)
+  for (const peer of [a, b]) peer.post('rematch')
+  const { matchId } = a.last('load')
+  assert.notEqual(matchId, first)
+  for (const peer of [a, b]) {
+    assert.deepEqual(peer.last('load').room.settings, settings)
+    peer.post('loaded', { matchId })
+  }
+  loops[1].advance(1 / 60)
+  b.post('changeTeams')
+  for (const peer of [a, b]) {
+    assert.deepEqual(peer.last('snapshot').state.settings, settings)
+    assert.equal(peer.last('lobby').room.phase, 'lobby')
+    assert.deepEqual(peer.last('lobby').room.settings, settings)
+  }
+})
+
 test('loading barrier, mutual swap, creator settings and shared pause', t => {
   const { pair, loops, configs } = setup(t)
   const { a, b } = pair()

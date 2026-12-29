@@ -45,8 +45,9 @@ export function settingsPatch(patch, shortHalves) {
     check(Number.isInteger(patch.halfSeconds) && between(patch.halfSeconds, shortHalves ? 1 : 60, 3600))
   }
   if ('knockout' in patch) check(typeof patch.knockout === 'boolean')
-  for (const key of ['weather', 'stadium']) {
-    if (key in patch) check(typeof patch[key] === 'string' && /^[\p{L}\d][\p{L}\d .'-]{0,47}$/u.test(patch[key]))
+  if ('stadium' in patch) check(patch.stadium === 'Harbour')
+  if ('weather' in patch) {
+    check(typeof patch.weather === 'string' && /^[\p{L}\d][\p{L}\d .'-]{0,47}$/u.test(patch.weather))
   }
   return patch
 }

@@ -1,3 +1,4 @@
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { pitch } from '../pitch/index.mjs'
 import { corner, freeKick } from './offences.mjs'
 
@@ -99,8 +100,9 @@ export function handling(s, ctx, m, touches) {
   for (const touch of touches) {
     const { playerId, kind, pos, t } = touch
     const player = s.players.find(p => p.id === playerId)
+    const keeper = player && effectiveKeeper(s, player.team)?.id === player.id
     if (m.released !== playerId) m.released = null
-    if (player?.position === 'GK' && HANDS.has(kind)) {
+    if (keeper && HANDS.has(kind)) {
       const foul = illegalHandling(s, m, player, pos, t)
       if (foul) return foul
       if (kind === 'catch' && held === playerId && !m.control) {
@@ -109,7 +111,7 @@ export function handling(s, ctx, m, touches) {
       m.delivery = null
     } else {
       // Trapping a teammate's pass with the foot does not lift the restriction.
-      const trap = player?.position === 'GK' && m.delivery?.team === player.team &&
+      const trap = keeper && m.delivery?.team === player.team &&
         !PASSES.has(kind) && !touch.attemptedClearance
       const taker = origin?.kind === 'throw' && origin.tick === s.tick ? origin.takerId : null
       if (!trap) m.delivery = delivery(touch, taker && taker !== playerId ? null : throwTeam)
@@ -118,8 +120,8 @@ export function handling(s, ctx, m, touches) {
   }
   if (!held) return null
   if (!m.control) {
-    const player = s.players.find(p => p.id === held && p.position === 'GK')
-    if (!player) return null
+    const player = s.players.find(p => p.id === held)
+    if (!player || effectiveKeeper(s, player.team)?.id !== player.id) return null
     const foul = illegalHandling(s, m, player, s.ball.pos, 0)
     if (foul) return foul
     m.control = { id: held, start: s.tick - 1 }

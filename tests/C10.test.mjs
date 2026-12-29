@@ -284,6 +284,72 @@ test('back-pass survives a trap, but a header, deflection, intervention or clear
   }
 })
 
+test('a stand-in has the same handling restrictions as the natural keeper', () => {
+  for (const id of ['K', 'B']) {
+    for (const [incoming, reason] of [
+      [[touch('D', 'pass'), touch(id, 'control')], 'back-pass'],
+      [[touch('D', 'throw')], 'teammate throw-in'],
+      [[touch(id, 'catch'), touch(id, 'throw')], 'keeper rehandling']
+    ]) {
+      const s = match()
+      s.players[2].red = id === 'B'
+      s.players.push(player('D', 1, 'DF', 40))
+      if (reason === 'teammate throw-in') s.lastRestart = { kind: 'throw', team: 1, takerId: 'D', tick: 1 }
+      for (const hit of incoming) assert.equal(tick(s, [], [hit]), null)
+      const d = tick(s, [], [touch(id, 'catch', 0.6)])
+      assert.equal(d.reason, reason)
+      assert.deepEqual(d.restart, { kind: 'indirect', team: 0, pos: point(44) })
+    }
+  }
+})
+
+test('stand-in control uses the catch fraction, eight-second limit and own area', () => {
+  for (const restored of [false, true]) {
+    const s = match()
+    s.players[2].red = true
+    s.players[1].pos = point(44, -3)
+    if (restored) {
+      s.ball.heldBy = 'B'
+      s.ball.pos = ball(44, -3)
+    }
+    const t = restored ? 0 : 0.25
+    assert.equal(tick(s, [], restored ? [] : [touch('B', 'catch', t, ball(44, -3))]), null)
+    assert.deepEqual(s.discipline.control, { id: 'B', start: t })
+    s.tick = 180
+    assert.equal(tick(s), null)
+    assert.equal(s.discipline.countdown.seconds, 5)
+    s.tick = 479
+    assert.equal(tick(s), null)
+    const d = tick(s)
+    assert.equal(d.reason, 'keeper delay')
+    assert.ok(Math.abs(d.t - t) < 1e-10)
+    assert.deepEqual(d.restart, { kind: 'corner', team: 0, pos: point(52, -33.5) })
+  }
+  const s = match()
+  s.players[2].red = true
+  assert.equal(tick(s, [], [touch('B', 'parry', 0.3, ball(35.91))]), null)
+  const outside = tick(s, [], [touch('B', 'parry', 0.3, ball(35.8))])
+  assert.equal(outside.reason, 'handball')
+  assert.equal(outside.restart.kind, 'direct')
+})
+
+test('only the current keeper gets the handball exemption, including after injury or replacement', () => {
+  const s = match()
+  const hand = id => tick(s, [{ type: 'handball', playerId: id, pos: point(44), deliberate: true, t: 0.4 }])
+  s.players.push(player('D', 1, 'DF', 41))
+  s.personnel = [{ injuries: [] }, { injuries: [{ playerId: 'K', clearedTick: null }] }]
+  assert.equal(hand('B'), null)
+  assert.equal(hand('D').restart.kind, 'penalty')
+  s.players.push(player('reserve', 1, 'GK', 49))
+  assert.equal(hand('B').restart.kind, 'penalty')
+  assert.equal(hand('reserve'), null)
+  s.players = s.players.filter(p => p.position !== 'GK')
+  assert.equal(hand('B').restart.kind, 'penalty')
+  s.personnel[1].waiting = [{ player: player('incoming', 1, 'GK', 49) }]
+  assert.equal(hand('B'), null)
+  assert.equal(hand('D').restart.kind, 'penalty')
+})
+
 test('chronological catches, parries, punches and tips can all be illegal handling', () => {
   for (const kind of ['catch', 'parry', 'punch', 'tip']) {
     const s = match()

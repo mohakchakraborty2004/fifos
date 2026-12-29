@@ -136,8 +136,8 @@ async function connect(page) {
   }))
 }
 
-async function client({browser,server}, query = '', online = false) {
-  const page = await browser.newPage({viewport:{width:1280,height:720}})
+async function client({browser,server,viewport = {width:1280,height:720}}, query = '', online = false) {
+  const page = await browser.newPage({viewport})
   page.setDefaultTimeout(5000)
   await page.goto('http://127.0.0.1:' + server.address().port + '/' + query)
   await page.waitForFunction(() => window.ui)
@@ -406,6 +406,62 @@ test('local retries mask both stale seats until a fresh room arrives for host or
     assert.equal(await c.page.locator('[data-count]').textContent(),'43s')
     await c.update({room:fixture().room})
     assert.deepEqual(await labels(),['Choosing','Choosing'])
+  }
+})
+
+test('recovery reveals the timer once after Ready, masks the HUD and respects later scrolling', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  for (const viewport of [{width:480,height:270},{width:1280,height:720}]) {
+    const c = await client({...browser,viewport})
+    const shell = c.page.locator('.fifos-lobby')
+    const scroll = () => shell.evaluate(el => el.scrollTop)
+    const background = () => shell.evaluate(el => getComputedStyle(el).backgroundColor)
+    const visible = show => c.page.evaluate(show => ui.setVisible(show),show)
+    const compact = viewport.width === 480
+    const {room} = fixture()
+    await c.update({room,seat:1})
+    const normal = await background()
+    await shell.evaluate(el => { el.scrollTop = el.scrollHeight })
+    if (compact) assert.ok(await scroll() > 0)
+    await c.click('Ready')
+    assert.deepEqual(await c.next(),{v:1,type:'ready',ready:true})
+    room.seats.forEach(p => { p.ready = true })
+    await c.update({room:{...room,phase:'countdown'}})
+    await visible(false)
+    room.phase = 'live'
+    await c.update({room})
+
+    const recover = async () => {
+      // The recovery status arrives while the lobby has no layout.
+      const status = {phase:'reconnecting',until:Date.now()+45000}
+      await c.update({status})
+      await visible(true)
+      const timer = c.page.locator('[data-count]')
+      const box = await timer.boundingBox()
+      assert.equal(await scroll(),0)
+      assert.ok(box && box.y >= 0 && box.y + box.height <= viewport.height)
+      assert.match(await background(),/^rgb\(/)
+      if (compact) {
+        await shell.evaluate(el => { el.scrollTop = 120 })
+        const count = await timer.textContent()
+        await c.update({status})
+        await visible(true)
+        await c.page.waitForFunction(old => document.querySelector('[data-count]').textContent !== old,count)
+        assert.equal(await scroll(),120)
+      }
+    }
+    await recover()
+    await c.update({room})
+    assert.equal(await background(),normal)
+    await visible(false)
+    await recover()
+    await c.click('Leave')
+    await c.click('Confirm leave')
+    assert.deepEqual(await c.next(),{v:1,type:'leave'})
+    await c.update({room:null,seat:null,status:''})
+    assert.equal(await background(),normal)
+    assert.ok(await c.page.getByRole('button',{name:'Create Room'}).isVisible())
   }
 })
 

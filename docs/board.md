@@ -15,7 +15,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
 | B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
 | B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 5fffc81 monotonic budgets, 395d011 Harbour, 0e31428 bounded movement, f9d4187 accepted tactics only, 030c00b heartbeat, 1cf9f44 overlapping resume and paired history |
-| B06 | lobby | 10b11376 | A03 B05 | verified | d0ef9b6 reconnect labels, 703db3e Harbour, 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
+| B06 | lobby | 10b11376 | A03 B05 | verified | 257f754 compact recovery, d0ef9b6 reconnect labels, 703db3e Harbour, 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
 | B07 | lighting | 53fb93e0 | B01 | verified | 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
 | B08 | stadium | c860cc09 | B01–02 | verified | 6aa1582 supporter groups and reactions, connected nets, real goal tail seeks and kickoff reset |
 | B09 | identity | 93180a53 | A03 | verified | a6213a6 22 players shared fabric maps, one disposal per map |
@@ -29,11 +29,11 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
 | C06 | motion | 1057dae0 | B03 B10 | verified | 4a09a4a after 71f2ae8 and 9fa66c5. Live and replay support, through pass and slide checked. Tick 44 endpoint limitation below |
 | C07 | tactics | 9fc7342a | C13 B03 C12 | verified | 7ca6749 live Q runs, nominated keeper included, AI shootout complete |
-| C08 | keeper | 5089bfa9 | B02–03 | verified | 0285072 tests on 2ca5090 receding rebound and real penalty checks |
+| C08 | keeper | 5089bfa9 | B02–03 | verified | 643bcd8 penalty direction through contact, 0285072 tests on 2ca5090 receding rebound and real penalty checks |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
 | C10 | discipline | 8ec83ee6 | C05 B02 | verified | 7519fb0 header advantage, 81588cb outstanding sanctions at period end, 82ba626 D02 retake and delay |
 | C11 | referee | 06f101cc | B01–02 C09–10 | verified | 3e526a7 touch at first crossing, 3e2d8f2 slide and shot tests across period boundaries |
-| C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | b7908b0 shorter charge on both seats, consumed-command cases pass alongside 9e313a9 |
+| C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | 1684fad swept throw entry, 87e8898 delayed goal kick and d6b1b0f docs, b7908b0 shorter charge on both seats, consumed-command cases pass alongside 9e313a9 |
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
 | C14 | hud | f63ae291 | A03 B11 | verified | cdcc15d live and final penalties on both seats, f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
 | C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
@@ -354,3 +354,12 @@ On `afa2dc1`, suppressing traffic in Chromium while leaving the WebSocket OPEN d
 - **Shootout.** In the live seed 42 knockout, both HUDs showed a VGR miss at tick 1696 and a CBA goal at tick 1828 with penalties 4–2. The final kick at tick 1882 gave CBA a 5–3 shootout win. The match score remained 0–0. Chromium checked these states for both seats at 1280×720 and 480×270. Both manual and AI integration tests compare the HUD to the ruling on every kick, including the final one.
 
 **Verification.** Node 22 passed 856 checks with zero failures using two test workers, strict C05 and D02, real C02 timing and Chromium for the lobby. The 44 opt-ins were 21 integration browser checks, 14 D01 profiles, five D05 release checks and four module graphics checks. A separate B05, B06, C01, integration movement and simulation run with the full-length C01 stream passed 103/103. It generated 1,331 events and showed the authoritative 64 at full time. The HUD and integrated penalty run passed 20/20. Older D01 results retain their original scope. These checks do not establish WAN or hardware GPU performance.
+
+## Penalty choices, throw entry and late goal kicks
+
+Six integration checks reproduced the three review failures on both sides of `eb5ccfb`. The joint checks use C08 `643bcd8`, C12 `87e8898` and B06 `257f754`.
+
+- With a rush at tick 11 and shot at 16, an incorrect choice previously led to a dive the other way. Both keepers now follow the selected world Z direction. A shot aimed at ±0.45 produced a parry at tick 41 for a correct read or automatic tracking and a goal on a wrong guess. The wide ±0.8 misdirection also scored. The choice survived the tick 27 delta, tick 30 full frame and a replay seek back to 27. Rebound and retake tests check the choice clears.
+- Throws from 52.4 m and 52.499 m entered the field before leaving over the goal line. The official awarded one goal kick or corner according to direction. An outward throw from the exact corner never entered and was retaken.
+- A connected keeper retained the charge through a delay signal at 481. Either side could hand off to AI at 482 or 780 for one loft. A human pass at 780 also worked. The original deadline at 781 still awarded the opposing corner.
+- A guest who scrolled to Ready at 480×270 previously saw the reconnect timer 128 pixels above the viewport. The timer appeared at y=93 after the fix. Screenshots of the wordmark matched with or without the underlying HUD. Live, paused and paired lobby blackouts recovered without a socket close event. The active peer retained its controls and countdown. Field focus and acknowledged input returned after resume.

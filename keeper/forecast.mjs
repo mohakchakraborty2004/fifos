@@ -107,7 +107,9 @@ export function intercept(projection,p,g,height,delay) {
     index = i
     best = {x,y:a.y+(b.y-a.y)*u,z,t:a.t+(b.t-a.t)*u}
   }
-  if (Math.hypot(best.x-plane,best.z-p.pos.z)>6) return null
+  // An early penalty choice may leave the opposite corner more than 6 m
+  // away. Keep observing the flight without extending physical reach.
+  if (!g.penaltySide && Math.hypot(best.x-plane,best.z-p.pos.z)>6) return null
   const drop = best.y > reachHeight(height,0,0.42)
   let miss = margin(best,p,g,height,delay)
   // Check either side of closest approach. A wide shot can cross the

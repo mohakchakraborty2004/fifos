@@ -225,3 +225,22 @@ test('both local modes use the implemented ground and reject unsupported stadium
     assert.throws(()=>createPractice({mode,settings:{stadium:'Elsewhere'}}),/Unsupported stadium/)
   }
 })
+
+for (const team of [0,1]) {
+  test('a throw entering and crossing the goal line in one tick awards the opponents a goal kick, seat '+team,()=>{
+    const s = create(options)
+    const x = s.attack[team]
+    s.phase = 'restart'
+    s.restart = {kind:'throw',team,pos:{x:52.4*x,z:-34}}
+    const inputs = [null,null]
+    inputs[team] = command(s,{action:'pass',edge:'release',held:.85,aim:{x,z:0}})
+    step(s,inputs)
+    assert.equal(s.lastRestart?.kind,'throw')
+    assert.equal(s.lastRestart.tick,1)
+    assert.equal(s.restart.kind,'goalKick')
+    assert.equal(s.restart.team,1-team)
+    while (s.tick<102) step(s)
+    assert.equal(s.restart.kind,'goalKick')
+    assert.equal(s.events.some(e=>e.reason==='throwOutside'),false)
+  })
+}

@@ -155,6 +155,13 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
         controls.querySelector(`[name="${target}"],[data-action="${target}"]`)?.focus({preventScroll: true})
       }
     }
+    // Recovery can arrive before setVisible(true). Reset the Ready scroll
+    // position on the first visible render only, never on a retry or tick.
+    if (!model.reconnecting) shell.removeAttribute('data-recovering')
+    else if (!shell.hidden && !shell.hasAttribute('data-recovering')) {
+      shell.setAttribute('data-recovering', '')
+      shell.scrollTop = 0
+    }
     clock()
   }
 

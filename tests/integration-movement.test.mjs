@@ -123,3 +123,47 @@ for (const team of [0,1]) {
     assert.equal(s.events.filter(e=>e.type==='kick').length,1)
   })
 }
+
+for (const team of [0,1]) {
+  test('goal kick handoff after the delay signal respects the last legal tick for seat '+team,()=>{
+    const s = create({clubs:['CBA','VGR'],matchId:'late-goal-kick',seed:42})
+    s.phase = 'restart'
+    s.restart = {kind:'goalKick',team,pos:xy(-47*s.attack[team],7)}
+    const inputs = [null,null]
+    inputs[team] = command(s,team,{action:'pass',edge:'press',held:.3})
+    step(s,inputs)
+    while (s.tick<481) step(s)
+    assert.equal(s.restart.delaySignalled,true)
+    assert.equal(s.discipline.countdown.seconds,5)
+    const {takerId} = s.restart
+    const connected = [true,true]
+    connected[team] = false
+    for (const tick of [482,780]) {
+      while (s.tick<tick-1) step(s)
+      assert.equal(s.restart.charge.held,.3)
+      const handed = structuredClone(s)
+      step(handed,undefined,connected)
+      assert.equal(handed.phase,'live')
+      assert.equal(handed.lastTouch.playerId,takerId)
+      assert.equal(handed.lastTouch.kind,'loft')
+      assert.equal(handed.lastTouch.tick,tick)
+      for (let i=0;i<12;i++) step(handed)
+      assert.equal(handed.events.filter(e=>e.type==='kick').length,1)
+      assert.equal(handed.phase,'live')
+    }
+
+    // The human retains the same choice at tick 780. Neither a disconnect
+    // nor an idle tick may extend the original deadline at tick 781.
+    const manual = structuredClone(s)
+    inputs[team] = command(manual,team,{action:'pass',edge:'release'})
+    step(manual,inputs)
+    assert.equal(manual.phase,'live')
+    assert.equal(manual.lastTouch.kind,'pass')
+    step(s)
+    step(s,undefined,connected)
+    assert.equal(s.tick,781)
+    assert.equal(s.restart.kind,'corner')
+    assert.equal(s.restart.team,1-team)
+    assert.equal(s.events.filter(e=>e.type==='kick').length,0)
+  })
+}

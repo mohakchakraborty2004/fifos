@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {create,step} from '../integration/simulation.mjs'
 import {present} from '../hud/presentation.mjs'
+import {createSync,encodeSnapshot} from '../sync/index.mjs'
+import {createReplay} from '../replay/index.mjs'
 import {clubs} from '../roster/index.mjs'
 import {matchFactory} from '../sim-qa/match.mjs'
 import {command,place,launch,xy,xyz,radius} from '../sim-qa/support.mjs'
@@ -89,3 +91,81 @@ for (const mode of ['manual','AI']) {
     assert.deepEqual(so.score,goals)
   })
 }
+
+for (const team of [0,1]) {
+  test('penalty keeper follows a human commitment through the dive for attacking seat '+team,()=>{
+    // At .45 the keeper can parry if they choose the right side. At .8
+    // verify the original wide shot against the opposite commitment too.
+    for (const side of [-1,1]) for (const [dive,width] of [[null,.45],[side,.45],[-side,.45],[-side,.8]]) {
+      const s = create({clubs:['CBA','VGR'],matchId:'penalty',seed:42})
+      const dir = s.attack[team]
+      s.phase = 'restart'
+      s.restart = {kind:'penalty',team,pos:xy(41.5*dir)}
+      const keeper = s.players.find(p=>p.team!==team && p.position==='GK')
+      while (s.tick<16) {
+        const input = [null,null]
+        if (dive && s.tick===10) input[1-team] = command(s,1-team,{
+          action:'rush',edge:'press',aim:xy(0,dive)
+        })
+        if (s.tick===15) input[team] = command(s,team,{
+          action:'shot',edge:'release',held:.5,aim:xy(.6*dir,width*side)
+        })
+        step(s,input)
+      }
+      assert.equal(s.phase,'live')
+      assert.equal(Math.sign(s.ball.vel.z),side)
+      if (dive) assert.equal(s.lastRestart.dive,dive)
+      const directions = new Set()
+      while (s.tick<60 && s.phase==='live' && s.lastTouch.playerId!==keeper.id) {
+        step(s)
+        if (keeper.keeper?.mode==='dive') directions.add(keeper.keeper.side)
+      }
+      assert.deepEqual([...directions],[dive ?? side])
+      if (dive===-side) assert.equal(s.phase,'goal')
+      else {
+        assert.equal(s.lastTouch.playerId,keeper.id)
+        assert.equal(s.lastTouch.save,true)
+        assert.equal(Math.sign(s.lastTouch.pos.z),side)
+      }
+    }
+  })
+}
+
+test('both seats and a replay seek preserve the penalty choice on deltas and full frames',()=>{
+  const s = create({clubs:['CBA','VGR'],matchId:'penalty-sync',seed:42})
+  s.phase = 'restart'
+  s.restart = {kind:'penalty',team:0,pos:xy(41.5)}
+  const sync = [0,1].map(seat=>createSync({seat,send:assert.fail,now:()=>s.tick*1000/60}))
+  const replay = createReplay({seat:0,send:assert.fail})
+  const keeper = state=>state.players.find(p=>p.team===1 && p.position==='GK').keeper
+  let confirmed
+  while (s.phase!=='goal' && s.tick<60) {
+    const home = s.tick===15 ? command(s,0,{action:'shot',edge:'release',held:.5,aim:xy(.6,-.45)}) : null
+    const away = s.tick===10 ? command(s,1,{action:'rush',edge:'press',aim:xy(0,1)}) : null
+    step(s,[home,away])
+    if (s.tick%3 && s.phase===confirmed?.phase) continue
+    const now = s.tick*1000/60
+    const msg = encodeSnapshot(s,confirmed,-1,now)
+    confirmed = msg.type==='snapshot' ? msg.state : {...confirmed,...msg.patch,tick:msg.tick}
+    replay.record(confirmed)
+    for (const client of sync) {
+      assert.ok(client.receive(msg))
+      assert.deepEqual(keeper(client.sample(now)),keeper(confirmed))
+    }
+    if (s.tick===27 || s.tick===30) {
+      assert.equal(msg.type,s.tick===27 ? 'delta' : 'snapshot')
+      assert.equal(keeper(confirmed).penaltySide,1)
+      assert.equal(keeper(confirmed).side,1)
+    }
+  }
+  assert.equal(s.phase,'goal')
+  const start = replay.sample(0).tick
+  for (const tick of [27,30,27]) {
+    const frame = replay.sample((tick-start)*1000/60+.001)
+    assert.equal(frame.tick,tick)
+    assert.equal(keeper(frame).penaltySide,1)
+    assert.equal(keeper(frame).side,1)
+  }
+  replay.dispose()
+  for (const client of sync) client.dispose()
+})

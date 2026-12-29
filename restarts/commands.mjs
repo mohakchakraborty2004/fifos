@@ -68,10 +68,10 @@ export function keeperInput(s,r,ctx) {
 }
 
 // C07 fills every unassigned outfield slot. C08 intentionally skips keepers
-// taking restarts. Complete that AI turn only with full outfield coverage and
-// no command (even neutral), charge or referee delay signal for this keeper.
+// taking restarts. A neutral command still reserves the keeper for a human.
+// A delay signal leaves the kick playable until executeRestart checks expiry.
 function keeperFallback(s,r,sign,ctx) {
-  if (s.tick-r.preparedTick < 60 || r.charge || r.delaySignalled) return null
+  if (s.tick-r.preparedTick < 60 || r.charge) return null
   const side = s.players.filter(p => p.team === r.team && !p.red)
   if (!side.some(p => p.id === r.takerId && p.position === 'GK')) return null
   const field = side.filter(p => p.position !== 'GK')

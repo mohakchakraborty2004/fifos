@@ -459,6 +459,8 @@ async function heartbeatPair(t,phase,endpoint=url) {
       }
     })
   }
+  // Clicking Ready in a short viewport scrolls the lobby before kickoff.
+  if (phase==='live' && endpoint===url) await away.setViewportSize({width:480,height:270})
   await Promise.all([home.goto(endpoint),away.goto(endpoint)])
   const first = await create(home)
   await button(away,'Join Room').click()
@@ -542,19 +544,32 @@ for (const phase of ['live','paused','lobby']) {
     assert.ok(pending.until && pending.token===original.token)
     await home.waitForFunction(()=>!window.room.seats[1].connected)
     const lastSent = await away.evaluate(()=>window.lastSent)
-    for (const [width,height] of [[1280,720],[480,270]]) {
+    for (const [width,height] of [[480,270],[1280,720]]) {
       await away.setViewportSize({width,height})
       await away.locator('#lobby').getByText(/Reconnecting/).first().waitFor()
+      const timer = await away.locator('#lobby h1 [data-count]').boundingBox()
+      assert.ok(await away.locator('#lobby [data-recovering]').evaluate(el =>
+        getComputedStyle(el).backgroundColor.startsWith('rgb(') && el.contains(document.elementFromPoint(10,10))))
+      assert.equal(await away.locator('#tools :focus').count(),0)
+      t.diagnostic(JSON.stringify({width,timer}))
+      assert.ok(timer && timer.y>=0 && timer.y+timer.height<=height)
       assert.equal(await away.locator('#tools').isVisible(),false)
       assert.equal(await away.getByRole('dialog').count(),0)
       assert.equal(await away.locator('#lobby').getByText('Connected',{exact:true}).count(),0)
       assert.equal(await away.locator('#lobby .player').getByText('Unknown',{exact:true}).count(),1)
+      if (phase==='live' && width===480) {
+        const clip = {x:0,y:0,width:400,height:62}
+        const before = await away.screenshot({clip})
+        const after = await away.screenshot({clip,style:'#hud {visibility:hidden!important}'})
+        assert.ok(before.equals(after),'stale HUD visible through wordmark')
+      }
       await away.keyboard.press('KeyJ',{delay:80})
     }
     assert.equal(await away.evaluate(()=>window.lastSent),lastSent)
     const warning = home.locator('#network').filter({hasText:'Opponent offline'})
     if (matchId) {
       await warning.waitFor()
+      assert.ok(await home.locator('#score').isVisible())
       assert.ok(await button(home,'Menu').isVisible())
       assert.ok(await button(home,'Lineup').isVisible())
       const first = await warning.textContent()
@@ -576,6 +591,8 @@ for (const phase of ['live','paused','lobby']) {
       await away.waitForFunction(seq=>window.lastSent>seq && window.ack>seq,
         await away.evaluate(()=>window.lastSent))
       assert.equal(await away.evaluate(()=>window.state.matchId),matchId)
+      await away.locator('#score').waitFor()
+      assert.equal(await away.locator('#lobby [data-recovering]').count(),0)
       assert.ok(await button(away,'Menu').isVisible())
       assert.ok(await button(away,'Lineup').isVisible())
       await away.locator('#field:focus').waitFor()

@@ -392,14 +392,66 @@ test('penalty keeper moves along the line and cannot encroach, even on a dive',(
   assert.equal(s.lastRestart.dive,1)
 })
 
+test('a throw entering then leaving over the goal line in one tick gets one ruling',()=>{
+  for (const team of [0,1]) for (const end of [1,-1]) for (const z of [-34,34]) {
+    // At 52.499 even the first physics substep ends beyond the goal line.
+    for (const x of [52.4,52.499]) {
+      const s = state('throw',team,{x:end*x,z})
+      s.tick = 100
+      const ctx = frame(s)
+      input(s,ctx,'pass',{aim:{x:end,z:0},held:0.85})
+      executeRestart(s,ctx)
+      stepBall(s,ctx)
+      assert.ok(s.ball.pos.x*end>52.61)
+      if (x===52.499) assert.ok(ctx.path.every(p=>p.t===0 || p.pos.x*end>52.5))
+      assert.equal(confirmRestart(s,ctx),true)
+      assert.equal(confirmRestart(s,ctx),false)
+      assert.equal(s.lastRestart.tick,101)
+      assert.equal(s.lastRestart.kind,'throw')
+      const decision = decide(s,ctx,null,evaluateFouls(s,ctx))
+      assert.equal(decision.reason,'goalLine')
+      assert.equal(decision.restart.kind,s.attack[team]===end ? 'goalKick' : 'corner')
+      assert.equal(decision.restart.team,1-team)
+      assert.ok(decision.t>0 && decision.t<1)
+      stepMatch(s,decision,ctx)
+      assert.equal(s.phase,'stoppage')
+      assert.deepEqual(s.restart,decision.restart)
+      assert.equal(decide(s,ctx),null)
+      assert.equal(s.events.filter(e=>e.reason==='taken').length,1)
+      assert.equal(s.events.filter(e=>e.reason==='goalLine').length,1)
+      assert.deepEqual(s.score,[0,0])
+    }
+  }
+})
+
+test('a throw from the exact corner heading beyond the end never enters',()=>{
+  for (const end of [-1,1]) for (const z of [-34,34]) {
+    const s = state('throw',0,{x:end*52.5,z})
+    for (let i=0;i<120;i++) {
+      const ctx = frame(s)
+      if (!i) input(s,ctx,'pass',{aim:{x:end,z:0},held:0.85})
+      executeRestart(s,ctx)
+      stepBall(s,ctx)
+      assert.equal(confirmRestart(s,ctx),false)
+      assert.equal(decide(s,ctx,null,evaluateFouls(s,ctx)),null)
+      if (!s.restart.released) break
+    }
+    assert.equal(s.events.filter(e=>e.reason==='throwOutside').length,1)
+    assert.equal(s.events.filter(e=>e.reason==='taken').length,0)
+    assert.deepEqual(s.restart,{kind:'throw',team:0,pos:{x:end*52.5,z}})
+  }
+})
+
 test('a throw is live only on entry, a grounded throw outside is retaken',()=>{
   for (const enter of [true,false]) {
     const s = state('throw')
     let ctx = frame(s)
     input(s,ctx)
-    executeRestart(s,ctx)
+    const delivery = executeRestart(s,ctx)
+    // Keep the entire first flight outside, including the swept samples.
+    delivery.impulse.z = -Math.abs(delivery.impulse.z)
     stepBall(s,ctx)
-    s.ball.pos.z = -34.2
+    assert.ok(s.ball.pos.z < -34)
     assert.equal(confirmRestart(s,ctx),false)
     const released = s.tick
     ctx = frame(s)
@@ -777,6 +829,71 @@ test('outfield AI covers a disconnected side without taking over a neutral human
   }
   assert.equal(s.lastTouch.kind,'loft')
   assert.equal(s.lastRestart.kind,'goalKick')
+})
+
+function keeperTurn(s,command) {
+  const ctx = frame(s)
+  for (const p of s.players) {
+    if (p.team === s.restart.team && p.position !== 'GK') input(s,ctx,'none',{edge:'hold'},p.id)
+  }
+  if (command) input(s,ctx,command.action,command)
+  executeRestart(s,ctx)
+  assert.equal(executeRestart(s,ctx),null)
+  stepBall(s,ctx)
+  confirmRestart(s,ctx)
+  stepMatch(s,decide(s,ctx,null,evaluateFouls(s,ctx)),ctx)
+  return ctx.contacts
+}
+
+for (const team of [0,1]) {
+  test('late keeper disconnect on team '+team+' takes the goal kick once before expiry',()=>{
+    const pending = state('goalKick',team)
+    const idle = {action:'none',edge:'hold',held:0,seq:0}
+    keeperTurn(pending,idle)
+    pending.tick = 480
+    assert.deepEqual(keeperTurn(pending,idle),[])
+    assert.equal(pending.discipline.delay.start,481)
+    const id = pending.restart.takerId
+    for (const tick of [482,780,781]) {
+      const s = copy(pending)
+      s.tick = tick-1
+      const contacts = keeperTurn(s)
+      assert.equal(s.discipline.countdown,null)
+      assert.equal(s.discipline.delay,null)
+      if (tick===781) {
+        assert.deepEqual(contacts,[])
+        assert.equal(s.restart.kind,'corner')
+        assert.equal(s.restart.team,1-team)
+        assert.equal(s.lastTouch,null)
+      } else {
+        assert.equal(contacts.length,1)
+        assert.equal(s.lastTouch.playerId,id)
+        assert.equal(s.lastTouch.kind,'loft')
+        assert.equal(s.phase,'live')
+        assert.equal(s.restart,null)
+        assert.equal(executeRestart(s,frame(s)),null)
+        assert.equal(s.events.filter(e=>e.type==='kick').length,1)
+      }
+    }
+  })
+}
+
+test('a reconnected keeper keeps control through the delay signal and a sample gap',()=>{
+  const s = state('goalKick')
+  assert.deepEqual(keeperTurn(s),[])
+  s.tick = 60
+  const gap = {action:'none',edge:'hold',held:0,seq:0}
+  assert.deepEqual(keeperTurn(s,gap),[])
+  s.tick = 480
+  assert.deepEqual(keeperTurn(s,{action:'pass',edge:'press',held:0.1}),[])
+  assert.equal(s.discipline.delay.start,481)
+  assert.deepEqual(keeperTurn(s,gap),[])
+  assert.equal(s.restart.charge.held,0.1)
+  const contacts = keeperTurn(s,{action:'pass',edge:'release',held:0.2})
+  assert.equal(contacts.length,1)
+  assert.equal(s.lastTouch.kind,'pass')
+  assert.equal(s.phase,'live')
+  assert.equal(s.discipline.countdown,null)
 })
 
 test('the drop receiver cannot offer C04 a strike during the fall',()=>{

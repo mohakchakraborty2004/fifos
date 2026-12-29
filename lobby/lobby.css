@@ -19,6 +19,7 @@
   isolation: isolate;
 }
 .fifos-lobby[hidden] { display: none }
+.fifos-lobby[data-recovering] { background-color: var(--ink) }
 .fifos-lobby *, .fifos-lobby *::before { box-sizing: border-box }
 .fifos-lobby .frame {
   max-width: 1800px;

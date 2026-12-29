@@ -1,4 +1,5 @@
 import { pitch } from '../pitch/index.mjs'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { flightReader, intercept, diveSpan, reachHeight, GLOVE, SPACING } from './forecast.mjs'
 
 /**
@@ -160,8 +161,11 @@ function outlet(s, p, sign) {
  */
 export function planKeepers(s, ctx) {
   const project = flightReader(s,ctx.dt)
+  // Resolve once per team. A stand-in retains the outfielder's height and
+  // handling, and loses the role as soon as a natural keeper enters.
+  const ids = [effectiveKeeper(s,0)?.id,effectiveKeeper(s,1)?.id]
   for (const player of s.players) {
-    if (player.position !== 'GK' || player.red) {
+    if (player.id !== ids[player.team]) {
       delete player.keeper
       continue
     }
@@ -312,7 +316,8 @@ export function keeperContacts(s, ctx) {
   if (!playing(s)) return
   for (const player of s.players) {
     const p = /** @type {Keeper} */ (player)
-    if (p.position !== 'GK' || p.red || !p.keeper) continue
+    // A cached pose alone never authorizes handling or distribution.
+    if (!p.keeper || p.keeper.sign !== defendingEnd(s,p) || effectiveKeeper(s,p.team)?.id !== p.id) continue
     const g = p.keeper
     if (s.ball.heldBy) {
       if (s.ball.heldBy === p.id) {

@@ -2,7 +2,7 @@ import test from 'node:test'
 import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { restartPosition } from '../pitch/index.mjs'
-import { evaluateFouls, finalizeSanctions, settlePeriodSanctions } from '../discipline/index.mjs'
+import { evaluateFouls, finalizeSanctions, recallForGoal, settlePeriodSanctions } from '../discipline/index.mjs'
 
 const point = (x, z = 0) => ({ x, z })
 const ball = (x, z = 0) => ({ x, y: 0.11, z })
@@ -928,3 +928,121 @@ for (const pending of [false, true]) {
       assert.equal(settlePeriodSanctions(s, null, save), null)
     })
 }
+
+test('only an unfulfilled advantage at the crossing can cancel an opposing goal', () => {
+  const goal = { type: 'goal', team: 1, reason: 'goal', t: 0.5 }
+  const foul = challenge({ reckless: true, pos: point(-23, 8) })
+  for (const [t, touches, expected] of [
+    [0.6, [], 'goal'], // foul after the crossing
+    [0.5, [], 'restart'],
+    [0.4, [touch('A', 'shot', 0.3)], 'restart'],
+    [0.4, [touch('B', 'shot', 0.45)], 'restart'],
+    [0.4, [touch('A', 'header', 0.5)], 'goal'],
+    [0.4, [touch('A', 'shot', 0.6)], 'restart']
+  ]) {
+    const s = match({ possession: 0 })
+    const ctx = { dt: 1 / 60, evidence: [{ ...foul, t }], touches }
+    assert.equal(evaluateFouls(s, ctx).type, 'advantage')
+    const ruling = recallForGoal(s, goal, ctx) ?? goal
+    assert.equal(ruling.type, expected)
+    if (expected === 'restart') {
+      assert.equal(ruling.t, goal.t)
+      assert.deepEqual(ruling.restart, { kind: 'direct', team: 0, pos: foul.pos })
+      assert.ok(!('offenceTick' in ruling))
+      assert.equal(recallForGoal(s, goal, ctx), null)
+    }
+    const settled = finalizeSanctions(s, ruling, ctx)
+    assert.deepEqual((settled.cards ?? []).map(c => c.color), t > goal.t ? [] : ['yellow'])
+    assert.equal(settlePeriodSanctions(s, null, ctx), null)
+  }
+})
+
+test('a later shot, new foul or expiry cannot displace an earlier crossing during advantage', () => {
+  for (const [elapsed, t, touches, evidence, expected] of [
+    [1, 0.5, [touch('A', 'shot', 0.6)], [], 'restart'],
+    [1, 0.5, [touch('A', 'shot', 0.4)], [], 'goal'],
+    [1, 0.5, [], [challenge({ dangerous: true, t: 0.8 })], 'restart'],
+    [120, 0.39, [], [], 'restart'],
+    [120, 0.4, [], [], 'goal'],
+    [121, 0, [], [], 'goal']
+  ]) {
+    const s = match({ possession: 0 })
+    tick(s, [challenge({ spa: true, pos: point(-8, 2), t: 0.4 })])
+    s.tick += elapsed
+    const ctx = { dt: 1 / 60, touches, evidence }
+    evaluateFouls(s, ctx)
+    const goal = { type: 'goal', team: 1, reason: 'goal', t }
+    const ruling = recallForGoal(s, goal, ctx) ?? goal
+    assert.equal(ruling.type, expected)
+    const settled = finalizeSanctions(s, ruling, ctx)
+    if (expected === 'restart') {
+      assert.equal(settled.offenceTick, 1)
+      assert.deepEqual(settled.restart.pos, point(-8, 2))
+      assert.deepEqual(settled.cards, [{ playerId: 'B', color: 'yellow', reason: 'stopping a promising attack' }])
+    } else assert.equal(settled, goal)
+    assert.equal(settlePeriodSanctions(s, null, ctx), null)
+  }
+})
+
+test('a later dismissal candidate cannot duplicate or replace cards at the crossing', () => {
+  const s = match({ possession: 0 })
+  tick(s, [challenge({ playerId: 'K', reckless: true })])
+  s.tick += 120
+  tick(s)
+  tick(s, [challenge({ reckless: true })])
+  s.tick++
+  const ctx = { dt: 1 / 60, touches: [], evidence: [challenge({ dangerous: true, t: 0.9 })] }
+  assert.deepEqual(colors(evaluateFouls(s, ctx)), ['yellow', 'yellow', 'red'])
+  const goal = { type: 'goal', team: 1, reason: 'goal', t: 0.5 }
+  const ruling = recallForGoal(s, goal, ctx)
+  const settled = finalizeSanctions(s, ruling, ctx)
+  assert.deepEqual(settled.cards.map(c => [c.playerId, c.color]), [['K', 'yellow'], ['B', 'yellow']])
+  assert.equal(settlePeriodSanctions(s, null, ctx), null)
+})
+
+test('beneficiary goals and an earlier confirmed header preserve the goal and one delayed card', () => {
+  for (const team of [0, 1]) {
+    const s = match({ possession: 0 })
+    tick(s, [challenge({ reckless: true })], team === 1 ? [touch('A', 'header', 0.8)] : [])
+    s.tick++
+    const ctx = { dt: 1 / 60, evidence: [], touches: [] }
+    evaluateFouls(s, ctx)
+    const goal = { type: 'goal', team, reason: 'goal', t: 0.5 }
+    assert.equal(recallForGoal(s, goal, ctx), null)
+    assert.deepEqual(colors(finalizeSanctions(s, goal, ctx)), ['yellow'])
+    assert.equal(settlePeriodSanctions(s, null, ctx), null)
+  }
+})
+
+test('a slide leaves the untouched ball rolling into the beneficiary’s own goal (seed 42)',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { launch, place, radius, xy, xyz } = await import('../sim-qa/support.mjs')
+    const { s, runner, marker, tick } = (await matchFactory(42))()
+    place(runner, -52.08, 0).facing = xy(-1)
+    place(marker, -51.43, 0).facing = xy(-1)
+    launch(s, xyz(-52.48, radius), xyz(-3))
+    s.possession = 0
+    s.lastTouch = { playerId: runner.id, team: 0, tick: 0, t: 0, kind: 'dribble',
+      pos: { ...s.ball.pos }, deliberate: true, save: false }
+    tick({}, { action: 'slide', edge: 'press', aim: xy(-1) })
+    assert.equal(s.advantage.team, 0)
+    const restart = { kind: 'direct', team: 0, pos: point(-52.08) }
+    assert.deepEqual(s.advantage.decision.restart, restart)
+    tick()
+    assert.equal(s.phase, 'live')
+    tick()
+    assert.equal(s.lastTouch.tick, 0)
+    assert.deepEqual(s.score, [0, 0])
+    assert.equal(s.phase, 'stoppage')
+    assert.deepEqual(s.restart, restart)
+    assert.equal(s.advantage, null)
+    tick()
+    assert.equal(marker.yellow, 1)
+    assert.equal(s.stats[1].fouls, 1)
+    assert.equal(s.stats[1].yellowCards, 1)
+    assert.deepEqual(s.events.filter(e => ['card', 'whistle', 'goal'].includes(e.type))
+      .map(e => [e.type, e.tick, e.reason]), [
+      ['card', 3, 'reckless challenge'], ['whistle', 3, 'advantage recalled']
+    ])
+  })

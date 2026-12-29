@@ -11,6 +11,8 @@ stepMatch(s, decision, ctx)
 
 C11 alone selects the ruling. C10 returns null or a candidate with `t` and `cards`. For restarts and advantage, `team` is the beneficiary and `playerId`, when present, identifies the offender. A standalone card identifies the sanctioned team. A second caution returns yellow then red. Finalization merges warranted deferred cards once before B12 clears advantage on transition. Null, advantage and unresolved play keep the pending decision. B12 applies cards and emits events. C10 never writes player records, the ball, score, phase or restart.
 
+For an otherwise legal live goal, C11 calls `recallForGoal(s, goal, ctx) ?? goal` before penalty completion. Use the same tick context as `evaluateFouls`. An opposing goal during an unfulfilled advantage restores the original restart at the crossing time. Only a beneficiary shot from the offence through the crossing or expiry of the two-second window prevents this recall. A beneficiary goal stands. The recall includes `offenceTick` only for an advantage counted in an earlier tick.
+
 At actual period expiry B12 calls `settlePeriodSanctions(s, decision, ctx)` before applying cards, recording stats or clearing advantage. This preserves any earlier referee cutoff and otherwise settles through `t = 1`. A null ruling with outstanding sanctions becomes a card decision without a restart. B12 owns the clock and any penalty extension.
 
 Preserve `s.advantage` and `s.discipline` in JSON snapshots. Start a new match with null advantage and no discipline memory. B01 `pitch/index.mjs` supplies pitch geometry and restart anchors. Run `node --test tests/C10.test.mjs` on Node 22 in the combined tree. The physics and lifecycle tests use real B02, C11, B12, contracts and roster when present.

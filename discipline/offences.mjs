@@ -5,7 +5,9 @@
  * @property {string} [type]
  * @property {string} [kind]
  * @property {string} [playerId]
- * @property {string} [victimId]
+ * @property {string|null} [victimId]
+ * @property {number|null} [ballT]
+ * @property {number|null} [playerT]
  * @property {V2} [pos]
  * @property {V2} [endPos]
  * @property {number} [t]
@@ -13,7 +15,7 @@
  * @property {number} [force]
  * @typedef {Report & Partial<Record<
  *   'ballFirst'|'reckless'|'dangerous'|'dangerousFollowThrough'|'excessive'|'careless'|
- *   'fromBehind'|'late'|'highContact'|'canPlayBall'|'opportunityToPlay'|'attemptToPlay'|
+ *   'behind'|'fromBehind'|'late'|'highContact'|'canPlayBall'|'opportunityToPlay'|'attemptToPlay'|
  *   'handball'|'deliberate'|'unnatural'|'immediateGoal'|'attemptToScore'|'holding'|'pushing'|
  *   'obstruction'|'withinPlayingDistance'|'contact'|'control'|'towardsGoal'|'dogso'|'deniedGoal'|
  *   'promisingAttack'|'spa'|'clearChance'|'advantage',boolean>>} Evidence
@@ -86,14 +88,16 @@ function severity(e, offender, victim, canPlay) {
   if (e.dangerous || e.excessive || e.dangerousFollowThrough || force >= 0.9) {
     return 'serious foul play'
   }
-  const behind = e.fromBehind ?? (victim &&
+  const behind = e.behind ?? e.fromBehind ?? (victim &&
     (offender.pos.x - victim.pos.x) * victim.facing.x +
     (offender.pos.z - victim.pos.z) * victim.facing.z < -0.3)
   const risky = behind || e.late || e.highContact || !canPlay
   if (e.reckless || force >= 0.7 || (risky && force >= 0.5 && speed >= 5)) {
     return 'reckless challenge'
   }
-  if (e.careless || e.late || (e.ballFirst === false && force >= 0.12) ||
+  // A fair shoulder charge need not touch the ball at all.
+  const fairCharge = e.kind === 'shoulder' && !risky && force < 0.5
+  if (e.careless || e.late || (!fairCharge && e.ballFirst === false && force >= 0.12) ||
       (risky && force >= 0.42)) return 'careless challenge'
   return null
 }
@@ -104,6 +108,7 @@ function severity(e, offender, victim, canPlay) {
  * @param {State} s @param {Context} ctx @param {Evidence} e @returns {Foul|null}
  */
 export function classify(s, ctx, e) {
+  if (e.type === 'challenge' && e.victimId === null) return null
   const player = s.players.find(p => p.id === e.playerId)
   if (!player || player.red) return null
   const victim = s.players.find(p => p.id === e.victimId)
@@ -115,6 +120,13 @@ export function classify(s, ctx, e) {
   const impedes = kind === 'obstruction' || e.obstruction
   if (e.type !== 'challenge' && !hand && !hold && !push && !impedes) return null
 
+  // C05 sweeps are predictions. A different contact can divert the ball first.
+  const t = e.playerT ?? e.t ?? 0
+  if (e.ballT != null && e.ballFirst) {
+    const confirmed = ctx.touches.some(hit => hit.playerId === e.playerId &&
+      hit.kind === e.kind && hit.t <= t)
+    if (!confirmed) e = { ...e, ballFirst: false }
+  }
   let pos = e.pos ?? player.pos
   if (hold && e.endPos && inArea(s, player.team, e.endPos)) pos = e.endPos
   // A missed challenge well beyond playing distance cannot earn penalty mitigation.
@@ -144,7 +156,7 @@ export function classify(s, ctx, e) {
   }
   if (!reason) return null
 
-  const decision = freeKick(s, player, pos, e.t ?? 0, reason, indirect)
+  const decision = freeKick(s, player, pos, t, reason, indirect)
   const { dogso, promising } = opportunity(s, ctx, e, victim, decision)
   const mitigated = decision.restart.kind === 'penalty' &&
     (hand ? !e.deliberate : !hold && !push && !impedes && canPlay && e.attemptToPlay !== false)

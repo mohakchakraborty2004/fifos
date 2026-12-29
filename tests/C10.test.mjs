@@ -383,3 +383,38 @@ test('an unresolved loose ball recalls the offence after two seconds, even with 
   assert.equal(d.reason, 'advantage recalled')
   assert.deepEqual(colors(d), ['yellow'])
 })
+
+// Replay planner reports from C05 e8c62cb. The touch itself is a B02 fixture.
+test('C05 clean win and dangerous follow-through use the player impact time', () => {
+  const s = match({ possession: 1 })
+  const win = challenge({ playerId: 'A', team: 0, victimId: null, kind: 'tackle', outcome: 'win',
+    t: 0.3169532735903539, ballT: 0.3169532735903539, playerT: null, ballFirst: true,
+    pos: point(0.710871215252208), force: 0, speed: 0, behind: false })
+  assert.equal(tick(s, [win], [touch('A', 'tackle', win.ballT, ball(0.94))]), null)
+  const slide = challenge({ playerId: 'A', team: 0, victimId: 'B', kind: 'slide', outcome: 'followThrough',
+    pos: point(1.2349999999999999), t: 0.7602666666666672, playerT: 0.7602666666666672,
+    ballFirst: true, ballT: 0.22983738417402716, speed: 8, force: 1, behind: true,
+    reckless: true, dangerous: true })
+  const d = tick(s, [slide], [touch('A', 'slide', slide.ballT, ball(1.14))])
+  assert.equal(d.t, slide.playerT)
+  assert.deepEqual(d.cards, [{ playerId: 'A', color: 'red', reason: 'serious foul play' }])
+})
+
+test('C05 shoulder within playing distance is fair and an off-ball charge is not', () => {
+  const s = match({ possession: 1 })
+  const shoulder = challenge({ playerId: 'A', team: 0, victimId: 'B', kind: 'shoulder', outcome: 'shoulder',
+    pos: point(-0.06666666666666667, 0.24333333333333335), t: 0, ballT: null, playerT: 0,
+    speed: 2, force: 0.30666666666666664, behind: false })
+  assert.equal(tick(s, [shoulder]), null)
+  s.ball.pos = ball(10)
+  assert.equal(tick(s, [shoulder]).type, 'advantage')
+})
+
+test('a predicted ball-first contact needs a matching touch before the opponent impact', () => {
+  const s = match()
+  const e = challenge({ kind: 'tackle', ballFirst: true, ballT: 0.2, playerT: 0.4 })
+  assert.equal(tick(s, [e], [touch('B', 'tackle', 0.2, ball(0))]), null)
+  assert.equal(tick(s, [e], [touch('A', 'pass', 0.1, ball(0))]).reason, 'careless challenge')
+  assert.equal(tick(s, [e], [touch('B', 'tackle', 0.6, ball(0))]).reason, 'careless challenge')
+  assert.equal(e.ballFirst, true)
+})

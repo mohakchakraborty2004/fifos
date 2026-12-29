@@ -283,7 +283,8 @@ function createSolver(THREE, { root, joints }) {
     const weight = sin(2 * PI * phase) * activity
     const width = .023 + (.041 * guard + .025 * load) * activity + .093 * shuffle
     for (const leg of legs) {
-      leg.gait(root, (phase + (leg.sign < 0 ? .5 : 0)) % 1, duty, 1 / hz, vx, vz, run, turn, width, reset || response.down > .12, matched[leg.side])
+      leg.gait(root, (phase + (leg.sign < 0 ? .5 : 0)) % 1, duty, 1 / hz, vx, vz, run, turn, width, reset || response.down > .12, matched[leg.side],
+        !p.recovery && accel<0 && !p.impact)
       const x = leg.sign * (leg.reach * .116 + width)
       target.set(p.pos.x + cos(yaw) * x, leg.sole, p.pos.z - sin(yaw) * x)
       leg.settle(target, yaw + leg.sign * .085, activity)
@@ -317,9 +318,14 @@ function createSolver(THREE, { root, joints }) {
     let wind = 0
     if (strike) {
       const travel = origin.distanceTo(root.position)
+      // A runner can turn away before the pass follow-through is over.
+      // Keep the loaded foot until the swinging boot can take the weight.
+      const passing = passes.has(contact.kind) && !contact.extended
+      const holdPass = passing ?
+        (1-smooth((age-.176)/.079))*smooth((.48-travel)/.13) : 0
       const release = contact.extended ? smooth((age-.213)/.103) : contact.transfer ?
         Math.max(smooth((age - .17) / .12), smooth((travel - .34) / .34)) :
-        Math.max(smooth((age - .14) / .185), smooth((travel - .18) / .5))
+        (1-holdPass)*Math.max(smooth((age - .14) / .185), smooth((travel - .18) / .5))
       const standing = kicking === legs[0] ? legs[1] : legs[0]
       // Brace for a slow touch or strike. A running dribble instead
       // carries the support step through its natural toe-off.
@@ -345,8 +351,10 @@ function createSolver(THREE, { root, joints }) {
       const recover = contact.kind === 'dribble' ? smooth((age-.05)/.1) *
         smooth(behind/.32) * smooth((target.y-kicking.sole)/.14) * smooth(forward/3) : 0
       // Accelerate out of a rear strike into the next matched footfall.
+      const turnOut = passing ?
+        smooth((age-.091)/.115)*smooth((travel-.1)/.2) : 0
       const returnStep = contact.extended ? smooth((age-.025)/.17) :
-        contact.transfer ? smooth((age-.015)/.171) : smooth((travel-.26)/.72)
+        contact.transfer ? smooth((age-.015)/.171) : Math.max(turnOut,smooth((travel-.26)/.72))
       kicking.pose(target, angle, -.24*sweep + .68*recover, envelope * (1 - returnStep))
       reception.clear()
     } else if (!held && hands < .01) {
@@ -391,7 +399,8 @@ function createSolver(THREE, { root, joints }) {
       const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble)) ||
         (contact?.running && age<.57) ? 15 : 0
       const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29)
-      leg.constrain(dt,limit,reset,root,swing || response.down || response.slide || held)
+      const pivot = dribble && age>.21 && near && ahead<0 && speed<1.6 ? spin : 0
+      leg.constrain(dt,limit,reset,root,swing || response.down || response.slide || held,pivot)
     }
 
     const time = s.tick / HZ

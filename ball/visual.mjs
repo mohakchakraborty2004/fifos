@@ -73,14 +73,32 @@ export function createBallVisual(THREE, { quality = 'high' } = {}) {
     root.quaternion.premultiply(turn).normalize()
   }
 
+  function rotateInterval(last, spin, seconds, split) {
+    if (split !== undefined) rotate(last.spin, split)
+    rotate(spin, seconds - (split ?? 0))
+  }
+
   /**
    * @param {import('../contracts/index.mjs').State} s
    * @param {number} dt Render seconds, used only for unticked previews.
-   * @param {{replay?:boolean, ballTick?:number}} [options] C16 uses confirmed
-   * ticks. Live C01 samples can carry an earlier fractional display tick.
+   * @param {{replay?:boolean, ballTick?:number, ballView?:import('../contracts/index.mjs').Ball}} [options]
+   * C01 may display an earlier tick. C16 supplies a confirmed frame and
+   * optionally a detached ball between that frame and the next one.
    */
-  function update(s, dt, { replay = false, ballTick } = {}) {
+  function update(s, dt, { replay = false, ballTick, ballView } = {}) {
     if (disposed) return
+    updatePose(s, dt, replay, ballTick)
+    if (replay && ballView && Number.isFinite(ballTick) && ballTick > s.tick) {
+      // Reapply the offset from the confirmed pose on every draw. Only the
+      // mesh changes, even when this is the first draw of the bracket.
+      const last = playback.last
+      const seconds = (ballTick - s.tick) * DT
+      root.position.copy(ballView.pos)
+      rotateInterval(last, ballView.spin, seconds, bounceTime(last, ballView, seconds))
+    }
+  }
+
+  function updatePose(s, dt, replay, ballTick) {
     const { pos, spin = still, heldBy } = s.ball
     const stopped = !!heldBy || frozen.has(s.phase)
     root.position.copy(pos)
@@ -132,8 +150,7 @@ export function createBallVisual(THREE, { quality = 'high' } = {}) {
       const split = impact > last.tick && impact <= tick
         ? (impact - last.tick) * DT
         : !stopped && impact <= tick ? bounceTime(last, s.ball, seconds) : undefined
-      if (split !== undefined) rotate(last.spin, split)
-      rotate(shownSpin, seconds - (split ?? 0))
+      rotateInterval(last, shownSpin, seconds, split)
     }
     track.last = { tick, interpolated, rotation: root.quaternion.clone(), position: root.position.clone(),
       vy: s.ball.vel?.y, spin: new THREE.Vector3().copy(shownSpin) }

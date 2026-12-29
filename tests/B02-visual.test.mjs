@@ -377,6 +377,94 @@ test('C16 panels ignore the live render cadence when a missing packet lets C01 c
   }
 })
 
+test('a first C16 draw at 604.5 keeps 603, 606, seeks and live resumption exact', async t => {
+  const { predictFlight } = await import('../ball/index.mjs')
+  const visual = createBallVisual(T, { quality: 'low' })
+  const control = createBallVisual(T, { quality: 'low' })
+  t.after(visual.dispose)
+  t.after(control.dispose)
+  const start = frame(600, vec(0, 0, 40), vec(0, 0.21))
+  start.ball.vel = vec(17, -4)
+  const at = tick => ({ ...start, tick, ball: predictFlight(start.ball, (tick - 600) * DT) })
+  const replay = { replay: true }
+  const confirmed = new Map()
+  for (const v of [visual, control]) v.update(start, DT)
+  for (const tick of [600, 603, 606]) {
+    control.update(at(tick), DT, replay)
+    confirmed.set(tick, control.root.quaternion.clone())
+  }
+  visual.update(start, DT, replay)
+  const a = at(603)
+  const options = { ...replay, ballTick: 604.5, ballView: predictFlight(a.ball, 1.5 * DT) }
+  const before = structuredClone([a, options])
+  const { position, quaternion } = visual.root
+  for (const dt of [0.1, 0, DT]) {
+    visual.update(a, dt, options)
+    assert.ok(position.equals(options.ballView.pos))
+    const turn = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 0, 1), options.ballView.spin.z * 1.5 * DT)
+    sameOrientation(quaternion, turn.multiply(confirmed.get(603)))
+  }
+  assert.deepEqual([a, options], before)
+  for (const tick of [603, 606, 600, 606, 603]) {
+    const s = at(tick)
+    visual.update(s, DT, { ...replay, ballTick: tick })
+    assert.ok(position.equals(s.ball.pos))
+    assert.ok(quaternion.equals(confirmed.get(tick)))
+  }
+  for (const ballTick of [undefined, NaN, Infinity, 602, 603]) {
+    visual.update(a, DT, { ...options, ballTick })
+    assert.ok(position.equals(a.ball.pos))
+    assert.ok(quaternion.equals(confirmed.get(603)))
+  }
+  visual.update(a, DT, options)
+  visual.update(a, DT, { ...replay, ballTick: 604.5 })
+  assert.ok(position.equals(a.ball.pos))
+  assert.ok(quaternion.equals(confirmed.get(603)))
+  visual.update(a, DT, options)
+  visual.update(at(609), DT, { ...options, replay: false, ballTick: 609 })
+  control.update(at(609), DT)
+  assert.ok(quaternion.equals(control.root.quaternion))
+  assert.ok(position.equals(control.root.position))
+})
+
+test('detached C16 poses follow high spin and turf reversal up to the confirmed endpoint', async t => {
+  const { predictFlight, stepBall } = await import('../ball/index.mjs')
+  const visual = createBallVisual(T, { quality: 'low' })
+  t.after(visual.dispose)
+  const { position, quaternion } = visual.root
+  for (const bounce of [false, true]) {
+    const s = frame(600, bounce ? vec(0, 0, 20) : vec(30, 120, -60), vec(0, bounce ? 0.21 : 2))
+    s.matchId = bounce ? 'bounce' : 'spin'
+    s.ball.vel = vec(12, -4)
+    const end = structuredClone(s)
+    let impact
+    for (let i = 0; i < 3; i++) {
+      const ctx = { dt: DT, contacts: [] }
+      end.tick++
+      stepBall(end, ctx)
+      const hit = ctx.path.find(p => p.pos.y === pitch.ballRadius)
+      if (hit) impact = (i + hit.t) * DT
+    }
+    if (bounce) assert.ok(impact > DT && impact < 2 * DT && end.ball.spin.z < 0)
+    const axis = new T.Vector3().copy(s.ball.spin).normalize()
+    for (const offset of [2.5, 0.5, 1, 2, 0.5, 3 - 1e-8]) {
+      const seconds = offset * DT
+      const ballView = predictFlight(s.ball, seconds)
+      visual.update(s, DT, { replay: true, ballView, ballTick: s.tick + offset })
+      assert.ok(position.equals(ballView.pos))
+      const angle = bounce && seconds > impact
+        ? s.ball.spin.z * impact + ballView.spin.z * (seconds - impact)
+        : new T.Vector3().copy(ballView.spin).length() * seconds
+      const expected = new T.Quaternion().setFromAxisAngle(axis, angle)
+      assert.ok(quaternion.angleTo(expected) < 0.005)
+    }
+    const prior = quaternion.clone()
+    visual.update(end, DT, { replay: true, ballTick: end.tick })
+    sameOrientation(prior, quaternion)
+    assert.ok(position.equals(end.ball.pos))
+  }
+})
+
 test('panels switch from incoming backspin to forward rotation at the swept turf impact', async t => {
   const { stepBall, predictFlight } = await import('../ball/index.mjs')
   const s = frame(0, vec(0, 0, 20), vec(0, 0.21))

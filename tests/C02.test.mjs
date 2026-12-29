@@ -144,7 +144,7 @@ test('storage failures do not prevent in-memory recovery', t => {
 // Exercise the wire path with the integration dependencies and a deterministic
 // match. Control full time explicitly so the test doesn't need a 12-minute game.
 test('live WebSockets recover a seat, reject pre-rematch tokens and expire absent owners', { timeout: 65_000 }, async t => {
-  const missing = ['rooms', 'host', 'runtime', 'contracts', 'sync'].filter(
+  const missing = ['rooms', 'host', 'runtime', 'contracts', 'roster', 'sync', 'movement'].filter(
     name => !existsSync(new URL('../' + name + '/index.mjs', import.meta.url))
   )
   if (missing.length) {
@@ -205,11 +205,10 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
       socket.on('message', data => {
         const msg = JSON.parse(data)
         control.receive(msg)
-        if (msg.type === 'welcome') {
-          sync?.dispose()
-          sync = codec.createSync({ send, seat: msg.seat })
-        }
-        if (msg.type === 'snapshot' || msg.type === 'delta') sync?.receive(msg)
+        // Keep the seat's sync history across sockets. Welcome resets prediction
+        // on recovery and load retires the previous match on rematch.
+        if (msg.type === 'welcome') sync ??= codec.createSync({ send, seat: msg.seat })
+        sync?.receive(msg)
         if (waiting?.matches(msg)) waiting.resolve(msg)
         else if (msg.type !== 'delta') queue.push(msg)
       })
@@ -230,6 +229,7 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
     }
     const peer = {
       send, next, statuses,
+      input(command) { return sync.input(command) },
       drop() { queue.length = 0; socket.terminate() },
       stop() { control.dispose(); sync?.dispose(); socket.terminate() },
       sample() { return sync.sample(performance.now()) }
@@ -271,7 +271,7 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
   assert.equal(away.sample().matchId, first.state.matchId)
   assert.equal(away.sample().players.length, 22)
   const command = { ...samples().command, matchId: restored.state.matchId, tick: restored.state.tick + 1 }
-  away.send({ type: 'input', command })
+  assert.equal(away.input(command), true)
   await away.next('ack', m => m.ack === command.seq)
   assert.ok(humanTick > aiTick)
   assert.ok(home.statuses.some(s => s.type === 'opponent-reconnected'))
@@ -285,6 +285,8 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
   assert.equal(rematch.room.code, code)
   const second = await start(first.state.matchId)
   assert.notEqual(second.state.matchId, first.state.matchId)
+  assert.equal(away.sample().matchId, second.state.matchId)
+  assert.equal(away.input(command), false)
 
   const stale = await dial()
   away.drop()
@@ -296,6 +298,7 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
   assert.equal(finalSeat.seat, 1)
   assert.ok(finalSeat.token !== rematch.token)
   assert.equal((await away.next('snapshot')).state.matchId, second.state.matchId)
+  assert.equal(away.sample().matchId, second.state.matchId)
 
   away.stop()
   const { until } = await home.next('disconnect')

@@ -33,3 +33,20 @@ test('D02 practice reset replays the full cutback with identical inputs seed=42'
     assert.ok(JSON.stringify(replay) === state,`practice replay diverged at tick ${input.tick}`)
   }
 })
+
+for (const {id,seed} of listCases().filter(c => c.id.startsWith('contact-'))) {
+  test(`D02 impact ${id} seed=${seed}`, {
+    skip:pending && 'integration/simulation.mjs pending'
+  }, async () => {
+    const {verifyImpacts} = await import('../sim-qa/contacts.mjs')
+    await verifyImpacts(id,seed)
+  })
+  test(`D02 motion ${id} seed=${seed}`, {
+    skip:pending && 'integration/simulation.mjs pending'
+  }, async t => {
+    const {inspectContact,verifyMotion} = await import('../sim-qa/motion.mjs')
+    const {renders} = await inspectContact(id,seed)
+    t.diagnostic(JSON.stringify(renders))
+    verifyMotion(id,renders)
+  })
+}

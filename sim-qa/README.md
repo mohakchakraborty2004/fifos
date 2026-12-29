@@ -121,3 +121,55 @@ release. All three routes reached Orlen at tick 116.
 The seed 42 reset test records the cutback inputs, calls `reset()`, checks
 the initial state, and compares the entire serialized match after every
 replayed command. Both scoring routes end 1–0 with an away kickoff.
+
+## Contact and motion replay
+
+Use the integrated project's locked Three.js 0.180.0 installation. Run all
+law and scoring checks above, or isolate the new scenarios with
+
+```sh
+D02_STRICT=1 node --test --test-name-pattern 'contact-' tests/D02.test.mjs
+D02_STRICT=1 node --test --test-name-pattern 'integrated contact-' tests/D02.test.mjs
+node --input-type=module -e "import {inspectContact} from './sim-qa/motion.mjs'; console.dir((await inspectContact('contact-danger',20260060)).renders,{depth:null})"
+```
+
+Each scenario starts in a clear lane with CBA-orl and VGR-blu selected.
+Only initial positions and velocities are arranged. Both seats use the
+production command and simulation paths. Press on tick 1, release on 3,
+press again on 4 during recovery and release on 8. Both seats challenge
+in the contest. Otherwise only away challenges. Run until tick 150. The second
+press must produce no extra tackle. Check the ball for acceleration until
+the next distinct touch. Compare all serialized match ticks at 30, 60 and
+120 render FPS, including ticks between draws and repeated renders of the
+same tick. Motion must leave authoritative state unchanged.
+
+| Case suffix | Seed | First tick on 4fb2fa4 | Recovery clears |
+| --- | --- | --- | --- |
+| clean | 20260057 | One tackle, ball travels at −5.257 m/s along X | Away tick 21 |
+| miss | 20260058 | Missed slide, ball stationary, defender coasts at −5.825 m/s | Away tick 68 |
+| glance | 20260059 | Ball first, runner loses balance but has zero velocity | Away tick 21 |
+| danger | 20260060 | Ball first, away red, home direct free kick at (8.765, 5) | Home tick 82 |
+| shoulder | 20260061 | Runner moves at +0.924 m/s along Z, marker at −0.788 m/s | Away tick 15 |
+| contest | 20260062 | One touch each, residual −0.916 m/s along X | Both tick 21 |
+
+Baseline observations are diagnostics. The checks use direction, bounded
+speed, recovery, confirmed contacts and legal consequences. Combined squared
+speed is an equal-mass energy proxy. Player masses are unavailable. The
+stoppage in the red-card case freezes movement until restart preparation.
+Dismissed models disappear as in the production scene.
+
+The impact tests require a world unit vector, a positive strength up to 1,
+a positive tick duration and a stable impact throughout its active window.
+The missed slide, glancing stumble, dangerous fall and shoulder pressure
+are expected to fail on the original baseline, which has no impact field.
+The clean and contested cases must avoid spurious falls.
+
+The motion tests drive B10 and C06 directly. They inspect world-space bone
+lengths, knee flexion and local elbow and ankle angles on each frame. The
+provisional upper bounds are 2.65, 2.7 and π/2 radians respectively. Skin
+all bind-pose boot vertices up to 6% of height. Allow 2 cm of turf tolerance
+and require both boots to settle. A slide or fall should lower the pelvis
+below 32% of height for at least 80 ms, then rise by at least 12% of height.
+Allow up to 5% of height difference in minimum pelvis height across rendering
+schedules. These are input replays with headless skeletal measurements.
+They do not exercise network interpolation, video capture or the goal replay UI.

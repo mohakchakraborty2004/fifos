@@ -6,6 +6,7 @@ import { createInput } from '../input/index.mjs'
 import { movePlayer } from '../movement/index.mjs'
 import { pitch } from '../pitch/index.mjs'
 import { clubs } from '../roster/index.mjs'
+import { prepareRestart, executeRestart, confirmRestart } from '../restarts/index.mjs'
 import { planStrikes } from '../strike/index.mjs'
 import { planKeepers, keeperContacts } from '../keeper/index.mjs'
 
@@ -222,10 +223,10 @@ function starter(team, index, x, z, facing) {
     recovery:0, red:false, balance:1, stamina:1, stride:0, yellow:0}
 }
 
-function keyboard(matchId) {
+function keyboard(matchId,angle=0) {
   const target = new EventTarget()
   const input = createInput({target})
-  const sample = tick => input.sample({tick,matchId,attacking:true,dt,forward:{x:0,z:-1}})
+  const sample = tick => input.sample({tick,matchId,attacking:true,dt,forward:{x:Math.sin(angle),z:-Math.cos(angle)}})
   sample(0)
   return {
     sample,
@@ -237,37 +238,45 @@ function keyboard(matchId) {
 
 function playShot(team, {
   action='shot', charge=1, x=41, z=0, keeperX=51, manual=false, keeperFirst=false,
-  shootout=false, attack=[1,-1]
+  shootout=false, penalty=false, attack=[1,-1], angle=0, cornerZ=0
 } = {}) {
   const sign = shootout ? 1 : attack[team]
   const striker = starter(team,9,sign*(x-0.5),z,sign)
   const keeper = starter(1-team,0,sign*keeperX,0,-sign)
   const outlet = starter(1-team,1,sign*32,-9,-sign)
   const s = {
-    matchId:'C08-live', seed:42, tick:0, phase:shootout ? 'shootout' : 'live', period:1,
+    matchId:'C08-live', seed:42, tick:0, phase:shootout ? 'shootout' : penalty ? 'restart' : 'live', period:1,
     attack, clock:0, score:[0,0], added:0, settings:{...DEFAULT_SETTINGS},
     players:[striker,keeper,outlet], clubs:clubs.slice(0,2).map(c => c.id),
     selected:team ? [outlet.id,striker.id] : [striker.id,outlet.id], nextSelected:['',''],
     lastTouch:null, possession:team, restart:null, advantage:null, offside:null, events:[], stats:[{},{}],
     ball:{pos:{x:x*sign,y:pitch.ballRadius,z},vel:{...feet(),y:0},spin:{...feet(),y:0},heldBy:null}
   }
-  if (shootout) s.shootout = {attempt:team+1,kicks:[]}
-  const keys = keyboard(s.matchId)
+  if (shootout) s.shootout = {attempt:team+1,kicks:[],team,takerId:striker.id}
+  if (shootout || penalty) {
+    s.restart = {kind:'penalty',team,takerId:striker.id,pos:{x:sign*(pitch.halfLength-pitch.penaltyDistance),z:0}}
+  }
+  const keys = keyboard(s.matchId,angle)
   const gloves = keyboard(s.matchId)
   keys.key(sign > 0 ? 'ArrowRight' : 'ArrowLeft')
   if (action === 'chip' || action === 'power') keys.key('KeyE')
-  if (action === 'power') keys.key('KeyR')
+  if (action === 'power' || action === 'placed') keys.key('KeyR')
   keys.key('KeyK')
 
   const touches = []
   const speed = () => Math.hypot(s.ball.vel.x,s.ball.vel.y,s.ball.vel.z)
   const planners = keeperFirst ? [keeperContacts,planStrikes] : [planStrikes,keeperContacts]
-  let saved, released, crossed, heldTicks = 0
+  let saved, released, crossed, prediction, beforeKick, heldTicks = 0
   for (let tick=1; tick<=charge+260; tick++) {
     s.tick = tick
     s.clock = tick*dt
     if (tick === charge+1) keys.key('KeyK','keyup')
     const commands = {[striker.id]:keys.sample(tick)}
+    if (s.restart) {
+      // C12 maps the full lateral stick to a slope of 0.38, at either end.
+      const aimZ = cornerZ/(pitch.penaltyDistance*0.38)
+      commands[striker.id].aim = {x:sign*Math.sqrt(1-aimZ*aimZ),z:aimZ}
+    }
     if (manual && s.ball.heldBy) {
       if (tick === saved+12) {
         gloves.key(sign > 0 ? 'ArrowLeft' : 'ArrowRight')
@@ -286,13 +295,27 @@ function playShot(team, {
       }
     }
     const previousHolder = s.ball.heldBy
+    prepareRestart(s,ctx)
+    const oldHand = keeper.keeper?.hand
     planKeepers(s,ctx)
+    if (!prediction && s.lastTouch?.playerId === striker.id && keeper.keeper?.target) {
+      prediction = structuredClone({ball:s.ball,target:keeper.keeper.target})
+    }
     for (const p of s.players) movePlayer(p,commands[p.id],ctx)
-    for (const plan of planners) plan(s,ctx)
+    if (s.restart && tick===charge+1) beforeKick = structuredClone(keeper)
+    executeRestart(s,ctx)
+    if (s.phase === 'live') {
+      for (const plan of planners) plan(s,ctx)
+    } else keeperContacts(s,ctx)
+    if (oldHand && keeper.keeper) {
+      const h = keeper.keeper.hand
+      assert.ok(Math.hypot(h.x-oldHand.x,h.y-oldHand.y,h.z-oldHand.z) <= 7.5*dt+1e-9)
+    }
     assert.deepEqual(ctx.touches,[])
     if (!previousHolder) assert.equal(s.ball.heldBy,null)
     const incoming = speed()
     stepBall(s,ctx)
+    confirmRestart(s,ctx)
 
     // Each of these isolated attempts has at most one contact per tick.
     assert.deepEqual(ctx.touches.map(t => t.kind),ctx.contacts.map(c => c.kind),
@@ -334,7 +357,7 @@ function playShot(team, {
     if (shootout && heldTicks >= 90) break
     if (saved && !s.ball.heldBy && tick === (released ?? saved)+20) break
   }
-  return {touches,heldTicks,crossed,events:s.events.map(e => e.type),ball:s.ball,tick:s.tick}
+  return {touches,heldTicks,crossed,prediction,beforeKick,lastRestart:s.lastRestart,events:s.events.map(e => e.type),ball:s.ball,tick:s.tick}
 }
 
 for (const team of [0,1]) {
@@ -393,7 +416,13 @@ for (const team of [0,1]) {
   for (const attack of [[1,-1],[-1,1]]) {
     test(`shootout attempt ${team+1} lets ${keeperId} catch at +X with attack [${attack}]`, () => {
       const r = playShot(team,{shootout:true,attack,x:pitch.halfLength-pitch.penaltyDistance,keeperX:pitch.halfLength})
+      assert.equal(r.lastRestart.kind,'penalty')
+      assert.equal(r.lastRestart.team,team)
+      assert.equal(r.lastRestart.takerId,clubs[team].xi[9])
       assert.deepEqual(r.touches.map(t => t.kind),['shot','catch'])
+      assert.equal(r.touches[0].playerId,r.lastRestart.takerId)
+      assert.equal(r.touches[0].pos.x,pitch.halfLength-pitch.penaltyDistance)
+      assert.ok(r.touches[0].vel.x > 16)
       assert.equal(r.touches[1].save,true)
       assert.equal(r.touches[1].held,keeperId)
       assert.ok(r.touches[1].pos.x > 0)
@@ -412,4 +441,155 @@ test('25-tick chips by different forwards fall on opposite sides of the reach li
   assert.deepEqual(home.touches.map(t => t.kind),['chip','catch','throw'])
   assert.deepEqual(away.touches.map(t => t.kind),['chip'])
   assert.ok(away.crossed && away.crossed.y+pitch.ballRadius < pitch.goalHeight)
+})
+
+// Compare with a separately advanced ball at the reported arrival time,
+// including B02's actual substep path on the last tick.
+function checkForecast({ball,target},weather='dry') {
+  assert.ok(target.t > 0 && target.t <= 1.35)
+  const sim = {ball:structuredClone(ball),settings:{weather}}
+  const ctx = {dt,contacts:[],emit() {}}
+  let bounced = false
+  for (let i=0; i<Math.ceil(target.t/dt); i++) {
+    const vy = sim.ball.vel.y
+    stepBall(sim,ctx)
+    if (vy < 0 && sim.ball.vel.y >= 0) bounced = true
+  }
+  const fraction = target.t/dt - (Math.ceil(target.t/dt)-1)
+  const index = ctx.path.findIndex(point => point.t >= fraction)
+  const a = ctx.path[index-1], b = ctx.path[index]
+  const u = (fraction-a.t)/(b.t-a.t)
+  for (const axis of ['x','y','z']) {
+    const actual = a.pos[axis]+(b.pos[axis]-a.pos[axis])*u
+    assert.ok(Math.abs(target[axis]-actual)<0.005, `${axis} forecast ${target[axis]} vs ${actual}`)
+  }
+  return bounced
+}
+
+for (const team of [0,1]) {
+  const sign = team ? -1 : 1
+  for (const angle of [-0.10,-0.22]) {
+    const near = angle > -0.15
+    test(`team ${team} placed shot bends toward ${near?'near':'far'} post on the predicted flight`, () => {
+      const r = playShot(team,{action:'placed',charge:42,x:31,z:sign*4,angle})
+      const {ball,target} = r.prediction
+      checkForecast(r.prediction)
+      assert.ok(Math.abs(ball.spin.y)>50)
+      const straight = ball.pos.z+ball.vel.z*target.t
+      assert.ok(Math.abs(straight-target.z)>0.4)
+      assert.ok(target.z*sign*(near?1:-1)>0.8)
+      assert.deepEqual(r.touches.map(t => t.kind),['placed','parry'])
+      assert.equal(r.ball.heldBy,null)
+    })
+  }
+
+  for (const attack of [[1,-1],[-1,1]]) {
+    test(`team ${team} C12 penalties at both edges beat a central keeper with attack [${attack}]`, () => {
+      const opts = {shootout:true,attack,charge:27}
+      const central = playShot(team,opts)
+      assert.deepEqual(central.touches.map(t => t.kind),['shot','parry'])
+      for (const side of [-1,1]) {
+        const stretch = playShot(team,{...opts,cornerZ:side*2.7})
+        assert.deepEqual(stretch.beforeKick,central.beforeKick)
+        assert.deepEqual(stretch.touches.map(t => t.kind),['shot','parry'])
+        assert.ok(side*stretch.touches[1].pos.z>2.5)
+        const cornerZ = side*3.05
+        const edge = playShot(team,{...opts,cornerZ})
+        assert.deepEqual(edge.beforeKick,central.beforeKick)
+        assert.equal(edge.lastRestart.kind,'penalty')
+        assert.deepEqual(edge.touches.map(t => t.kind),['shot'])
+        assert.ok(edge.touches[0].vel.x>24)
+        assert.ok(edge.crossed.x>pitch.halfLength && Math.abs(edge.crossed.z-cornerZ)<0.04)
+        assert.ok(edge.crossed.y+pitch.ballRadius<pitch.goalHeight)
+      }
+    })
+  }
+
+  test(`team ${team} open-play power tests reaction time and both corners`, () => {
+    const opts = {action:'power',charge:33,x:43}
+    const middle = playShot(team,opts)
+    assert.deepEqual(middle.touches.map(t => t.kind),['power','parry'])
+    for (const side of [-1,1]) {
+      const angle = Math.atan2(sign*side*2.85,pitch.halfLength-opts.x)
+      const r = playShot(team,{...opts,angle})
+      assert.deepEqual(r.touches.map(t => t.kind),['power'])
+      assert.ok(side*r.crossed.z > 2.8 && side*r.crossed.z < 3)
+      assert.ok(r.crossed.y < pitch.goalHeight-pitch.ballRadius)
+    }
+    const close = playShot(team,{...opts,x:45})
+    assert.deepEqual(close.touches.map(t => t.kind),['power'])
+    assert.ok(close.crossed.y < 0.6 && Math.abs(close.crossed.z)<0.1)
+  })
+
+  test(`nominated goalkeeper keeps the release command on shootout attempt ${21+team}`, () => {
+    const s = fixture({keeperX:52.5,x:41.5,y:pitch.ballRadius,vx:0,vy:0})
+    const taker = starter(team,0,41,0,1)
+    const defender = starter(1-team,0,52.5,0,-1)
+    s.players = [taker,defender]
+    s.phase = 'shootout'
+    s.shootout = {team,attempt:21+team,takerId:taker.id}
+    s.restart = {kind:'penalty',team,takerId:taker.id,pos:{x:41.5,z:0}}
+    const command = {matchId:s.matchId,tick:1,seq:1,action:'shot',edge:'release',
+      held:0.45,aim:{x:0.6,z:0.8},move:feet()}
+    const ctx = tick(s,{[taker.id]:command})
+    assert.equal(ctx.commands[taker.id],command)
+    assert.equal(taker.keeper,undefined)
+    assert.equal(defender.keeper.sign,-1)
+  })
+
+  test(`ordinary penalty team ${team} releases through C12 toward its attacking end`, () => {
+    const r = playShot(team,{penalty:true,charge:27,cornerZ:-3.05})
+    assert.equal(r.lastRestart.kind,'penalty')
+    assert.deepEqual(r.touches.map(t => t.kind),['shot'])
+    assert.ok(sign*r.touches[0].vel.x>24)
+    assert.ok(sign*r.crossed.x>pitch.halfLength && Math.abs(r.crossed.z+3.05)<0.04)
+  })
+}
+
+test('rolling forecast includes a wet bounce and stays isolated from the real solver', () => {
+  const s = fixture({x:-36,y:1.2,vx:-19,vy:-2,z:0.6})
+  s.settings.weather = 'wet'
+  const original = structuredClone(s.ball)
+  const ctx = tick(s)
+  assert.deepEqual(s.ball,original)
+  assert.deepEqual(ctx.path,[])
+  const target = s.players[0].keeper.target
+  assert.ok(checkForecast({ball:s.ball,target},s.settings.weather))
+  assert.ok(target.y>=pitch.ballRadius)
+  assert.ok(target.t>(s.ball.pos.x-target.x)/19)
+})
+
+test('a late deflection invalidates the target but cannot reverse a committed dive', () => {
+  const s = fixture({x:-40,y:1,z:1.5,vx:-27,vy:2})
+  const p = s.players[0]
+  for (let i=0; i<14; i++) {
+    const ctx = tick(s)
+    if (i===13) {
+      assert.equal(p.keeper.mode,'dive')
+      assert.equal(p.keeper.side,1)
+      ctx.contacts.push({playerId:'DF0',team:0,kind:'body',id:'deflection',t:0,
+        pos:{...s.ball.pos,z:1.7},vel:{...feet(),y:0},radius:0.12,
+        impulse:{x:1,y:0,z:-pitch.ballMass*15},deliberate:false})
+    }
+    ctx.emit = () => {}
+    stepBall(s,ctx)
+  }
+  assert.equal(s.lastTouch.kind,'body')
+  const committed = {...p.keeper.committed}
+  const deflected = tick(s)
+  assert.ok(p.keeper.target.z < 0 && p.keeper.delay>0)
+  assert.deepEqual(p.keeper.committed,committed)
+  assert.ok(p.keeper.hand.z > 0)
+  stepBall(s,deflected)
+  for (let i=0; i<25; i++) {
+    const ctx = tick(s)
+    ctx.emit = () => {}
+    stepBall(s,ctx)
+    assert.equal(ctx.touches.length,0)
+  }
+  assert.equal(p.keeper.mode,'recover')
+  assert.equal(p.keeper.target,null)
+  s.phase = 'restart'
+  tick(s)
+  assert.equal(p.keeper,undefined)
 })

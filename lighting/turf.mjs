@@ -1,5 +1,4 @@
 import { grain, patch } from './noise.mjs'
-import { pitchIrradiance } from './environment.mjs'
 
 function texture(THREE, pixels, width, height, anisotropy) {
   const map = new THREE.DataTexture(pixels, width, height)
@@ -103,7 +102,7 @@ function surface(THREE, anisotropy) {
 }
 
 /** @returns {import('three').MeshStandardMaterial | import('three').MeshBasicMaterial} */
-export function createTurf(THREE, low, anisotropy, floodlights) {
+export function createTurf(THREE, low, anisotropy) {
   const map = field(THREE, anisotropy)
   const relief = low ? null : surface(THREE, anisotropy)
   // Low has a flat surface under a fixed rig. Match its broadcast colour
@@ -115,8 +114,7 @@ export function createTurf(THREE, low, anisotropy, floodlights) {
     map, normalMap: blades(THREE, anisotropy),
     normalScale: new THREE.Vector2(0.52, 0.52),
     roughnessMap: relief,
-    displacementMap: relief, displacementScale: 0.007, displacementBias: -0.007,
-    lightMap: pitchIrradiance(THREE, floodlights)
+    displacementMap: relief, displacementScale: 0.007, displacementBias: -0.007
   })
   // Anchor both maps to metres, independent of apron size, plane rotation
   // and supplied UVs.

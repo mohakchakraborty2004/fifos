@@ -1,4 +1,7 @@
-/** @typedef {import('../contracts/index.mjs').State} State */
+import { effectiveKeeper } from '../contracts/keeper.mjs'
+
+/** @typedef {{injuries?:Array<{playerId:string, clearedTick?:number|null}>}} Squad */
+/** @typedef {import('../contracts/index.mjs').State & {personnel?:Squad[], shootout?:{eligible?:string[][]}|null}} State */
 /** @typedef {import('../contracts/index.mjs').Command} Command */
 /** @typedef {import('../contracts/index.mjs').Player} Player */
 /** @typedef {import('../contracts/index.mjs').V2} V2 */
@@ -100,12 +103,18 @@ export function selectPlayers(s, inputs, ctx) {
     if (press) lock.seq = input.seq
 
     // Rebuild from the on-field roster so a substitution invalidates both IDs immediately.
-    const players = s.players.filter(p => p.team === team && !p.red)
-    const outfield = players.filter(p => p.position !== 'GK')
-    const eligible = outfield.length ? outfield : players
+    const injuries = s.personnel?.[team]?.injuries
+    const participants = s.phase === 'shootout' ? s.shootout?.eligible?.[team] : undefined
+    const players = s.players.filter(p => p.team === team && !p.red &&
+      (!participants || participants.includes(p.id)) &&
+      !injuries?.some(i => i.playerId === p.id && i.clearedTick == null))
+    // A stand-in retains the roster position of an outfielder. Release them
+    // back to the outfield pool as soon as a natural keeper enters.
+    const keeper = effectiveKeeper(s, team)
+    const eligible = players.filter(p => p.position !== 'GK' && p.id !== keeper?.id)
     const taking = restart?.team === team
     const taker = taking && players.find(p => p.id === restart.takerId)
-    const keeper = taking && restart.kind === 'goalKick' && players.find(p => p.position === 'GK')
+    const keeperRestart = taking ? restart.kind === 'goalKick' : restart?.kind === 'penalty'
     const holder = !restart && players.find(p => p.id === s.ball.heldBy)
 
     // Rank once per side. A nearby deliberate touch matters only in possession.
@@ -118,12 +127,12 @@ export function selectPlayers(s, inputs, ctx) {
       (a.player.id < b.player.id ? -1 : a.player.id > b.player.id ? 1 : 0))
 
     const best = ranked[0]
-    if (!best) {
+    const fixed = taker || (keeperRestart && keeper) || (taking && best?.player) || holder
+    if (!best && !fixed) {
       s.selected[team] = s.nextSelected[team] = ''
       continue
     }
 
-    const fixed = taker || keeper || (taking && best.player) || holder
     const current = ranked.find(c => c.player.id === s.selected[team])
     let active = fixed || current?.player || best.player
     const preview = s.nextSelected[team]

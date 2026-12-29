@@ -1,3 +1,5 @@
+import { effectiveKeeper } from '../contracts/keeper.mjs'
+
 /**
  * @typedef {import('../contracts/index.mjs').State & {lineup?:Array<{width:string}>}} State
  * @typedef {import('../contracts/index.mjs').Player & {impact?:{kind:string}}} Player
@@ -541,12 +543,16 @@ export function planAI(s, ctx) {
   }
 
   for (const team of [0, 1]) {
-    const players = active.filter(p => p.team === team)
+    // Resolve from the original squad order on every tick. Even an idle
+    // outfield command would reserve the stand-in's slot ahead of C08.
+    const keeperId = effectiveKeeper(s, team)?.id
+    const takerId = r && r.team === team ? r.takerId : undefined
+    const players = active.filter(p => p.team === team && (p.id !== keeperId || p.id === takerId))
     const mates = players.filter(p => p.position !== 'GK')
     const bots = []
     for (const p of players) {
       // C08 owns all other keeper inputs, including the defending keeper.
-      if (p.position === 'GK' && !(r && r.kind === 'penalty' && r.team === team && r.takerId === p.id)) continue
+      if (p.position === 'GK' && !(r && r.kind === 'penalty' && takerId === p.id)) continue
       if (Object.hasOwn(commands, p.id)) continue
       commands[p.id] = idle(s, p)
       if (!grounded(p)) bots.push(p)

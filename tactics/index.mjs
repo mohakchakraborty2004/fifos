@@ -9,6 +9,7 @@
  */
 
 const goal = 52.5
+const penaltyWaitTicks = 48 // 0.8 seconds at 60 Hz
 const strikes = new Set(['pass', 'driven', 'through', 'loft', 'cross', 'cutback', 'oneTwo',
   'shot', 'placed', 'power', 'chip', 'volley', 'header'])
 /** @type {(n:number, low:number, high:number) => number} */
@@ -458,7 +459,7 @@ function penalty(s, ctx, p, c) {
  * @param {number} team
  * @param {Player[]} bots
  * @param {Player[]} mates
- * @param {NonNullable<State['restart']>} r
+ * @param {NonNullable<State['restart']> & {preparedTick?:number}} r
  */
 function restart(s, ctx, team, bots, mates, r) {
   const { commands } = ctx
@@ -470,7 +471,12 @@ function restart(s, ctx, team, bots, mates, r) {
     const c = commands[p.id]
     if (p === taker) {
       if (r.kind === 'penalty') {
-        penalty(s, ctx, p, c)
+        // C12 selects the keeper on the preparation tick. Leave the taker
+        // idle across the next control updates. A retake gets a fresh tick,
+        // while reconnects and restored snapshots keep the original deadline.
+        if (r.preparedTick != null && s.tick - r.preparedTick >= penaltyWaitTicks) {
+          penalty(s, ctx, p, c)
+        }
         continue
       }
       // Keep approaching and offering a release through any dead-ball delay.

@@ -7,9 +7,6 @@ switches to an overhead pitch with numbered players. The same room,
 keyboard controls, score and radar work in either view. Camera adjustments
 apply only to the 3D view.
 
-**Release check pending** · On slow 3D renderers, a quick second action
-can be missed and charged passes or shots can be weaker than intended. See [test results](distribution/TESTS.md).
-
 ## 1. Host the game
 
 Install Node.js 22 with npm on the host. Extract **FIFOS.zip**. Open a

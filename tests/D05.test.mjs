@@ -224,8 +224,12 @@ async function twoProcesses(t, { spaced = false, overhead = false } = {}) {
     assert.ok(p.moved && p.moved <= p.ack, 'No acknowledged movement sent before keyup')
     assert.ok(p.neutral > p.moved && p.neutral <= p.ack, 'No acknowledged neutral return after keyup')
     for (const key of ['J', 'K']) {
-      const { press, release } = p[key]
-      assert.ok(press < release && release <= p.ack, `Seat ${p.seat} missing acknowledged ${key} press/release`)
+      const { press, hold, release, domMs, heldMs } = p[key]
+      assert.ok(press < hold && hold < release && release <= p.ack,
+        `Seat ${p.seat} missing acknowledged ${key} press/hold/release`)
+      // Allow for millisecond rounding when converting the transmitted seconds.
+      assert.ok(Math.abs(heldMs - domMs) <= 1,
+        `Seat ${p.seat} ${key} sent ${heldMs} ms for a ${domMs} ms DOM interval`)
     }
   }
 }

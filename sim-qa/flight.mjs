@@ -123,6 +123,20 @@ export function launchDive({s,teams},z) {
   return keeper
 }
 
+/** C08 hand is relative to the feet, in world axes. Compare the surface of
+ * either 125 mm glove with the ball at the reported fraction of this tick. */
+export function palmPosition(p) {
+  const h = p.keeper.hand
+  return xyz(p.pos.x+h.x,h.y,p.pos.z+h.z)
+}
+
+export function clearance(prior,hand,hit) {
+  const palm = xyz()
+  for (const axis of ['x','y','z']) palm[axis]=prior[axis]+hit.t*(hand[axis]-prior[axis])
+  const nearest = Math.min(...[-.11,.11].map(dz => distance(hit.pos,{...palm,z:palm.z+dz})))
+  return nearest-(radius+.125)
+}
+
 export function diveRange(make) {
   return [-3.25,-1.5,1.5,3.25].map(z => {
     const [report] = replayRates(make,36,({s,teams,tick}) => {
@@ -134,15 +148,12 @@ export function diveRange(make) {
           tick()
           const k = keeper.keeper
           if (!dive && k.mode==='dive') dive = s.tick
-          const hand = xyz(keeper.pos.x+k.hand.x,k.hand.y,keeper.pos.z+k.hand.z)
+          const hand = palmPosition(keeper)
           const hit = s.lastTouch
           if (hit?.tick===s.tick && hit.save) {
             same([keeper.id,'parry'],[hit.playerId,hit.kind])
             check(prior && dive && dive<s.tick,'dive before save',{dive,hit})
-            const palm = xyz()
-            for (const axis of ['x','y','z']) palm[axis]=prior[axis]+hit.t*(hand[axis]-prior[axis])
-            const nearest = Math.min(...[-.11,.11].map(dz => distance(hit.pos,{...palm,z:palm.z+dz})))
-            gloveGap = nearest-(radius+.125)
+            gloveGap = clearance(prior,hand,hit)
             between('glove clearance at swept contact',gloveGap,-.01,.01)
             check(s.ball.vel.x<0 && z*s.ball.vel.z>0,'parry away from goal and centre',s.ball.vel)
             save = s.tick

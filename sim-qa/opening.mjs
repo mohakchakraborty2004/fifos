@@ -1,4 +1,5 @@
-import {between,check,goal,outcome,same} from './support.mjs'
+import {clearance,palmPosition} from './flight.mjs'
+import {between,check,goal,live,outcome,same} from './support.mjs'
 
 // Real B04 pad inputs with a fixed +X right, -Z up basis. Button-down ranges
 // end immediately before release. Angles are measured from +X towards +Z.
@@ -154,6 +155,43 @@ async function windows(_make,seed) {
   return {passes}
 }
 
+// The old straight shot crossed on tick 189. Verify that the new save
+// actually interrupts that flight before changing the expected outcome.
+async function straightShot(_make,seed) {
+  const {predictFlight} = await import('../ball/index.mjs')
+  const drill = await practice(seed)
+  const keeper = drill.getState().players.find(p=>p.id==='VGR-ave')
+  let previous,hit,gloveGap,incoming,outgoing,free
+  const trace = await playOpening(drill,'shot',(_,s) => {
+    const hand = palmPosition(keeper)
+    if (s.lastTouch?.tick===s.tick && s.lastTouch.save) {
+      hit = s.lastTouch
+      same('dive',keeper.keeper.mode)
+      gloveGap = clearance(previous.hand,hand,hit)
+      incoming = previous.ball.vel
+      outgoing = {...s.ball.vel}
+      free = predictFlight(previous.ball,20/60,s.settings.weather).pos
+      same(null,s.ball.heldBy)
+    }
+    previous = {hand,ball:structuredClone(s.ball)}
+  })
+  const s = drill.getState()
+  const wing = nextTouch(trace,'CBA-sar','through')
+  same({tick:116,id:'CBA-orl',team:0,kind:'dribble'},wing)
+  same({tick:120,id:'CBA-orl',team:0,kind:'shot'},nextTouch(trace,'CBA-orl','dribble'))
+  same({tick:170,id:'VGR-ave',team:1,kind:'parry'},nextTouch(trace,'CBA-orl','shot'))
+  same([170,'VGR-ave',false],[hit?.tick,hit?.playerId,hit?.deliberate])
+  between('glove gap (m)',gloveGap,-.001,.001)
+  check(free.x>52.61 && Math.abs(free.z)<3.55 && free.y<2.33,'on target without save at tick 189',free)
+  const speed = v => Math.hypot(v.x,v.y,v.z)
+  check(incoming.x>0 && incoming.z<0 && outgoing.x<0 && outgoing.z>0 &&
+    speed(outgoing)<speed(incoming),'slower rebound away from goal and centre',{incoming,outgoing})
+  same(['live',210,1,0],[s.phase,s.tick,s.events.filter(e=>e.type==='save').length,
+    s.events.filter(e=>e.type==='goal').length])
+  same(live,outcome(s))
+  return {wing,save:hit.tick,gloveGap,incoming,outgoing,free,score:s.score}
+}
+
 async function finish(seed,name) {
   const drill = await practice(seed)
   const trace = await playOpening(drill,name)
@@ -165,11 +203,9 @@ async function finish(seed,name) {
     check(header?.id === 'CBA-ban' && header.kind === 'header','Bando meets the cross',trace)
     return {wing,header,next:nextTouch(trace,'CBA-ban','header'),score:s.score}
   }
-  const scorer = name === 'shot' ? 'CBA-orl' : 'CBA-sar'
-  if (name === 'cutback') {
-    const receiver = nextTouch(trace,'CBA-orl','cutback')
-    check(receiver?.id === scorer && receiver.kind === 'dribble','Sarlo receives cutback',trace)
-  }
+  const scorer = 'CBA-sar'
+  const receiver = nextTouch(trace,'CBA-orl','cutback')
+  check(receiver?.id === scorer && receiver.kind === 'dribble','Sarlo receives cutback',trace)
   const shot = trace.touches.find(t => t.id === scorer && t.kind === 'shot')
   const goals = s.events.filter(e => e.type === 'goal')
   check(shot && goals.length === 1 && goals[0].playerId === scorer,'one goal by '+scorer,trace)
@@ -182,7 +218,7 @@ export const openingCases = {
   'practice-through':windows,
   'practice-cutback':(_,seed) => finish(seed,'cutback'),
   'practice-cross':(_,seed) => finish(seed,'cross'),
-  'practice-shot':(_,seed) => finish(seed,'shot')
+  'practice-shot':straightShot
 }
 
 /** Actual default broadcast camera and keyboard. Receives no mutable setup state.

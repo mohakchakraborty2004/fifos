@@ -27,6 +27,8 @@ function upload(attribute, count) {
  * Local Y is root (0) to tip (1). The matrix columns encode width, lean
  * and height, then bend. Translation is the world root. bladeFade controls
  * coverage and farStem blends a narrow blade into a broader distant tuft.
+ * Low offsets are local XZ metres along normalized column 0 (x,z) and
+ * its perpendicular (-z,x). Apply them after scaling so roots never slide.
  * @param {typeof import('three')} T
  * @param {import('three').MeshBasicMaterial | import('three').MeshStandardMaterial} turf
  * @param {boolean} low
@@ -36,9 +38,9 @@ export function createGrassInstances(T, turf, low) {
   // adds finer detail to the previous one, never a second copy of its roots.
   const bands = [
     { count: low ? 1 : 3, reach: Infinity },
-    { count: low ? 16 : 54, reach: 10 },
-    { count: low ? 64 : 216, reach: 6.3 },
-    { count: low ? 176 : 672, reach: 3 }
+    { count: low ? 2 : 54, reach: 10 },
+    { count: low ? 9 : 216, reach: 6.3 },
+    { count: low ? 25 : 672, reach: 3 }
   ]
   // A square containing any accepted root lies within one diagonal of
   // its distance limit. Reserve that area even for a vertical wide lens.
@@ -49,11 +51,34 @@ export function createGrassInstances(T, turf, low) {
   }
 
   const geometry = new T.BufferGeometry()
-  const profile = low
-    ? [-0.5, 0, 0, 0.5, 0, 0, 0, 1, 0]
-    : [-0.5, 0, 0, 0.5, 0, 0, -0.31, 0.59, 0.04, 0.31, 0.59, 0.04, 0, 1, 0.18]
-  geometry.setAttribute('position', new T.Float32BufferAttribute(profile, 3))
-  geometry.setIndex(low ? [0, 1, 2] : [0, 1, 2, 2, 1, 3, 2, 3, 4])
+  if (low) {
+    // Amortize per-instance work on software WebGL. Root offsets are in
+    // metres, independent of the width and bend applied in the vertex shader.
+    const offsets = [], profile = []
+    function blade(x, z, width, height, tilt) {
+      offsets.push(x, z, x, z, x, z)
+      profile.push(-width / 2, 0, 0, width / 2, 0, 0, tilt, height, 0)
+    }
+    blade(0, 0, 1, 1, 0)
+    blade(-0.069, -0.035, 0.94, 0.85, 0.17)
+    blade(0.013, 0.063, 0.98, 0.97, -0.21)
+    blade(0.095, -0.038, 0.85, 0.89, 0.05)
+    blade(-0.097, 0.059, 0.98, 0.79, -0.09)
+    blade(0.035, -0.107, 0.91, 0.91, -0.05)
+    blade(0.086, 0.087, 1, 0.96, 0.18)
+    blade(-0.044, 0.109, 0.88, 0.87, 0.27)
+    geometry.setAttribute('bladeOffset', new T.Float32BufferAttribute(offsets, 2))
+    geometry.setAttribute('position', new T.Float32BufferAttribute(profile, 3))
+    geometry.setIndex(Array.from({ length: profile.length / 3 }, (_, i) => i))
+  } else {
+    const profile = [
+      -0.5, 0, 0, 0.5, 0, 0,
+      -0.31, 0.59, 0.04, 0.31, 0.59, 0.04,
+      0, 1, 0.18
+    ]
+    geometry.setAttribute('position', new T.Float32BufferAttribute(profile, 3))
+    geometry.setIndex([0, 1, 2, 2, 1, 3, 2, 3, 4])
+  }
   const fade = new T.InstancedBufferAttribute(new Float32Array(capacity), 1)
   const far = new T.InstancedBufferAttribute(new Float32Array(capacity), 1)
   geometry.setAttribute('bladeFade', fade.setUsage(T.DynamicDrawUsage))
@@ -68,6 +93,9 @@ export function createGrassInstances(T, turf, low) {
   mesh.instanceColor = new T.InstancedBufferAttribute(new Float32Array(capacity * 3), 3)
     .setUsage(T.DynamicDrawUsage)
 
+  // Rotated clump radius plus maximum widened silhouette, lean and breeze.
+  const pad = low ? 0.22 : 0.15
+  const rootMargin = low ? 0.13 : 0
   const eye = new T.Vector3(), bounds = new T.Box3(), frustum = new T.Frustum()
   const matrix = new T.Matrix4(), clip = new T.Matrix4(), previous = new T.Matrix4()
   let valid = false, disposed = false
@@ -115,14 +143,17 @@ export function createGrassInstances(T, turf, low) {
       const z0 = j - pitch.halfWidth
       for (let i = 0; i < pitch.length; i++) {
         const x0 = i - pitch.halfLength
-        bounds.min.set(x0 - 0.15, -0.01, z0 - 0.15)
-        bounds.max.set(x0 + 1.15, 0.12, z0 + 1.15)
+        bounds.min.set(x0 - pad, -0.01, z0 - pad)
+        bounds.max.set(x0 + 1 + pad, 0.12, z0 + 1 + pad)
         if (!frustum.intersectsBox(bounds)) continue
         const nearest = bounds.distanceToPoint(eye)
         if (nearest * 0.38 >= scale) continue
         const tile = Math.imul(j * pitch.length + i + 1, 0x9e3779b1)
+        // Retain a deterministic subset of the coarsest layer on Low.
+        // Fine layers use exactly the same world coordinates in both tiers.
+        let rank = low && sample(tile + 15) > 0.15 ? 1 : 0
+        if (rank === 1 && nearest > bands[1].reach * detail) continue
         const u = sample(tile), v = sample(tile + 1)
-        let rank = 0
         for (const band of bands) {
           const reach = band.reach * detail
           if (nearest > reach) break
@@ -132,6 +163,8 @@ export function createGrassInstances(T, turf, low) {
             const key = tile + 11 * rank
             const x = x0 + (u + rank * 0.754877666 + 0.045 * sample(key + 2)) % 1
             const z = z0 + (v + rank * 0.569840291 + 0.045 * sample(key + 9)) % 1
+            if (Math.abs(x) > pitch.halfLength - rootMargin ||
+                Math.abs(z) > pitch.halfWidth - rootMargin) continue
             const dx = x - eye.x, dz = z - eye.z
             const distance = Math.sqrt(dx * dx + dz * dz + eye.y * eye.y)
             const limit = reach * (0.86 + 0.14 * sample(key + 10))

@@ -2285,3 +2285,24 @@ test('releasing sprint early lets a cushioning boot become the next support',{
   t.diagnostic(JSON.stringify({loaded,slip}))
   assert.ok(loaded>=4 && slip<.02)
 })
+
+test('the opposite heel clears a short roll through a sprint reversal',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {inspectTurnContacts}=await import('../sim-qa/turn-display.mjs')
+  if (!inspectTurnContacts) return t.skip('requires skinned contact probe')
+  let samples=0
+  for (const [cut,angle,rate] of [[201,180,{fps:30}],[202,180,{fps:60}],
+      [203,180,{fps:120}],[201,135,{fps:60}]]) {
+    const [hit]=inspectTurnContacts({mode:'practice',gear:'sprint',cut,angle,from:234,to:234},rate)
+    if (!hit?.foot) continue
+    for (const levels of [hit.impact,hit.endpoint,
+      ...hit.adjacent.filter(([tick])=>tick>hit.tick).map(row=>row[1])]) {
+      for (const pair of levels) {
+        assert.ok(Math.min(...pair)>=-10,JSON.stringify({cut,angle,rate,pair}))
+        samples++
+      }
+    }
+  }
+  if (!samples) return t.skip('requires sprint retouches')
+})

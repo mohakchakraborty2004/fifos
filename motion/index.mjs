@@ -479,6 +479,29 @@ function createSolver(THREE, { root, joints }) {
     pivot.sample(p,yaw,spin,dt,reset,moving,gait.room,range,age,contact)
     const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
     for (const leg of legs) {
+      if (moving && dribble && contact.named && contact.running && leg!==kicking && age<.10) {
+        // At the end of a sprint the hips may be almost perpendicular
+        // to travel. Bring the free leg through beside the ball, clear
+        // of a heel cushion, before releasing the step to normal gait.
+        const lateralLoad=smooth((Math.abs(lateral)-.8*speed)/(.16*speed+.01))
+        const support=lateralLoad*(1-smooth((age-.05)/.05))*
+          smooth((.37-range)/.085)*smooth((speed-2.7)/.7)
+        if (support) {
+          const x=leg.sign*.153
+          if (front<0) {
+            const arc=smooth((-front-.05)/.12)*support
+            const follow=smooth((age-.012)/.05)
+            const f=-.05-.33*follow
+            nextStep.set(p.pos.x+cos(yaw)*x+sin(yaw)*f,leg.sole+.252*follow,
+              p.pos.z-sin(yaw)*x+cos(yaw)*f)
+            leg.pose(nextStep,yaw,0,arc)
+            leg.target.y=Math.max(leg.target.y,leg.sole+.25*arc*follow)
+          } else if (age>1/60) {
+            nextStep.set(p.pos.x+cos(yaw)*x,leg.sole,p.pos.z-sin(yaw)*x)
+            leg.pose(nextStep,yaw,0,support)
+          }
+        }
+      }
       if (impact && leg!==kicking && contact.running && Math.abs(lateral)>.8*speed) {
         // Keep the outside ankle in its own lane on an abrupt transfer
         // across the roll. A loaded support still owns its anchor.

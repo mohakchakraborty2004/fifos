@@ -274,6 +274,10 @@ export function createCarry(THREE, legs) {
       const time=clamp(.19-age,-.05,.05)
       target.set(p.pos.x+c*other.sign*.146+p.vel.x*time,other.sole,p.pos.z-z*other.sign*.146+p.vel.z*time)
       other.pose(target,yaw,0,weight)
+      // Let the heel rise as the stance leg falls behind. Blend out
+      // before the next swing so a skipped frame cannot replant it.
+      const off=running*smooth((age-.228)/.044)*(1-smooth((age-.294)/.055))
+      other.target.y+=off*.116
     }
     const close=smooth((ahead-.23)/.12)*(1-smooth((ahead-.57)/.12))*
       (1-smooth((speed-1.6)/1.2))*(1-smooth((abs(spin)-.7)/2))

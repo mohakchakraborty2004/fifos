@@ -105,6 +105,9 @@ function connect() {
 }
 
 function releaseInput() {
+  removeEventListener('keydown',networkInput)
+  removeEventListener('keyup',networkInput)
+  lastSample = 0
   input?.dispose()
   input = null
 }
@@ -149,7 +152,14 @@ function confirm(state) {
     lobby.update({status:{phase:'countdown',countdown:Math.ceil(state.countdown)}})
   }
   const visible = !!local || !['countdown','fulltime'].includes(state.phase)
-  if (visible && !input) input = createInput()
+  if (visible && !input) {
+    input = createInput()
+    if (!local) {
+      // Read B04 after its own listeners, within the same budget as timer polls.
+      addEventListener('keydown',networkInput)
+      addEventListener('keyup',networkInput)
+    }
+  }
   lobby.setVisible(!visible)
   element('tools').hidden = !visible
   element('reset').hidden = !local
@@ -233,7 +243,7 @@ function step() {
   if (next.tick % 3 === 0 || next.phase === 'fulltime') confirm(next)
 }
 
-// One sampling opportunity per real timer wakeup. B04 buffers button transitions.
+// One sample per real time slot, triggered by a key transition or timer wakeup.
 // No accumulated movement or hold samples are replayed after a stalled render.
 let lastSample = 0
 function networkInput() {
@@ -245,15 +255,14 @@ function networkInput() {
   }
   const now = performance.now()
   if (now - lastSample < DT*1000 || socket.bufferedAmount > 8192) return
-  const elapsed = lastSample ? Math.min(.1,(now-lastSample)/1000) : DT
   lastSample = now
-  const command = sample(elapsed)
+  const command = sample(DT)
   command.seq = sequence+1
   if (sync.input(command)) sequence++
 }
 
 function render() {
-  if (!latest) return
+  if (!latest || scene.ready?.() === false) return
   const now = performance.now()
   const replayFrame = replay.sample(now)
   const frame = replayFrame ?? sync?.sample(now) ?? latest

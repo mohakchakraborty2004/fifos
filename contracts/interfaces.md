@@ -47,7 +47,7 @@ C17 `applyTactics(roomOrState,seat,msg,ctx)` validates lobby {matchId:null,seq,x
 | B11 | `createCamera(THREE,camera,options)` offers configure and update(s,dt,seat) before stadium and HUD projection. |
 | B04 | `createInput({target,bindings})` offers sample({tick,matchId,attacking,forward,dt}), getBindings and rebind. Keep the attacking side stable through loose passes. |
 | B06 | `createLobby({root,clubs,send,onPractice,onSettings,onControls,onLineup})` offers update({room,seat,status,ping,error}) and setVisible. |
-| C14, C17 | `createHUD({root,clubs,seat}).update(s,{ping,status,power,seat,project})` receives CSS pixels. `createLineup({root,send,clubs,seat})` offers update(roomOrState), open and close. |
+| C14, C17 | `createHUD({root,clubs,seat}).update(s,{ping,status,power,seat,project,replayActive,summaryRoot})` receives CSS pixels. `createLineup({root,send,clubs,seat})` offers update(roomOrState), open and close. |
 | C15, C16 | `createSound()` offers unlock, update(s,seat) and setVolume. `createReplay({send,seat})` offers record(s), sample(nowMs) and skip. Feed both confirmed frames only. Replay never feeds live audio or match logic. |
 
 Presentation is read-only. Dispose retired resources on replacement. `integration/main.mjs` owns the current transport and view instances. `integration/scene.mjs` owns Three.js and projections.

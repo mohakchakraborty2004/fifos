@@ -11,9 +11,9 @@ import { clubs } from '../roster/index.mjs'
 
 /** One shared scene for the lobby, both seats, offline games and practice. */
 export function createScene(canvas) {
-  const context = canvas.getContext('webgl2',{antialias:true,alpha:false})
+  const context = canvas.getContext('webgl2',{antialias:navigator.hardwareConcurrency>4,alpha:true})
   if (!context) return createOverview(canvas)
-  const renderer = new THREE.WebGLRenderer({canvas,context,antialias:true})
+  const renderer = new THREE.WebGLRenderer({canvas,context})
   const gl = renderer.getContext()
   const debug = gl.getExtension('WEBGL_debug_renderer_info')
   const software = debug && /swiftshader|llvmpipe/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
@@ -54,6 +54,14 @@ export function createScene(canvas) {
     scene.add(athlete.root)
     models.set(p.id,{texture,athlete,motion:createMotion(THREE,athlete)})
   }
+  // Leave time for input callbacks between expensive software frames.
+  let nextFrame = 0, submitted = 0
+  function ready() {
+    const now = performance.now()
+    if (submitted && now-submitted > 100) nextFrame = now+60
+    submitted = 0
+    return now >= nextFrame
+  }
   function draw(s,dt,seat) {
     prepare(s.clubs)
     for (const id of models.keys()) if (!s.players.some(p => p.id === id && !p.red)) remove(id)
@@ -68,6 +76,7 @@ export function createScene(canvas) {
     stadium.update(s,dt,camera)
     lights.update(s,dt,camera)
     renderer.render(scene,camera)
+    if (software) submitted = performance.now()
   }
   function project({x,y,z}) {
     const point = new THREE.Vector3(x,y,z).project(camera)
@@ -86,5 +95,5 @@ export function createScene(canvas) {
     camera.updateProjectionMatrix()
   }
   resize()
-  return {draw,forward,project,resize,configure:broadcast.configure}
+  return {ready,draw,forward,project,resize,configure:broadcast.configure}
 }

@@ -11,20 +11,20 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B01 | pitch | 3834652f | — | verified | ff48bea ball and referee geometry D02 |
 | B02 | ball | 38c04db9 | B01 | verified | 39f50ab D02 travel, rebound and crossings |
 | B03 | movement | 0ed8e0aa | A02 | verified | c6f0359 D01 opposite movement and D02 |
-| B04 | input | d08ff89b | A02 | verified | 4c34974 D01 both browser seats J and K |
+| B04 | input | d08ff89b | A02 | verified | 4c34974 opposite J and K, timing recheck pending |
 | B05 | host | 4e7be986 | A02–04 C01–02 B12 | ready for integration | d89d8b1 D01 quit passes, complete scoring journey pending |
-| B06 | lobby | 10b11376 | A03 B05 | verified | 94196e3 D01 two real pages through kickoff |
+| B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
 | B07 | lighting | 53fb93e0 | B01 | ready for integration | e2b886c drill inspected, D03 views pending |
-| B08 | stadium | c860cc09 | B01–02 | ready for integration | 070898f crowd visible, end views pending |
+| B08 | stadium | c860cc09 | B01–02 | ready for integration | e65b73f crowd visible, end views pending |
 | B09 | identity | 93180a53 | A03 | ready for integration | 2abea7c D03 kit review pending |
 | B10 | athlete | f0f526a5 | A03 B09 | ready for integration | e611e23 live drill rendered, D03 pending |
 | B11 | camera | 09dac2c5 | A01 B01 | ready for integration | 929294d D03 comparison pending |
-| B12 | match | b8591aa0 | A03 C11 | verified | 215a1ce D02 and compressed full time |
+| B12 | match | b8591aa0 | A03 C11 | verified | 22b12a1 D02, official passes and reset stats |
 | C01 | sync | a148b098 | B03 B05 | ready for integration | 1fea91c same-tick quit passes, latency runs pending |
 | C02 | recovery | 95f049b6 | A04 B05 | ready for integration | c98685e D01 resume passed, timeout pending |
-| C03 | dribble | 681cbc9b | B02–03 C04–05 | ready for integration | 8c08492 D02 passes, reset comparison pending |
+| C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | 60ca6e1 D02 passing and D01 kick |
-| C05 | duels | 33d1cb4e | B02–03 | verified | 10441bd D02 tackle and D01 events |
+| C05 | duels | 33d1cb4e | B02–03 | verified | c388287 D02 tackle and D01 events |
 | C06 | motion | 1057dae0 | B03 B10 | ready for integration | b9eab16 D03 animation review pending |
 | C07 | tactics | 9fc7342a | C13 B03 | ready for integration | 14d8040 AI kickoff, extended play pending |
 | C08 | keeper | 5089bfa9 | B02–03 | verified | 4ec3e1f D02 keeper and rebound cases |
@@ -33,15 +33,15 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C11 | referee | 06f101cc | B01–02 C09–10 | verified | c64c329 D02 rulings |
 | C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | a08f62e D02 including retake and delay |
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
-| C14 | hud | f63ae291 | A03 B11 | ready for integration | c3b236e drill marker visible, D03 pending |
-| C15 | sound | bc450213 | B02 B12 | ready for integration | 818c101 reset and leave recheck pending |
-| C16 | replay | e6a84264 | B12 C01 | ready for integration | a2fb611 mutual skip on real goal pending |
+| C14 | hud | f63ae291 | A03 B11 | ready for integration | 9d9dc8a fulltime slot connected, D03 pending |
+| C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
+| C16 | replay | e6a84264 | B12 C01 | ready for integration | 11ba54e replay and mutual skip passed owner overlay |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | ready for integration | 639d1ae live substitution pending |
-| D01 | online-qa | d0de3e67 | B04–06 C01–02 | ready for integration | 7b27db0 independent 1–0 journey at 2989ef4, pacing recheck pending |
+| D01 | online-qa | d0de3e67 | B04–06 C01–02 | ready for integration | a2f23da independent 1–0 journey at 2989ef4, pacing recheck pending |
 | D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 562b5d8 all 51 strict tests passed |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | ready for integration | 459881d full captures pending |
-| D04 | perf | cbdc3a77 | A02 B05 D01 | ready for integration | efacef2 profile pending |
-| D05 | distribution | 49601609 | D01–04 | active | f954dc8 packaging revision pending |
+| D04 | perf | cbdc3a77 | A02 B05 D01 | ready for integration | b7b01ed profile pending |
+| D05 | distribution | 49601609 | D01–04 | ready for integration | 46e7a38 4 release checks passed locally, fresh package retest pending |
 
 ## Reproduce
 

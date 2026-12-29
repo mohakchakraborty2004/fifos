@@ -50,6 +50,8 @@ function createSolver(THREE, { root, joints }) {
   const previousElbow = new THREE.Quaternion()
   const gloves = createGloves(THREE, root, joints)
   const point = new THREE.Vector3()
+  const nextStep = new THREE.Vector3()
+  const previousStep = new THREE.Vector3()
   const support = new THREE.Vector3()
   const target = new THREE.Vector3()
   const origin = new THREE.Vector3()
@@ -64,6 +66,9 @@ function createSolver(THREE, { root, joints }) {
     const kind = event.save || event.type === 'save' ? 'save' : event.kind ?? event.action ?? event.type
     const pos = event.pos ?? s.ball.pos
     point.set(pos.x, pos.y ?? .11, pos.z)
+    const oldYaw = contact?.running && (s.tick-contact.tick)<32 && kind === 'dribble' &&
+      Math.abs(wrap(yaw-contact.landingYaw)) < .28 ? contact.landingYaw : undefined
+    previousStep.copy(origin)
     origin.copy(root.position)
     const side = (point.x - origin.x) * cos(yaw) - (point.z - origin.z) * sin(yaw)
     // Anatomical L is local +X in B10, irrespective of the attack half.
@@ -82,6 +87,7 @@ function createSolver(THREE, { root, joints }) {
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     contact = {
       tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
+      landingYaw:yaw, oldYaw, running:kind === 'dribble' && speed > 3,
       // A passive deflection is a recoil, not a second kick.
       foot: !upperBody.has(kind) && kind !== 'block' && !event.outcome,
       side: Math.sign(side || lateral || 1)
@@ -263,9 +269,9 @@ function createSolver(THREE, { root, joints }) {
       const travel = origin.distanceTo(root.position)
       const release = Math.max(smooth((age - .14) / .185), smooth((travel - .18) / .5))
       const standing = kicking === legs[0] ? legs[1] : legs[0]
-      // A running dribble keeps its regular stance lock. Only a strike
-      // transfers weight onto a separate brace, which lifts on release.
-      if (!dribble) {
+      // Brace for a slow touch or strike. A running dribble instead
+      // carries the support step through its natural toe-off.
+      if (!dribble || !contact.running) {
         const reposition = smooth(standing.target.distanceTo(support)/.10)
         standing.pose(support, supportYaw, 0, 1 - release)
         standing.target.y += .038 * sin(PI*release) * reposition
@@ -293,11 +299,26 @@ function createSolver(THREE, { root, joints }) {
     const lag = p === between && s.ball !== incoming ? (frame.end-s.tick)/HZ : 0
     const front = ahead - lag*(s.ball.vel.x*sin(yaw)+s.ball.vel.z*cos(yaw))
     const across = sideBall - lag*(s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw))
+    // Retiming starts after impact. Retain the previous support target
+    // through the transfer, then blend back to matched gait on turns.
+    if (contact?.running && forward > 3 && !response.down && age < .57) {
+      const travel = origin.distanceTo(root.position)
+      const elapsed = (s.tick-contact.tick)/HZ
+      const drive = smooth((forward-3)/1.8) * (1-smooth((age-.48)/.09)) * (1-smooth((Math.abs(wrap(yaw-contact.landingYaw))-.08)/.28))
+      for (const leg of legs) {
+        const first = leg === kicking
+        const blend = smooth(elapsed/(first ? .021 : .15))
+        if (!first && contact.oldYaw !== undefined && blend < 1) {
+          runningStep(leg,previousStep,contact.oldYaw,previousStep.distanceTo(root.position),false,drive)
+        }
+        runningStep(leg,origin,contact.landingYaw,travel,first,drive*blend)
+      }
+    }
     const stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
       preparing ? age : 0,reset,dribble)
     for (const leg of legs) {
       if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball)
-      leg.constrain(dt, strike && kicking === leg, reset)
+      leg.constrain(dt, (strike && (kicking === leg || dribble)) || (contact?.running && age < .57), reset)
     }
 
     const time = s.tick / HZ
@@ -316,8 +337,9 @@ function createSolver(THREE, { root, joints }) {
     hips.position.x += .026 * wave - kickSide * strike * .048 + response.side * response.brace * .053
     hips.position.z += response.fore * response.brace * .065 + leanIn
     const overrun = contact?.braced && age < .24 ? smooth((forward-3)/2) *
-      (1-smooth((age-.018)/.16)) : 0
-    hips.position.z += stretch*.142 + overrun*Math.max(0,.202-.72*origin.distanceTo(root.position))
+      (1-smooth((age-.01)/.166)) : 0
+    hips.position.z += stretch*.19 + .205*overrun
+    hips.position.y -= .112*stretch*stretch + .024*overrun
     const dive = gloves.dive
     const bank = gloves.side * dive
     const faceGoal = wrap(gloves.yaw-yaw)
@@ -327,7 +349,7 @@ function createSolver(THREE, { root, joints }) {
     // when the preceding trajectory was missing from the snapshot.
     const jump = header * smooth((age + 1 / HZ) / .16) * clamp(point.y - rest.y * 1.77, -.16, .38)
     hips.position.y += Math.min(jump, 0) - gloves.drop
-    if (strike) {
+    if (strike && !contact.braced) {
       // A small weight shift extends reachable passes without moving the root.
       const reach = target.distanceTo(root.position)
       const shift = clamp(reach - .46 - leanIn, 0, .125 - leanIn) * envelope * attack
@@ -389,6 +411,22 @@ function createSolver(THREE, { root, joints }) {
     tick = s.tick
     match = s.matchId
     player = p.id
+  }
+
+  function runningStep(leg, start, yaw, travel, first, strength) {
+    // Distances in metres along the heading at contact. Each foot stays
+    // fixed in world space over .56 m of travel, then swings to its next mark.
+    const shift = first ? 0 : .9
+    const cycle = Math.floor((travel-shift)/1.8)
+    const phase = travel-shift-1.8*cycle
+    const swing = smooth((phase-.56)/1.24)
+    const forwardStep = shift + .285 + 1.8*(cycle+swing)
+    const lift = sin(PI*swing)**.69
+    const width = leg.sign*(.136+.035*lift)
+    nextStep.set(start.x + width*cos(yaw)+forwardStep*sin(yaw),
+      leg.sole+.162*lift,
+      start.z - width*sin(yaw)+forwardStep*cos(yaw))
+    leg.pose(nextStep,yaw+leg.sign*.11,.48*lift*(1-swing),strength)
   }
 
   function dispose() {

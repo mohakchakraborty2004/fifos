@@ -18,7 +18,7 @@ export function createCarry(THREE, legs) {
     // inside the ball. Do not start it on the accepted contact tick.
     const stretch = dribble && ball.pos.y < .28 && !p.impact ?
       smooth((age-.018)/.082)*(1-smooth((age-.11)/.11)) * smooth((forward-3)/2) *
-      smooth((ahead-.43)/.16)*smooth((.73-ahead)/.045) *
+      smooth((ahead-.43)/.16)*smooth((.699-ahead)/.02) *
       smooth((abs(across)-.2)/.13)*smooth((.57-abs(across))/.16) : 0
     if (!stretch || reset) brace = undefined
     if (reset || age < .07) weight = 0
@@ -36,8 +36,8 @@ export function createCarry(THREE, legs) {
         const reach = .46 + .1*p.balance + .07*clamp(speed/8,0,1) +
           .09*abs(cos(2*PI*(p.stride+hz*t)))
         const gap = hypot(ahead-.1-closing*t-t*t,across+cross*t)-reach
-        if (gap < .018 && closing + 2*t > -.26) {
-          amount = smooth((13-i)/10) * smooth((age-.07)/.105)
+        if (gap < .002 && closing + 2*t > -.26) {
+          amount = smooth((7-i)/6) * smooth((age-.07)/.105)
           break
         }
       }

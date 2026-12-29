@@ -238,14 +238,14 @@ function keyboard(matchId,angle=0) {
 
 function playShot(team, {
   action='shot', charge=1, x=41, z=0, keeperX=51, manual=false, keeperFirst=false,
-  shootout=false, penalty=false, attack=[1,-1], angle=0, cornerZ=0
+  shootout=false, penalty=false, attack=[1,-1], angle=0, cornerZ=0, recorded=null
 } = {}) {
   const sign = shootout ? 1 : attack[team]
-  const striker = starter(team,9,sign*(x-0.5),z,sign)
+  const striker = starter(team,recorded?.takerIndex ?? 9,sign*(x-0.5),z,sign)
   const keeper = starter(1-team,0,sign*keeperX,0,-sign)
   const outlet = starter(1-team,1,sign*32,-9,-sign)
   const s = {
-    matchId:'C08-live', seed:42, tick:0, phase:shootout ? 'shootout' : penalty ? 'restart' : 'live', period:1,
+    matchId:'C08-live', seed:recorded?.seed ?? 42, tick:0, phase:shootout ? 'shootout' : penalty ? 'restart' : 'live', period:1,
     attack, clock:0, score:[0,0], added:0, settings:{...DEFAULT_SETTINGS},
     players:[striker,keeper,outlet], clubs:clubs.slice(0,2).map(c => c.id),
     selected:team ? [outlet.id,striker.id] : [striker.id,outlet.id], nextSelected:['',''],
@@ -267,12 +267,15 @@ function playShot(team, {
   const speed = () => Math.hypot(s.ball.vel.x,s.ball.vel.y,s.ball.vel.z)
   const planners = keeperFirst ? [keeperContacts,planStrikes] : [planStrikes,keeperContacts]
   let saved, released, crossed, prediction, beforeKick, heldTicks = 0
-  for (let tick=1; tick<=charge+260; tick++) {
+  const releaseTick = recorded?.tick ?? charge+1
+  for (let tick=recorded?.tick ?? 1; tick<releaseTick+260; tick++) {
     s.tick = tick
     s.clock = tick*dt
-    if (tick === charge+1) keys.key('KeyK','keyup')
+    if (tick === releaseTick) keys.key('KeyK','keyup')
     const commands = {[striker.id]:keys.sample(tick)}
-    if (s.restart) {
+    if (recorded && tick===releaseTick) {
+      Object.assign(commands[striker.id],recorded.command)
+    } else if (s.restart) {
       // C12 maps the full lateral stick to a slope of 0.38, at either end.
       const aimZ = cornerZ/(pitch.penaltyDistance*0.38)
       commands[striker.id].aim = {x:sign*Math.sqrt(1-aimZ*aimZ),z:aimZ}
@@ -306,7 +309,7 @@ function playShot(team, {
       prediction = structuredClone({ball:s.ball,target:keeper.keeper.target})
     }
     for (const p of s.players) movePlayer(p,commands[p.id],ctx)
-    if (s.restart && tick===charge+1) beforeKick = structuredClone(keeper)
+    if (s.restart && tick===releaseTick) beforeKick = structuredClone(keeper)
     executeRestart(s,ctx)
     if (s.phase === 'live') {
       for (const plan of planners) plan(s,ctx)
@@ -517,6 +520,58 @@ for (const team of [0,1]) {
     assert.deepEqual(r.dives.filter(d => d.t <= 0),[])
   })
 
+  test(`team ${team} C12 post rebound returning into reach is caught and distributed`, () => {
+    const r = playShot(team,{penalty:true,cornerZ:sign*3.65,charge:34})
+    assert.deepEqual(r.touches.map(t => t.kind),['shot','catch','throw'])
+    assert.ok(r.events.includes('post') && r.events.indexOf('post')<r.events.indexOf('save'))
+    const caught = r.touches[1]
+    assert.equal(caught.held,clubs[1-team].xi[0])
+    assert.ok(sign*caught.pos.x > 52 && Math.abs(caught.pos.z)<0.4)
+    assert.ok(!r.crossed)
+  })
+
+  test(`a set glove can still block immediately at the ${sign>0?'+X':'-X'} end`, () => {
+    // Drop vertically onto the glove at its current horizontal position.
+    const s = fixture({keeperX:sign*51,x:sign*(51-0.42),z:0.11,y:1.274,vx:0,vy:-14})
+    s.attack = [-sign,sign]
+    const ctx = tick(s)
+    const g = s.players[0].keeper
+    assert.equal(g.mode,'set')
+    assert.equal(g.target.t,0)
+    ctx.emit = () => {}
+    stepBall(s,ctx)
+    assert.deepEqual(ctx.touches.map(t => [t.kind,t.t,t.save]),[['parry',0,true]])
+    assert.equal(s.ball.heldBy,null)
+  })
+
+  test(`an early deflection allows a fresh dive at the ${sign>0?'+X':'-X'} end`, () => {
+    const s = fixture({keeperX:sign*51,x:sign*34,y:1,vx:sign*27,vy:2})
+    s.attack = [-sign,sign]
+    const p = s.players[0]
+    while (s.tick<50 && !s.lastTouch?.save) {
+      const ctx = tick(s)
+      if (s.tick===13) {
+        assert.equal(p.keeper.mode,'reach')
+        assert.equal(p.keeper.target.z,0)
+        ctx.contacts.push({playerId:'DF0',team:0,kind:'body',id:'deflection',t:0,
+          pos:{...s.ball.pos,z:-sign*0.2},vel:{...feet(),y:0},radius:0.12,
+          impulse:{x:-sign*0.6,y:0,z:sign*pitch.ballMass*3.1},deliberate:false})
+      }
+      if (s.tick===14) {
+        assert.equal(s.lastTouch.kind,'body')
+        assert.ok(p.keeper.delay>0 && p.keeper.target.t>p.keeper.delay)
+        assert.ok(sign*p.keeper.target.z>1.3)
+      }
+      ctx.emit = () => {}
+      stepBall(s,ctx)
+    }
+    assert.equal(p.keeper.mode,'dive')
+    assert.equal(p.keeper.side,sign)
+    assert.equal(s.lastTouch.kind,'parry')
+    assert.ok(sign*s.lastTouch.pos.z>1.3)
+    assert.equal(s.ball.heldBy,null)
+  })
+
   test(`team ${team} open-play power tests reaction time and both corners`, () => {
     const opts = {action:'power',charge:33,x:43}
     const middle = playShot(team,opts)
@@ -557,6 +612,24 @@ for (const team of [0,1]) {
     assert.ok(sign*r.crossed.x>pitch.halfLength && Math.abs(r.crossed.z+3.05)<0.04)
   })
 }
+
+test('seed 28 kick 2 never starts a dive after the rebound has passed CBA-nal', () => {
+  // Replay C07 834f803 input through C12, independent of later AI shot selection.
+  const recorded = {
+    seed:28,takerIndex:1,tick:1267,
+    command:{action:'shot',edge:'release',held:0.5629595715381205,
+      move:{x:0.9539392014169457,z:0.3},aim:{x:0.5104079022912743,z:-0.8599324236698027}}
+  }
+  const r = playShot(1,{shootout:true,attack:[-1,1],recorded})
+  assert.equal(r.beforeKick.id,'CBA-nal')
+  assert.equal(r.beforeKick.keeper.attempt,2)
+  assert.deepEqual(r.touches.map(t => [t.playerId,t.kind,t.tick]),[['VGR-blu','shot',1267]])
+  assert.ok(Math.abs(r.touches[0].vel.z+8.531653053265456)<1e-8)
+  assert.equal(r.events.filter(e => e==='post').length,1)
+  assert.ok(r.ball.pos.z>2)
+  // The uncorrected keeper launched at tick 1309 with zero time remaining.
+  assert.deepEqual(r.dives,[])
+})
 
 test('rolling forecast includes a wet bounce and stays isolated from the real solver', () => {
   const s = fixture({x:-36,y:1.2,vx:-19,vy:-2,z:0.6})

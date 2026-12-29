@@ -2224,3 +2224,35 @@ test('the trailing boot loads under the sprinting carrier between mirrored pushe
     assert.ok(minHip>.74 && maxSpan<.75 && maxFlight<9 && count>=3)
   }
 })
+
+test('after a foul the recovering foot clears the frozen ball until actual placement',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {playTurn}=await import('../sim-qa/turn-inputs.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  for (const [hz,odd] of [[60,false],[30,false],[30,true],[120,false]]) {
+    let m,boots,stopped=0,ground=0,clearance=Infinity
+    playTurn({angle:-135,gear:'jog'},s=>{
+      if (s.tick>271 || (hz===30 && !!(s.tick%2)!==odd)) return
+      const p=s.players.find(q=>q.id==='CBA-orl')
+      if (!m) {
+        m=modelFor(p)
+        boots=surfaces(m.root).map(mesh=>['left','right'].map(side=>bootGeometry(mesh,side)))
+        t.after(()=>m.dispose())
+      }
+      m.draw(s,hz,{tickFraction:1,replay:hz===120},p)
+      if (s.tick<240 || s.tick>270 || !['stoppage','restart'].includes(s.phase)) return
+      stopped++
+      for (const pair of boots) {
+        for (const boot of pair) {
+          boot.draw()
+          clearance=Math.min(clearance,boot.distanceTo(s.ball.pos)-.11)
+        }
+        if (pair.some(boot=>boot.clearanceMm()<1)) ground++
+      }
+    })
+    if (!stopped) return t.skip('requires the foul and award')
+    t.diagnostic(JSON.stringify({hz,odd,stopped,ground,clearance}))
+    assert.ok(clearance>=0 && ground>=2*(stopped-4))
+  }
+})

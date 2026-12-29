@@ -174,7 +174,9 @@ function createSolver(THREE, { root, joints }) {
     const distance = hypot(p.pos.x - root.position.x, p.pos.z - root.position.z)
     // A restart is awarded before C12 places its taker. Discard old
     // anchors on the explicit placement, even within the same phase.
-    const waiting = p.position==='GK' && previous.phase==='goal' && s.phase==='kickoff' && distance<.001
+    const award = previous.phase==='stoppage' && s.phase==='restart' && distance<.001 &&
+      contact?.kind==='dribble' && root.position.distanceTo(s.ball.pos)<.64
+    const waiting = award || p.position==='GK' && previous.phase==='goal' && s.phase==='kickoff' && distance<.001
     // A shootout retake repositions the keeper inside the same phase.
     // Discard the previous launch only at the actual line placement.
     const retake = s.phase==='shootout' && s.restart?.keeperId===p.id &&
@@ -502,7 +504,10 @@ function createSolver(THREE, { root, joints }) {
         leg.target.x-=shift*cos(yaw)
         leg.target.z+=shift*sin(yaw)
       }
-      if (s.phase==='stoppage' && dribble && !response.down && range<.62 && age>.05) {
+      // The whistle freezes the carrier and ball before the restart is
+      // actually placed. Bring the recovering boot down behind the ball.
+      if ((s.phase==='stoppage' || s.phase==='restart') && dribble &&
+          !response.down && range<.62 && age>.05) {
         const shift=smooth((age-.05)/.12)*smooth((.62-range)/.24)*smooth((s.tick-(p.impact?.tick ?? s.tick-5)+1)/5)
         const f=front-.36
         if (leg.sign*sideBall>0) {

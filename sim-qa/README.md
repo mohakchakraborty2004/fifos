@@ -121,3 +121,121 @@ release. All three routes reached Orlen at tick 116.
 The seed 42 reset test records the cutback inputs, calls `reset()`, checks
 the initial state, and compares the entire serialized match after every
 replayed command. Both scoring routes end 1–0 with an away kickoff.
+
+## Contact and motion replay
+
+Use the integrated project's locked Three.js 0.180.0 installation. Run all
+law and scoring checks above, or isolate the new scenarios with
+
+```sh
+D02_STRICT=1 node --test --test-name-pattern 'contact-' tests/D02.test.mjs
+D02_STRICT=1 node --test --test-name-pattern 'integrated contact-' tests/D02.test.mjs
+node --input-type=module -e "import {inspectContact} from './sim-qa/motion.mjs'; console.dir((await inspectContact('contact-danger',20260060)).renders,{depth:null})"
+```
+
+Each scenario starts in a clear lane with CBA-orl and VGR-blu selected.
+Only initial positions and velocities are arranged. Both seats use the
+production command and simulation paths. Press on tick 1, release on 3,
+press again on 4 during recovery and release on 8. Both seats challenge
+in the contest. Otherwise only away challenges. Run until tick 150. The second
+press must produce no extra tackle. Check the ball for acceleration until
+the next distinct touch. Compare all serialized match ticks at 30, 60 and
+120 render FPS, including ticks between draws and repeated renders of the
+same tick. Motion must leave authoritative state unchanged.
+
+| Case suffix | Seed | First tick on 4fb2fa4 | Recovery clears |
+| --- | --- | --- | --- |
+| clean | 20260057 | One tackle, ball travels at −5.257 m/s along X | Away tick 21 |
+| miss | 20260058 | Missed slide, ball stationary, defender coasts at −5.825 m/s | Away tick 68 |
+| glance | 20260059 | Ball first, runner loses balance but has zero velocity | Away tick 21 |
+| danger | 20260060 | Ball first, away red, home direct free kick at (8.765, 5) | Home tick 82 |
+| shoulder | 20260061 | Runner moves at +0.924 m/s along Z, marker at −0.788 m/s | Away tick 15 |
+| contest | 20260062 | One touch each, residual −0.916 m/s along X | Both tick 21 |
+
+Baseline observations are diagnostics. The checks use direction, bounded
+speed, recovery, confirmed contacts and legal consequences. Combined squared
+speed is an equal-mass energy proxy. Player masses are unavailable. The
+stoppage in the red-card case freezes movement until restart preparation.
+Dismissed models disappear as in the production scene.
+
+The impact tests require a world unit vector, strength in [0,1],
+a positive tick duration and a stable impact until age reaches duration.
+An explicit restart reposition may clear the impact early.
+The missed slide, glancing stumble, dangerous fall and shoulder pressure
+are expected to fail on the original baseline, which has no impact field.
+The clean and contested cases must avoid spurious falls.
+
+The motion tests drive B10 and C06 directly. Measure thigh and shin lengths
+at 0.24 and 0.235 of player height. Check local knee X in [0,2.60] and the
+forearm quaternion angle up to 2.45 radians. Outside a fall or slide, compose
+hips and upper leg in root space and check YZX pitch in [−2.18,0.86], yaw
+within ±0.85 and roll within ±0.95 radians. Ankle angle is diagnostic.
+Repeated draws of an identical state allow 0.01 mm of joint drift.
+
+At 60 FPS the outfield players in these drills keep ordinary ankle pivots at
+least 0.045 of player height above ground and toe pivots above ground. During
+falls and slides omit those pivot checks. Instead report whole-mesh floor,
+hips and head heights at the nearest tick to 46% of impact duration. C06's
+controlled ground reference is within 1 mm of the turf with hips below 0.28 m
+and head below 0.65 m. Record departures in match play separately.
+
+At every frame measure both skinned boots. Allow up to 2 cm penetration,
+require a grounded support boot at rest and allow a 44 mm receiving-foot lift
+within 1.55 m of the ball. For a slide or fall, require the pelvis below 32%
+of height for at least 80 ms and a rise of at least 12% of height. Minimum
+pelvis height may differ by up to 5% of height across rendering schedules.
+These are input replays with headless skeletal measurements. They do not
+exercise video capture or the goal replay UI.
+
+### Record a slide using ordinary practice controls
+
+Use the default CBA–VGR opening drill, seed 42, default 16:9 broadcast camera.
+Leave controls idle for ticks 1–58. Hold D and Left Shift on ticks 59–97,
+tap L on tick 97 and release everything on tick 98. Allow play to continue
+through tick 180. The camera basis matters. Use the actual camera direction
+before sampling input and refresh attacking context every third tick.
+
+```sh
+D02_STRICT=1 node --test --test-name-pattern 'keyboard slide' tests/D02.test.mjs
+```
+
+`playPracticeSlide(42, (command, state) => {})` from `sim-qa/index.mjs`
+drives this sequence with real keyboard events, camera and practice simulation.
+Read the callback state immediately or clone it to retain a frame. The test
+also sends production snapshots and deltas through both 20 Hz sync views in
+memory and compares impact and recovery to the authoritative values.
+
+### Diagnostic comparison
+
+The original `4fb2fa4` baseline passed 69/76 with the expanded harness.
+Four impact cases and the practice slide lacked impact data. Neither the
+missed slide nor the fouled runner went to ground. All previous law,
+scoring and opening cases passed.
+
+With `b41fb2e` and only C07 `736d8f7` overlaid, 73/76 passed. Sarlo won
+a slide at tick 97 and recovered at tick 154. Glancing contact gave Orlen
+a 16-tick stumble and the shoulder gave him nine ticks of pressure. After
+the dangerous tackle, Orlen's fall cleared at restart placement on tick 32.
+Dismissed Blune still carried an expired slide at tick 58. The old motion
+controller missed the ground phase for both the slide and the fall. At the
+46% checkpoint the measured hips/head heights were 0.682/1.293 m and
+0.793/1.374 m respectively. Final combined motion verification is pending.
+
+### Contact detail and camera switching
+
+Run `D02_STRICT=1 node --test --test-name-pattern 'pass skin|motion contact-(miss|danger)|impact contact-danger' tests/D02.test.mjs`.
+Every pose is sampled with the default 16:9 broadcast camera and a camera
+5 m away. On B10's LOD model the cameras must select different visible
+meshes on one shared skeleton. The tests compare the joint matrices across
+each switch and measure only the active mesh in each view. During a fall or
+slide after onset, neither mesh may penetrate the pitch beyond 1 micrometre
+of numerical tolerance. The lower surface must be within 1 mm of the turf.
+The checkpoint uses the last whole tick at 46% of impact duration.
+
+Seed 42 uses a stationary ball at (0.58, 0.11, ±0.13) or a ball arriving
+at −8 m/s from (3.468, 0.11, ±0.13). Start Orlen at the origin facing +X.
+For the moving pass hold (0.36, 0) from tick one. Release an unassisted
++X pass with 0.4 seconds of charge at tick 21 while moving or tick one
+while stationary. Compare the nearest skinned vertex to the B02 contact
+centre on both levels. Expect 110 ±5 mm and a fixed support foot for
+five more ticks while moving or seven while stationary.

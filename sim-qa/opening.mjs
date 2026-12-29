@@ -184,3 +184,44 @@ export const openingCases = {
   'practice-cross':(_,seed) => finish(seed,'cross'),
   'practice-shot':(_,seed) => finish(seed,'shot')
 }
+
+/** Actual default broadcast camera and keyboard. Receives no mutable setup state.
+ * @param {number} [seed]
+ * @param {(command:object,state:object)=>void} [record] Read-only per-tick observer
+ */
+export async function playPracticeSlide(seed=42,record) {
+  const THREE = await import('three')
+  const {createCamera} = await import('../camera/index.mjs')
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {createInput} = await import('../input/index.mjs')
+  const drill = createPractice({seed})
+  const camera = new THREE.PerspectiveCamera(20,16/9,.2,300)
+  const broadcast = createCamera(THREE,camera)
+  const target = new EventTarget()
+  const input = createInput({target})
+  const key = (type,code) => target.dispatchEvent(Object.assign(new Event(type),{code}))
+  const s = drill.getState()
+  let attacking = true
+  try {
+    for (let tick=1;tick<=180;++tick) {
+      broadcast.update(s,1/60,0)
+      if (tick === 59) {
+        key('keydown','KeyD')
+        key('keydown','ShiftLeft')
+      }
+      if (tick === 97) key('keydown','KeyL')
+      if (tick === 98) for (const code of ['KeyD','ShiftLeft','KeyL']) key('keyup',code)
+      const forward = camera.getWorldDirection(new THREE.Vector3())
+      const command = input.sample({tick,matchId:s.matchId,attacking,forward})
+      drill.step(command)
+      record?.(command,s)
+      if (tick%3 === 0) {
+        const side = s.restart?.team ?? s.possession ?? s.lastTouch?.team
+        if (side != null) attacking = side === 0
+      }
+    }
+  } finally {
+    input.dispose()
+    broadcast.dispose()
+  }
+}

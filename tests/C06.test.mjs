@@ -510,61 +510,139 @@ test('B03 and C05 drive pressure, stumble, fall, and paired slide recovery', {
   }
 })
 
-test('B02 moving reception on either anatomical side, in both attack directions', async t => {
+function modelFor(p) {
+  const club = clubs[p.team]
+  const player = club.players.find(q => q.id === p.id)
+  const athlete = createAthlete(THREE, {player, club})
+  const controller = createMotion(THREE, athlete)
+  return {
+    ...athlete,
+    draw(s,hz) {
+      controller.update(p,s,1/hz)
+      if (hz === 120) controller.update(p,s,1/hz)
+      athlete.root.updateMatrixWorld()
+    },
+    dispose() { controller.dispose(); athlete.dispose() }
+  }
+}
+
+function skinGap(mesh, part, point) {
+  const v = vector()
+  const { position, skinIndex } = mesh.geometry.attributes
+  let min = Infinity
+  for (let i = 0; i < position.count; i++) {
+    if (!part.includes(mesh.skeleton.bones[skinIndex.getX(i)].name)) continue
+    mesh.getVertexPosition(i,v).applyMatrix4(mesh.matrixWorld)
+    min = Math.min(min,v.distanceTo(point))
+  }
+  return min
+}
+
+test('B02 surface warp, C04 anatomical side and central CBA-sar reception, both attack directions', async t => {
   const { matchFactory } = await import('../sim-qa/match.mjs')
   const { place, launch, xyz, xy } = await import('../sim-qa/support.mjs')
   const make = await matchFactory(42)
-  let error = 0, slip = 0, step = 0, angle = 0
-  for (const dir of [-1,1]) for (const side of [-1,1]) {
-    const { s, runner:p, tick } = make()
-    place(p,0,0)
-    p.facing.x = dir
-    launch(s, xyz(3.468*dir,.11,-.13*side*dir), xyz(-8*dir))
-    const club = clubs[0]
-    const player = club.players.find(q => q.id === p.id)
-    const athlete = createAthlete(THREE, {player, club, kit:club.home})
-    const {root, joints} = athlete
-    const motion = createMotion(THREE, athlete)
-    t.after(() => { motion.dispose(); athlete.dispose() })
-    const free = joints[side === 1 ? 'leftFoot' : 'rightFoot']
-    const standing = joints[side === 1 ? 'rightFoot' : 'leftFoot']
-    let anchor, old
-    for (let i = 0; i <= 42; i++) {
-      if (i) tick({move:xy(dir*.36), aim:xy(dir),
-        ...(i === 21 ? {action:'pass',edge:'release',held:.4} : {})})
-      const copy = structuredClone(s)
-      motion.update(p,s,DT)
-      assert.deepEqual(s,copy)
-      root.updateMatrixWorld()
-      const pose = anglesOf(joints)
-      const feet = [free,standing].map(b => b.getWorldPosition(vector()))
-      if (old) {
-        step = Math.max(step, ...feet.map((v,k) => v.distanceTo(old.feet[k])))
-        angle = Math.max(angle, angularStep(pose,old.pose))
-      }
-      old = { pose, feet }
-      if (i === 20) {
-        assert.equal(s.lastTouch,null)
-        anchor = feet[1]
-      }
-      if (i >= 21 && i <= 26) slip = Math.max(slip, anchor.distanceTo(feet[1]))
-      if (i !== 21) continue
-      assert.equal(s.lastTouch.kind,'pass')
-      close(s.lastTouch.t,.35846,.0001)
-      const ball = s.lastTouch.pos
-      close((ball.x - p.pos.x)*dir,.6103,.001)
-      assert.ok(feet[0].z*dir*side < -.07)
-      for (const mesh of surfaces(root)) {
-        const v = vector()
-        let min = Infinity
-        for (let k = 0; k < mesh.geometry.attributes.position.count; k++) {
-          mesh.getVertexPosition(k,v).applyMatrix4(mesh.matrixWorld)
-          min = Math.min(min,v.distanceTo(ball))
+  for (const hz of [30,60,120]) {
+    let error = 0, slip = 0, step = 0, angle = 0
+    for (const dir of [-1,1]) for (const side of [-1,0,1]) for (const moving of [false,true]) {
+      const { s, runner, tick } = make()
+      const p = side ? runner : s.players.find(q => q.id === 'CBA-sar')
+      place(p,0,0)
+      p.facing.x = dir
+      s.attack = [dir,-dir]
+      s.selected[0] = s.nextSelected[0] = p.id
+      const impact = moving ? 21 : 1
+      launch(s, xyz((moving ? 3.468 : .58)*dir,.11,-.13*side*dir), xyz(moving ? -8*dir : 0))
+      const model = modelFor(p)
+      const {root, joints} = model
+      const name = side < 0 ? 'right' : 'left'
+      const free = joints[name+'Foot']
+      const standing = joints[side < 0 ? 'leftFoot' : 'rightFoot']
+      let anchor, old
+      for (let i = 0; i <= impact+25; i++) {
+        if (i) tick({move:xy(moving ? dir*.36 : 0), aim:xy(dir),
+          ...(i === impact ? {action:'pass',edge:'release',held:.4} : {})})
+        if (i < impact) assert.equal(s.lastTouch,null)
+        if (hz === 30 && i && i%2 === 0) continue
+        const copy = structuredClone(s)
+        model.draw(s,hz)
+        assert.deepEqual(s,copy)
+        const pose = anglesOf(joints)
+        const feet = [free,standing].map(b => b.getWorldPosition(vector()))
+        if (old) {
+          const elapsed = i-old.tick
+          step = Math.max(step, ...feet.map((v,k) => v.distanceTo(old.feet[k])/elapsed))
+          angle = Math.max(angle, angularStep(pose,old.pose)/elapsed)
         }
-        error = Math.max(error,Math.abs(min - .11))
+        old = { pose, feet, tick:i }
+        if (i < impact) anchor = feet[1]
+        if (i >= impact && i <= impact+5) slip = Math.max(slip, anchor.distanceTo(feet[1]))
+        if (i !== impact) continue
+        const hit = s.lastTouch
+        assert.equal(hit.kind,'pass')
+        assert.equal(hit.foot,side < 0 ? 'R' : 'L')
+        if (moving) close(hit.t,side ? .35846 : .37848,.0001)
+        const part = [name+'Toe', name+'Foot']
+        for (const mesh of surfaces(root)) {
+          error = Math.max(error,Math.abs(skinGap(mesh,part,hit.pos)-.11),
+            skinGap(mesh,part,hit.contactPoint))
+        }
       }
+      model.dispose()
     }
+    t.diagnostic(`${hz} Hz, 12 passes, surface error ${(error*1000).toFixed(3)} mm, support drift ${(slip*1000).toFixed(3)} mm, peak per tick ${step.toFixed(3)} m / ${angle.toFixed(3)} rad`)
+    assert.ok(error < .005 && slip < .001 && step < .25 && angle < .56)
   }
-  t.diagnostic(`moving L/R ±X, surface error ${(error*1000).toFixed(2)} mm, support drift ${(slip*1000).toFixed(3)} mm, peak step ${step.toFixed(3)} m / ${angle.toFixed(3)} rad`)
-  assert.ok(error < .005 && slip < .001 && step < .25 && angle < .56)
+})
+
+test('C08 dive uses the leading glove on each side, including skipped and repeated ticks', async t => {
+  const { matchFactory } = await import('../sim-qa/match.mjs')
+  const { place, launch, xyz } = await import('../sim-qa/support.mjs')
+  const make = await matchFactory(20260064)
+  for (const hz of [30,60,120]) {
+    let error = 0, step = 0, angle = 0
+    for (const z of [-1.5,1.5,-3.25,3.25]) {
+      const { s, teams, tick } = make()
+      const p = place(teams[1].find(q => q.position === 'GK'),51,0)
+      s.selected[1] = p.id
+      launch(s,xyz(40,1,z),xyz(27,2))
+      const model = modelFor(p)
+      const {root,joints} = model
+      const name = z > 0 ? 'left' : 'right'
+      const hand = joints[name+'Hand']
+      const reachable = Math.abs(z) < 2
+      let old
+      for (let i = 0; i <= (reachable ? 58 : 31); i++) {
+        if (i) tick()
+        if (hz === 30 && i && !(i%2)) continue
+        const copy = structuredClone(s)
+        model.draw(s,hz)
+        assert.deepEqual(s,copy)
+        close(root.position.distanceTo({...p.pos,y:0}),0)
+        const wrist = hand.getWorldPosition(vector())
+        const pose = anglesOf(joints)
+        if (old && reachable) {
+          step = Math.max(step,wrist.distanceTo(old.wrist)/(i-old.tick))
+          angle = Math.max(angle,angularStep(old.pose,pose)/(i-old.tick))
+        }
+        old = {wrist,pose,tick:i}
+        if (i === 25) {
+          if (reachable) {
+            assert.equal(s.lastTouch?.kind,'parry')
+            for (const mesh of surfaces(root)) {
+              error = Math.max(error,Math.abs(skinGap(mesh,[hand.name],s.lastTouch.pos)-.11))
+            }
+          } else {
+            assert.ok(!s.lastTouch?.save)
+            for (const mesh of surfaces(root)) assert.ok(skinGap(mesh,[hand.name],s.ball.pos) > .5)
+          }
+        }
+      }
+      if (reachable) assert.ok(joints.hips.position.y > .83)
+      else assert.deepEqual(s.score,[1,0])
+      model.dispose()
+    }
+    t.diagnostic(`${hz} Hz, leading glove error ${(error*1000).toFixed(2)} mm, peak wrist step ${step.toFixed(3)} m / joint step ${angle.toFixed(3)} rad per tick`)
+    assert.ok(error < .015 && step < .26 && angle < .6)
+  }
 })

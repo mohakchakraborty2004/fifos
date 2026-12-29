@@ -28,9 +28,9 @@ export function createLeg(THREE, joints, side, sign) {
   let plantYaw = 0
   let heading = 0
   let lastPhase = 0, stanceEnd = 0
-  let pitch = 0
+  let pitch = 0, resting = false
 
-  function gait(root, phase, duty, strideTime, vx, vz, run, turn, width, reset) {
+  function gait(root, phase, duty, strideTime, vx, vz, run, turn, width, reset, swingPose) {
     const yaw = root.rotation.y
     const base = yaw + sign * .085
     const lateral = thigh.position.x + sign * width
@@ -40,9 +40,11 @@ export function createLeg(THREE, joints, side, sign) {
     if (planted && phase >= lastPhase && !reset) {
       const dx = root.position.x + lateral * cos(yaw) - plant.x
       const dz = root.position.z - lateral * sin(yaw) - plant.z
-      if (hypot(dx, dz) > reach * .41) stanceEnd = Math.min(phase, stanceEnd)
+      if (hypot(dx, dz) > reach * .41 || Math.abs(plantYaw-yaw) > .84) {
+        stanceEnd = Math.min(phase, stanceEnd)
+      }
     }
-    stanceEnd = Math.min(stanceEnd, duty)
+    stanceEnd = Math.min(stanceEnd, planted ? Math.max(lastPhase, duty) : duty)
     lastPhase = phase
     const u = clamp((phase - stanceEnd) / (1 - stanceEnd), 0, 1)
     const swing = smooth(u)
@@ -52,20 +54,26 @@ export function createLeg(THREE, joints, side, sign) {
     const offset = phase <= stanceEnd ? duty * .5 - phase :
       duty * (swing - .5) + (1 - duty) * (swing - u) * Math.exp(-20 * Math.min(u, 1 - u))
     const time = strideTime * offset
-    const tuck = lift * (1 - u) * run * reach * .29
-    const x = lateral * cos(yaw) + vx * time - tuck * sin(yaw)
-    const z = -lateral * sin(yaw) + vz * time - tuck * cos(yaw)
-    target.set(root.position.x + x, sole + lift * reach * (.07 + .41 * run), root.position.z + z)
+    // Plant times and root displacement come from B03. The selected pose
+    // provides the free leg trajectory, scaled to this athlete's bones.
+    const blend = .76 * smooth(lift * 8)
+    const tuck = reach * ((1-blend)*lift*(1-u)*run*.29 + blend*swingPose[2])
+    const lane = sign * blend * swingPose[0]
+    const clearance = (1-blend)*lift*(.07+.41*run) + blend*Math.max(0,swingPose[1])
+    const x = (lateral+lane) * cos(yaw) + vx * time - tuck * sin(yaw)
+    const z = -(lateral+lane) * sin(yaw) + vz * time - tuck * cos(yaw)
+    target.set(root.position.x + x, sole + reach * clearance, root.position.z + z)
     heading = base + clamp(turn * time, -.55, .55)
-    pitch = lift * (.17 + 1.16 * run) * (1 - u)
+    pitch = (1-blend)*lift*(.17+1.16*run)*(1-u) + blend*clamp(swingPose[3],0,.75)
 
     if (reset) {
+      resting = false
       plantYaw = heading
       planted = false
       correction.set(0, 0, 0)
     }
     if (phase <= stanceEnd) {
-      if (!planted) {
+      if (!planted && !resting) {
         plant.copy(target)
         plantYaw = heading
       }
@@ -81,9 +89,25 @@ export function createLeg(THREE, joints, side, sign) {
       }
       planted = false
       target.addScaledVector(correction, 1 - smooth(u * 3))
+      // Unweight the toe promptly when stepping out of a pivot.
+      target.y += .017 * Math.sin(Math.PI * u)
       heading += (plantYaw - heading) * (1 - smooth(u * 1.4))
     }
     heading = yaw + clamp(heading - yaw, -1.05, 1.05)
+  }
+
+  // Once planted, fading locomotion must not pull the sole along with
+  // the root. Only the free foot can blend home as cadence goes to zero.
+  function settle(point, yaw, activity) {
+    if (!planted) {
+      pose(point, yaw, 0, 1-activity)
+      if (!resting) target.y += .022 * Math.sin(Math.PI * activity)
+    }
+    resting = activity < .005
+    if (resting && !planted) {
+      plant.copy(point)
+      plantYaw = yaw
+    }
   }
 
   function pose(point, yaw, angle, weight) {
@@ -134,8 +158,9 @@ export function createLeg(THREE, joints, side, sign) {
   }
 
   return {
+    brace: new THREE.Vector3(), braceYaw:0,
     sign, side, target, sole, reach, toeLength: toe.position.z, toeHeight: toe.position.y,
     get yaw() { return heading },
-    gait, pose, constrain, dropNeeded, solve
+    gait, settle, pose, constrain, dropNeeded, solve
   }
 }

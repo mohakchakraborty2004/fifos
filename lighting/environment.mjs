@@ -68,8 +68,37 @@ export function createEnvironment(T, key, floodlights, bounce) {
   return { background: panorama(atmosphere), environment: panorama(radiance) }
 }
 
+// Project the actual B08 optical axes onto turf. The main beam has
+// ~17° full width at half power. A wider skirt softens the transition
+// between banks. Bake once in metres, independent of the camera.
+export function bankField(floodlights) {
+  if (!floodlights.length) return null
+  const grid = new Float32Array(129 * 97)
+  for (let j = 0; j <= 96; j++) {
+    for (let i = 0; i <= 128; i++) {
+      let sum = 0
+      for (const { position: p, direction: d } of floodlights) {
+        const dx = i - 64 - p.x, dz = j - 48 - p.z
+        const r2 = dx * dx + p.y * p.y + dz * dz
+        const inv = 1 / Math.sqrt(r2)
+        const cosine = Math.max(0, (dx * d.x - p.y * d.y + dz * d.z) * inv)
+        const wide = cosine ** 8
+        sum += (1220 * wide ** 8 + 92 * wide) * p.y * inv / r2
+      }
+      grid[j * 129 + i] = Math.min(1, sum)
+    }
+  }
+  return (x, z) => {
+    const u = x + 64, v = z + 48
+    const a = Math.floor(u), b = Math.floor(v)
+    const k = b * 129 + a, f = u - a, g = v - b
+    return (grid[k] * (1 - f) + grid[k + 1] * f) * (1 - g)
+      + (grid[k + 129] * (1 - f) + grid[k + 130] * f) * g
+  }
+}
+
 /** Linear irradiance on the pitch. PlaneGeometry UVs run from +Z to -Z. */
-export function pitchIrradiance(T, floodlights, bounce) {
+export function pitchIrradiance(T, banks, bounce) {
   const width = 128, height = 80
   const pixels = new Uint8Array(width * height * 4)
   for (let j = 0, k = 0; j < height; j++) {
@@ -77,17 +106,11 @@ export function pitchIrradiance(T, floodlights, bounce) {
     for (let i = 0; i < width; i++, k += 4) {
       const x = ((i + 0.5) / width - 0.5) * 105
       const reflected = bounce.pitch(x, z)
-      let lamps = 0
-      for (const { position: p, direction: d } of floodlights) {
-        const dx = x - p.x, dz = z - p.z
-        const distance = Math.hypot(dx, p.y, dz)
-        const cosine = (dx * d.x - p.y * d.y + dz * d.z) / distance
-        lamps += 110 * Math.max(0, cosine) ** 6 * p.y / distance ** 3
-      }
-      // The bank beams are direct spill, separate from reflected irradiance.
-      pixels[k] = 255 * Math.min(1, reflected.r + lamps * 0.9)
-      pixels[k + 1] = 255 * Math.min(1, reflected.g + lamps * 0.96)
-      pixels[k + 2] = 255 * Math.min(1, reflected.b + lamps)
+      const lamps = banks ? 1.94 * banks(x, z) : 0
+      // Encode up to 2.2 units of linear irradiance, including stand bounce.
+      pixels[k] = 255 * Math.min(1, (reflected.r + lamps * 0.90) / 2.2)
+      pixels[k + 1] = 255 * Math.min(1, (reflected.g + lamps * 0.97) / 2.2)
+      pixels[k + 2] = 255 * Math.min(1, (reflected.b + lamps) / 2.2)
       pixels[k + 3] = 255
     }
   }

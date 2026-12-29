@@ -1,0 +1,253 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { clubs } from '../roster/index.mjs'
+import { view } from '../lobby/view.mjs'
+
+const settings = {halfSeconds:360, knockout:false, weather:'dry', stadium:'Harbour'}
+const seat = (nickname, clubId) => ({nickname, clubId, connected:true, ready:false, loaded:false})
+const fixture = () => ({
+  clubs, settings, seat:0, phase:'lobby',
+  room:{code:'K7M4PX', settings, seats:[seat('Ada', 'CBA'), seat('Paz', 'VGR')]},
+})
+
+test('one club selector per client, host-only rules, escaped nicknames, no private data', () => {
+  const model = fixture()
+  model.room.seats[0].nickname = '<img src=x onerror=alert()>'
+  model.room.seats[0].token = 'private-secret'
+  model.room.seats[1].lineup = {formation:'3-5-2'}
+  for (const index of [0,1]) {
+    const html = view({...model, seat:index, lineup:true})
+    assert.ok(html.includes('name="club' + index + '"'))
+    assert.ok(!html.includes('name="club' + (1-index) + '"'))
+    assert.equal(/name="halfSeconds"[^>]+disabled/.test(html), index === 1)
+    assert.match(html, /3-5-2/)
+    assert.match(html, /&lt;img/)
+    assert.doesNotMatch(html, /<img|private-secret/)
+    assert.match(html, /data-action="lineup"/)
+  }
+})
+
+test('all supplied practice pairings render two strips and preserve roster data', () => {
+  const before = structuredClone(clubs)
+  for (const a of clubs) for (const b of clubs) {
+    const practice = {clubs:[a.id,b.id], settings, mode:'offline'}
+    const html = view({screen:'practice', clubs, practice})
+    assert.equal(html.match(/class="strip"/g).length, 2)
+    assert.ok(html.includes(a.name) && html.includes(b.name))
+    assert.ok(html.includes('value="360" selected'))
+  }
+  assert.deepEqual(clubs, before)
+})
+
+test('ready lock, loading, forfeit and rematch menus follow authority', () => {
+  const model = fixture()
+  model.room.seats.forEach(p => { p.ready = true })
+  assert.doesNotMatch(view(model), /<select|data-action="ready"/)
+  model.phase = 'loading'
+  assert.match(view(model), /Loading match/)
+  model.interruption = 'Opponent disconnected'
+  assert.doesNotMatch(view(model), /data-action="forfeit"/)
+  model.phase = 'forfeit'
+  model.room.seats[1] = null
+  assert.match(view(model), /data-action="forfeit"/)
+  assert.match(view(model), /data-action="changeTeams"/)
+  const finished = {...fixture(),phase:'fulltime',status:{score:[2,1]}}
+  assert.match(view(finished), /2 – 1/)
+  assert.match(view(finished), /aria-label="Rematch"/)
+  finished.room.seats[0].rematch = true
+  assert.match(view(finished), /data-action="rematch" disabled/)
+})
+
+// Run with the shared integration dev dependencies on loopback only.
+async function browserFor(t) {
+  let playwright
+  try {
+    playwright = await import('playwright')
+  } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    t.skip('Install the integration Playwright dev dependency for browser checks')
+    return
+  }
+  const {chromium} = playwright
+  const executablePath = [process.env.CHROMIUM_PATH, chromium.executablePath(),
+    '/usr/local/bin/chromium', '/usr/bin/chromium'].find(path => path && existsSync(path))
+  if (!executablePath) return t.skip('Chromium unavailable')
+  const browser = await chromium.launch({executablePath})
+  const server = createServer(async (req,res) => {
+    const path = new URL(req.url,'http://127.0.0.1').pathname
+    if (path === '/') return res.writeHead(200,{'Content-Type':'text/html'}).end(`
+      <main></main><script type="module">
+        import {createLobby} from '/lobby/index.mjs'
+        import {clubs} from '/roster/index.mjs'
+        window.sent = []
+        window.ui = createLobby({root:document.querySelector('main'), clubs,
+          send:message=>window.socket ? socket.send(JSON.stringify(message)) : sent.push(message), onPractice:result=>window.result=result,
+          onLineup:()=>window.editor=true, onSettings:()=>{}, onControls:()=>{}})
+      </script>`)
+    if (!/^\/(lobby|roster)\/[\w.-]+\.(mjs|css)$/.test(path)) return res.writeHead(404).end()
+    const source = await readFile(new URL('..' + path, import.meta.url)).catch(() => null)
+    if (!source) return res.writeHead(404).end()
+    res.writeHead(200,{'Content-Type':path.endsWith('.css') ? 'text/css' : 'text/javascript'}).end(source)
+  })
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(async () => { await browser.close(); server.close() })
+  return {browser,server}
+}
+
+async function client({browser,server}, query = '', online = false) {
+  const page = await browser.newPage({viewport:{width:1280,height:720}})
+  page.setDefaultTimeout(5000)
+  await page.goto('http://127.0.0.1:' + server.address().port + '/' + query)
+  await page.waitForFunction(() => window.ui)
+  if (online) await page.evaluate(() => new Promise((resolve,reject) => {
+    window.socket = new WebSocket('ws://' + location.host + '/ws')
+    socket.onerror = () => reject(new Error('WebSocket connection failed'))
+    socket.onopen = () => resolve()
+    socket.onmessage = event => {
+      const packet = JSON.parse(event.data)
+      const {type,seat,room} = packet
+      if (type === 'welcome') ui.update({room,seat})
+      if (type === 'lobby' || type === 'load') ui.update({room})
+      if (type === 'load') window.load = packet
+      if (type === 'error') ui.update({error:packet})
+      if (type === 'closed') ui.update({room:null})
+    }
+  }))
+  return {
+    page,
+    click: name => page.getByRole('button',{name,exact:true}).click(),
+    field: name => page.getByLabel(name,{exact:true}),
+    next: () => page.evaluate(() => sent.shift()),
+    update: data => page.evaluate(data => ui.update(data),data),
+  }
+}
+
+test('two browser contexts create, recover, join, choose, swap and ready via A04 and B05', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  for (const dir of ['rooms','host']) {
+    if (!existsSync(new URL('../' + dir + '/index.mjs', import.meta.url))) return t.skip('Requires A04 and B05')
+  }
+  const {createDirectory} = await import('../rooms/index.mjs')
+  const {createHost} = await import('../host/index.mjs')
+  const {rosterVersion} = await import('../roster/index.mjs')
+  const {WebSocketServer} = await import('ws')
+  const wss = new WebSocketServer({server:browser.server, path:'/ws'})
+  // Stop at the load boundary, before either client acknowledges simulation assets.
+  const host = createHost({wss, createDirectory, clubs, rosterVersion})
+  t.after(() => { host.close(); wss.close() })
+  const a = await client(browser,'',true)
+  const b = await client(browser,'',true)
+  await a.click('Create Room')
+  await a.field('Nickname').fill(' Ada ')
+  await a.click('Create Room')
+  const code = await a.page.locator('[data-room-code]').textContent()
+  assert.match(code,/^[A-HJ-KM-NP-Z2-9]{6}$/)
+  assert.ok(await a.page.getByRole('button',{name:'Ready'}).isDisabled())
+  await b.click('Join Room')
+  await b.field('Nickname').fill('Paz')
+  await b.field('Room code').fill('0O1ILX')
+  await b.click('Join Room')
+  assert.match(await b.page.getByRole('alert').innerText(),/Invalid room code/)
+  await b.field('Room code').fill(code === 'AAAAAA' ? 'BBBBBB' : 'AAAAAA')
+  await b.click('Join Room')
+  await b.page.getByRole('alert').filter({hasText:'expired'}).waitFor()
+  assert.equal(await b.field('Nickname').inputValue(),'Paz')
+  await b.field('Room code').fill('  ' + code.toLowerCase() + ' ')
+  await b.click('Join Room')
+  assert.equal(await b.page.locator('[data-room-code]').textContent(),code)
+  assert.ok(await b.field('Half duration').isDisabled())
+  await a.field('Half duration').selectOption('180')
+  await a.field('Your club').selectOption('VGR')
+  await b.page.getByRole('heading',{name:/choose different clubs/i}).waitFor()
+  await b.field('Your club').selectOption('CBA')
+  await a.click('Swap sides')
+  await b.click('Accept swap')
+  await a.page.getByRole('region',{name:'Away'}).getByLabel('Your club').waitFor()
+  assert.ok(await a.field('Half duration').isEnabled())
+  assert.ok(await b.field('Half duration').isDisabled())
+  await b.click('Ready')
+  await b.page.getByRole('button',{name:'Unready'}).waitFor()
+  await a.field('Conditions').selectOption('rain')
+  await b.page.getByRole('button',{name:'Ready',exact:true}).waitFor()
+  await a.click('Ready')
+  await b.click('Ready')
+  await Promise.all([a,b].map(c => c.page.waitForFunction(() => !!window.load)))
+  const load = await a.page.evaluate(() => window.load)
+  assert.deepEqual(load,await b.page.evaluate(() => window.load))
+  assert.deepEqual(load.room.settings,{...settings,halfSeconds:180,weather:'rain'})
+  assert.deepEqual(load.room.seats.map(p=>[p.nickname,p.clubId,p.ready]),[['Paz','CBA',true],['Ada','VGR',true]])
+  assert.equal(load.room.phase,'loading')
+  for (const c of [a,b]) {
+    assert.equal(await c.field('Your club').count(),0)
+    await c.update({status:{phase:'countdown',countdown:3}})
+    assert.equal(await c.page.locator('[data-count]').innerText(),'3')
+  }
+})
+
+test('invite, recovery messages, local options, visibility and disposal', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  const c = await client(browser,'?room=k7m4px')
+  assert.equal(await c.field('Room code').inputValue(),'K7M4PX')
+  for (const code of ['ROOM_FULL','VERSION_MISMATCH','RATE_LIMITED','SERVER_UNAVAILABLE']) {
+    await c.update({error:{code}})
+    assert.ok(await c.page.getByRole('alert').isVisible())
+  }
+  await c.click('Back')
+  await c.click('Practice')
+  await c.field('Practice mode').selectOption('offline')
+  await c.field('Home club').selectOption(clubs.at(-1).id)
+  await c.field('Rules').selectOption('true')
+  await c.click('Start Practice')
+  assert.deepEqual(await c.page.evaluate(()=>window.result), {
+    clubs:[clubs.at(-1).id,'VGR'],mode:'offline',settings:{...settings,knockout:true},
+  })
+  assert.equal(await c.next(),undefined)
+  await c.page.evaluate(()=>ui.setVisible(false))
+  assert.ok(await c.page.locator('.fifos-lobby').isHidden())
+  await c.page.evaluate(()=>ui.dispose())
+  assert.equal(await c.page.locator('.fifos-lobby').count(),0)
+})
+
+test('private invite, lineup, disconnect, forfeit and confirmed leave controls', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  const c = await client(browser,'?token=not-for-sharing#private')
+  await c.page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', {value:async value => { window.copied = value }})
+  })
+  const {room} = fixture()
+  await c.update({room:{...room,seats:[room.seats[0],null]},seat:0})
+  await c.click('Copy Invite Link')
+  assert.equal(await c.page.evaluate(()=>window.copied),new URL(c.page.url()).origin + '/?room=K7M4PX')
+  await c.click('Copy Code')
+  assert.equal(await c.page.evaluate(()=>window.copied),'K7M4PX')
+  await c.update({room})
+  await c.click('Lineup')
+  assert.equal(await c.page.evaluate(()=>window.editor),true)
+  await c.update({room:{...room,phase:'live'},status:{type:'disconnect',seat:1,until:46000,serverTime:1000}})
+  assert.match(await c.page.locator('[data-count]').textContent(),/^4[45]s$/)
+  assert.equal(await c.page.locator('[data-action=forfeit]').count(),0)
+  await c.update({room:{...room,phase:'forfeit',seats:[room.seats[0],null]}})
+  await c.click('Claim forfeit win')
+  assert.deepEqual(await c.next(),{v:1,type:'forfeit'})
+  await c.click('Change Teams')
+  assert.deepEqual(await c.next(),{v:1,type:'changeTeams'})
+  await c.update({room:{...room,phase:'fulltime'}})
+  await c.click('Rematch')
+  assert.deepEqual(await c.next(),{v:1,type:'rematch'})
+  await c.click('Leave')
+  await c.click('Stay')
+  assert.equal(await c.next(),undefined)
+  await c.click('Leave')
+  await c.click('Confirm leave')
+  assert.deepEqual(await c.next(),{v:1,type:'leave'})
+  await c.update({room:null})
+  assert.ok(await c.page.getByRole('button',{name:'Create Room'}).isVisible())
+})

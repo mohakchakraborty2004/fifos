@@ -1,0 +1,289 @@
+.fifos-lobby {
+  --ink: #081315;
+  --paper: #fff9e9;
+  --lime: #cbfa47;
+  --line: #fff9e94a;
+  --muted: #d3dad3;
+  --display: "Arial Narrow", "Liberation Sans Narrow", "Nimbus Sans Narrow", Arial, sans-serif;
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  pointer-events: auto;
+  background: linear-gradient(90deg, #041012f5, #061115b8 33%, transparent 76%),
+    linear-gradient(#051113b8, transparent 26%, transparent 73%, #0410148a);
+  font: 500 16px/1.35 Lato, Arial, sans-serif;
+  color: var(--paper);
+  color-scheme: dark;
+  text-align: left;
+  letter-spacing: normal;
+  isolation: isolate;
+}
+.fifos-lobby[hidden] { display: none }
+.fifos-lobby *, .fifos-lobby *::before { box-sizing: border-box }
+.fifos-lobby .frame {
+  max-width: 1800px;
+  min-height: 100%;
+  margin: auto;
+  padding: clamp(20px,4vh,60px) 6vw;
+  display: flex;
+  flex-direction: column;
+  gap: 30px;
+}
+.fifos-lobby .mast, .fifos-lobby .brand, .fifos-lobby .network,
+.fifos-lobby .row, .fifos-lobby nav, .fifos-lobby .player {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.fifos-lobby .mast { justify-content: space-between }
+.fifos-lobby .brand, .fifos-lobby .network, .fifos-lobby .kicker, .fifos-lobby label {
+  text-transform: uppercase;
+  letter-spacing: .13em;
+  font-size: 12px;
+  font-weight: 800;
+}
+.fifos-lobby .network {
+  background: #051012c9;
+  padding: 6px 12px;
+  letter-spacing: .08em;
+  gap: 7px;
+  margin-left: auto;
+}
+.fifos-lobby .network svg, .fifos-lobby .accent, .fifos-lobby .kicker { color: var(--lime) }
+.fifos-lobby .brand svg { width: 96px }
+.fifos-lobby[data-screen="home"] .brand { display: none }
+.fifos-lobby .content { margin-block: auto }
+.fifos-lobby .entry { width: min(100%, 460px); padding-bottom: 5vh }
+.fifos-lobby h1 {
+  font: 900 clamp(34px,4.6vw,66px)/1 var(--display);
+  text-transform: uppercase;
+  margin: 0;
+  letter-spacing: -.035em;
+}
+.fifos-lobby .wordmark { display: block; width: 100% }
+.fifos-lobby .subtitle {
+  margin: 14px 0 clamp(30px,7vh,80px);
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  font: 800 clamp(16px,2.4vw,24px)/1 var(--display);
+  letter-spacing: .29em;
+  text-transform: uppercase;
+}
+.fifos-lobby .subtitle::before {
+  content: "";
+  background: repeating-linear-gradient(90deg,var(--lime) 0 7px, transparent 7px 11px);
+  transform: skew(-20deg);
+  height: 18px;
+  width: 29px;
+  margin-left: 4px;
+}
+.fifos-lobby button, .fifos-lobby input, .fifos-lobby select {
+  min-height: 44px;
+  border-radius: 2px;
+  border: none;
+  color: inherit;
+  font: 700 16px/1.2 Lato, Arial, sans-serif;
+  letter-spacing: normal;
+  cursor: pointer;
+}
+.fifos-lobby button {
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 5px;
+  transition: color .12s, background-color .12s, transform .12s;
+}
+.fifos-lobby button:disabled { opacity: .58; cursor: default }
+.fifos-lobby button:enabled:hover { color: var(--lime) }
+.fifos-lobby :focus-visible { outline: 3px solid var(--lime); outline-offset: 4px }
+.fifos-lobby .primary, .fifos-lobby .paper {
+  color: var(--ink);
+  text-transform: uppercase;
+  font: 900 23px/1 var(--display);
+  letter-spacing: .01em;
+  padding: 14px 25px 12px;
+  background: var(--lime);
+  justify-content: center;
+}
+.fifos-lobby .paper { background: var(--paper) }
+.fifos-lobby .primary:enabled:hover, .fifos-lobby .paper:enabled:hover {
+  background: white;
+  color: var(--ink);
+  transform: translateX(4px);
+}
+.fifos-lobby .big {
+  width: 100%;
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  min-height: clamp(62px,9vh,84px);
+  font-size: clamp(26px,4vh,34px);
+  margin-top: 12px;
+}
+.fifos-lobby .big svg { width: 32px; height: 32px }
+.fifos-lobby nav {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-top: 12px;
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.fifos-lobby form h1 { margin: 30px 0 }
+.fifos-lobby input, .fifos-lobby select {
+  width: 100%;
+  display: block;
+  background: #041012a3;
+  border: 1px solid var(--line);
+  padding: 8px 10px;
+  margin-top: 6px;
+  text-transform: none;
+}
+.fifos-lobby input { font-size: 21px; padding: 16px; cursor: text; margin-bottom: 22px }
+.fifos-lobby input[name=code] { text-transform: uppercase; letter-spacing: .22em }
+.fifos-lobby form .big { margin-bottom: 14px }
+.fifos-lobby option { background: var(--ink) }
+.fifos-lobby select:disabled {
+  appearance: none;
+  background: transparent;
+  opacity: 1;
+  cursor: default;
+  border: none;
+  padding: 0;
+}
+.fifos-lobby .match {
+  margin: auto;
+  max-width: 1140px;
+  background: #071214ed;
+  padding: clamp(14px,2.4vw,32px);
+  box-shadow: 0 24px 80px #040e1044;
+}
+.fifos-lobby .row { flex-wrap: wrap }
+.fifos-lobby .row h1 { margin-left: auto; font-size: clamp(26px,3vw,42px) }
+.fifos-lobby .code { display: grid; margin-right: 10px }
+.fifos-lobby .code strong {
+  font: 900 32px/1.15 var(--display);
+  letter-spacing: .09em;
+  user-select: all;
+}
+.fifos-lobby .duel {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  position: relative;
+  gap: 3px;
+  margin: 22px 0;
+}
+.fifos-lobby .team {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  background: linear-gradient(111deg, #091516e8 0%, #091516ad 57%, transparent),
+    repeating-linear-gradient(114deg, transparent 0 19px, #0001 19px 21px), var(--club);
+  border-top: 4px solid var(--trim);
+  padding: clamp(14px,1.8vw,26px);
+}
+.fifos-lobby .player { min-width: 0; gap: 10px; text-shadow: 0 1px 5px #000 }
+.fifos-lobby .player span { flex: none }
+.fifos-lobby .player strong {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 18px;
+}
+.fifos-lobby .player span:last-child {
+  margin-left: auto;
+  background: #051013d6;
+  padding: 4px 8px;
+  font-size: 14px;
+}
+.fifos-lobby .colours {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 0;
+}
+.fifos-lobby .strip {
+  order: 1;
+  width: 35%;
+  max-height: 158px;
+  filter: drop-shadow(0 6px 6px #0005) drop-shadow(0 0 1px #fff9);
+  transform: rotate(7deg);
+}
+.fifos-lobby .colours b {
+  font: 900 clamp(56px,6.6vw,100px)/.93 var(--display);
+  letter-spacing: -.04em;
+  display: block;
+  transform: skew(-7deg);
+}
+.fifos-lobby .club { font-size: clamp(17px,1.65vw,24px); font-weight: 800; margin: 4px 0 }
+.fifos-lobby .colours span { font-size: 15px; letter-spacing: .15em }
+.fifos-lobby .rules {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr 1fr 1fr;
+  gap: 16px;
+}
+.fifos-lobby label { display: block; min-width: 0; color: var(--muted) }
+.fifos-lobby select, .fifos-lobby input { color: var(--paper) }
+.fifos-lobby .actions { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 16px }
+.fifos-lobby .actions :is(.primary,.paper) { min-width: 180px; margin-left: auto }
+.fifos-lobby [role="alert"] {
+  margin: 16px 0;
+  border-left: 4px solid #ffab73;
+  padding: 12px;
+  background: #301c17;
+  overflow-wrap: anywhere;
+}
+.fifos-lobby .hint { font-size: 14px; color: var(--lime) }
+@media (max-width: 900px) {
+  .fifos-lobby .frame { padding-inline: 3vw }
+  .fifos-lobby .player { gap: 6px }
+  .fifos-lobby .player span:last-child { font-size: 13px }
+  .fifos-lobby .rules { grid-template-columns: repeat(2,minmax(0,1fr)) }
+}
+@media (max-width: 640px) {
+  .fifos-lobby { background: linear-gradient(0deg,#041012f7 10%,#041012b8 65%,#04101238) }
+  .fifos-lobby .brand span { display: none }
+  .fifos-lobby .frame { padding: 14px 12px; gap: 18px }
+  .fifos-lobby .entry { padding: 0 8px; margin: 10vh auto 0 }
+  .fifos-lobby .duel { grid-template-columns: 1fr; margin: 12px 0 }
+  .fifos-lobby .team { padding: 10px 12px; border-top-width: 2px }
+  .fifos-lobby .colours { padding: 7px 0 }
+  .fifos-lobby .colours b { font-size: 34px; display: inline-block; vertical-align: middle; margin-right: 12px }
+  .fifos-lobby .colours > div { display: flex; flex-wrap: wrap; align-items: center }
+  .fifos-lobby .club { order: 2; width: 100%; font-size: 16px }
+  .fifos-lobby .strip { width: 48px; margin-right: 14px }
+  .fifos-lobby .rules { gap: 10px }
+  .fifos-lobby .row, .fifos-lobby nav { gap: 4px }
+  .fifos-lobby button:not(.primary,.paper) { font-size: 14px; gap: 4px }
+  .fifos-lobby nav button { flex-direction: column }
+  .fifos-lobby .row h1 { margin: 6px 0 6px auto; font-size: 23px }
+  .fifos-lobby .actions { margin-top: 12px; padding-top: 8px; justify-content: space-between }
+  .fifos-lobby .actions button:not(.primary,.paper) svg { display: none }
+  .fifos-lobby .kicker { font-size: 11px }
+  .fifos-lobby .actions .primary { width: 100% }
+}
+@media (max-height: 795px) and (min-width: 641px) {
+  .fifos-lobby .frame { padding-block: 18px; gap: 18px }
+  .fifos-lobby .match { padding: 18px 22px }
+  .fifos-lobby .duel { margin: 14px 0 }
+  .fifos-lobby .team { padding: 14px 18px }
+  .fifos-lobby .actions { margin-top: 14px; padding-top: 12px }
+  .fifos-lobby .strip { max-height: 135px }
+  .fifos-lobby .colours b { font-size: 64px }
+}
+@media (max-height: 675px) and (min-width: 641px) {
+  .fifos-lobby .duel { margin: 10px 0 }
+  .fifos-lobby .match, .fifos-lobby .team { padding-block: 10px }
+  .fifos-lobby .colours b { font-size: 48px }
+  .fifos-lobby .frame { padding-block: 12px; gap: 12px }
+  .fifos-lobby .entry { padding-bottom: 0; max-width: 360px }
+  .fifos-lobby .subtitle { margin-bottom: 16px }
+  .fifos-lobby .strip { max-height: 90px }
+  .fifos-lobby .colours { padding-block: 8px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fifos-lobby button { transition: none }
+}

@@ -355,3 +355,84 @@ for (const [route,id,tick,foot,kind] of [
       contacts:[close,broadcast].map(l=>l.contacts.find(c=>c.tick===tick))}))
   }
 })
+
+test('D02 ordinary 11v11 commands reproduce both feet, full sprint, braking and opposed cuts',{skip:pending},async()=>{
+  const {playLocomotion}=await import('../sim-qa/index.mjs')
+  const traces={}
+  for(const route of ['idle','jockey','pass','stride','near','far']){
+    const frames=traces[route]=[]
+    const a=await playLocomotion(42,route,(c,s)=>{
+      assert.equal(c.tick,s.tick)
+      assert.equal(s.players.length,22)
+      const p=s.players.find(q=>q.id===s.selected[0])
+      frames[s.tick]={c:structuredClone(c),id:p.id,...p.vel,facing:{...p.facing},ball:{...s.ball.pos}}
+    })
+    assert.deepEqual(a.phases,[{tick:1,phase:'live'}])
+    if(route==='pass'||route==='stride'){
+      const pass=a.events.find(e=>e.type==='kick' && e.tick===(route==='pass'?38:45))
+      assert.equal(pass?.foot,route==='pass'?'R':'L')
+    }
+  }
+  const {idle,jockey,stride,near,far}=traces
+  assert.ok(idle.slice(1).every(r=>!r.c.sprint && r.c.action==='none'))
+  assert.ok(jockey[100].x<0 && jockey[100].facing.x>0 && jockey[160].z>0)
+  assert.ok(stride[201].x>stride[170].x && stride[170].x>0)
+  assert.equal(stride[270].id,'CBA-orl')
+  assert.ok(Math.hypot(stride[270].x,stride[270].z)<.01)
+  assert.deepEqual(near.slice(1,165),far.slice(1,165))
+  assert.ok(near[225].z>0 && far[225].z<0)
+  await playLocomotion(42,'stride',(c,s)=>{
+    assert.deepEqual(c,stride[s.tick].c)
+    assert.deepEqual(s.ball.pos,stride[s.tick].ball)
+  })
+})
+
+test('D02 locomotion samples include mode changes, repeated draws, both soles and AI pairs',{skip:pending},async()=>{
+  const {inspectLocomotion}=await import('../sim-qa/index.mjs')
+  const {tracks}=await inspectLocomotion(42,'stride',{frames:true,ids:['CBA-orl','CBA-ban','CBA-rim']})
+  assert.deepEqual(tracks.map(t=>t.phase??t.hz),['even','odd',60,120])
+  for(const {drawn,players,pairs,cameras} of tracks){
+    assert.deepEqual(cameras.map(c=>c.tick),drawn)
+    assert.ok(pairs.some(p=>p.a==='CBA-ban' && p.b==='CBA-rim' && p.peak?.samples>1))
+    const p=players['CBA-orl']
+    assert.deepEqual(p.rows.map(r=>r.tick),[...new Set(drawn)])
+    for(const level of ['close','broadcast']){
+      const b=p[level]
+      assert.ok(b.transitions.some(t=>t.before==='sprint' && t.after==='brake'))
+      assert.ok(b.transitions.some(t=>t.action==='dribble'))
+      for(const side of ['L','R']){
+        const count=p.rows.filter(r=>r[level][side].minMm<=5).length
+        assert.equal(b.at5[side].grounded,count)
+        assert.ok(count>0 && b.at6[side].grounded>=count)
+      }
+    }
+  }
+  assert.deepEqual(tracks[2].players['CBA-orl'].broadcast.plants,tracks[3].players['CBA-orl'].broadcast.plants)
+})
+
+test('D02 cutback clip measures visible C16 snapshots separately from hidden history',{skip:pending},async()=>{
+  const {inspectLocomotion}=await import('../sim-qa/index.mjs')
+  const {scenario,tracks}=await inspectLocomotion(42,'cutback',{ids:['CBA-sar'],rates:[30]})
+  assert.deepEqual(scenario.score,[1,0])
+  const clip=tracks.find(t=>t.mode==='pitchside')
+  assert.ok(clip.warmed.length>0 && clip.drawn.includes(378) && clip.drawn.includes(381))
+  assert.ok(!clip.drawn.includes(379))
+  assert.ok(clip.drawn.every(t=>t%3===0 && !clip.warmed.includes(t)))
+  assert.equal(clip.players['CBA-sar'].all.samples,new Set(clip.drawn).size)
+})
+
+test('D02 named pass measures impact independently of the visible endpoint',{skip:pending},async()=>{
+  const {inspectLocomotion}=await import('../sim-qa/index.mjs')
+  const options={rates:[60]}
+  const control=await inspectLocomotion(42,'pass',options)
+  const probe=await inspectLocomotion(42,'pass',{...options,measureImpacts:true})
+  assert.deepEqual(probe.tracks,control.tracks)
+  const impact=probe.impacts.find(r=>r.hit.kind==='pass')
+  assert.equal(impact.hit.foot,'R')
+  assert.ok(impact.hit.t>0 && impact.hit.t<1)
+  for(const level of ['close','broadcast']){
+    const endpoint=probe.tracks[0].players['CBA-sar'][level].contacts.find(r=>r.tick===impact.hit.tick)
+    assert.equal(endpoint.foot,'R')
+    assert.ok([endpoint.R,impact[level].R.gapMm,impact[level].R.pointMm].every(Number.isFinite))
+  }
+})

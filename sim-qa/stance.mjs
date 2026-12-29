@@ -27,7 +27,7 @@ export function soleProbe(mesh,boot) {
     // Pin each vertex as well as the centroid. A pivot can leave the
     // centroid almost still even when the sides of the boot travel.
     return {x:x/indices.length,z:z/indices.length,minMm:1000*y,
-      vertices:indices.map(({k})=>({x:points[k].x,z:points[k].z}))}
+      vertices:indices.map(({k})=>({x:points[k].x,y:points[k].y,z:points[k].z}))}
   }
   return () => {
     const h = patch(heel), f = patch(fore)
@@ -42,12 +42,12 @@ export function distribution(items) {
 
 // No horizontal velocity or animation phase enters load selection. Group
 // consecutive samples before testing yaw. Preserve singletons and pivots.
-export function stances(samples) {
+export function stances(samples,thresholdMm=5) {
   const windows = []
   let current, toeOnly = 0, heelOnly = 0, flatSamples = 0
   for (const {tick,heel,fore,yaw,down} of samples) {
     if (down) { current = undefined; continue }
-    const h = heel.minMm<=5, f = fore.minMm<=5
+    const h = heel.minMm<=thresholdMm, f = fore.minMm<=thresholdMm
     if (!h || !f) {
       if (f) toeOnly++
       if (h) heelOnly++

@@ -125,6 +125,22 @@ function surface(THREE, anisotropy) {
   return texture(THREE, pixels, width, height, anisotropy)
 }
 
+// Fail closed for patched builds too. These FNV-1a fingerprints pin the
+// stock three@0.180.0 CubeUV packing and the physical shader that calls it.
+// Recheck the layout and pixel comparisons before opting another build in.
+function chunkId(source) {
+  if (typeof source !== 'string') return
+  let id = 0x811c9dc5
+  for (let i = 0; i < source.length; i++) id = Math.imul(id ^ source.charCodeAt(i), 0x01000193)
+  return id >>> 0
+}
+
+function verifiedPMREM(T) {
+  return T.REVISION === '180' &&
+    chunkId(T.ShaderChunk?.cube_uv_reflection_fragment) === 0xff9d0589 &&
+    chunkId(T.ShaderChunk?.envmap_physical_pars_fragment) === 0x4a273a69
+}
+
 /** @returns {import('three').MeshStandardMaterial | import('three').MeshBasicMaterial} */
 export function createTurf(THREE, low, anisotropy, banks) {
   const map = field(THREE, anisotropy, low && banks)
@@ -169,12 +185,25 @@ export function createTurf(THREE, low, anisotropy, banks) {
         diffuseColor.rgb *= 1.0 + vec3(1.05, 0.77, 0.6) * blade;
       #endif
     `)
+  }
+  // Separate callbacks also separate the renderer's program cache keys.
+  if (low || !verifiedPMREM(THREE)) return material
+  const compile = material.onBeforeCompile
+  material.onBeforeCompile = (shader, renderer) => {
+    compile(shader)
+    // Only the 384 x 512 CubeUV atlas generated from our 512 x 256 sky.
+    const atlas = renderer?.properties?.get?.(material)?.envMap
+    if (shader.envMapMode !== THREE.CubeUVReflectionMapping || shader.envMapCubeUVHeight !== 512 ||
+        atlas?.mapping !== THREE.CubeUVReflectionMapping || atlas.image?.width !== 384 || atlas.image.height !== 512 ||
+        !shader.fragmentShader.includes('#include <cube_uv_reflection_fragment>')) return
     // Three r180 packs all rough PMREM levels as neighbouring equal-size
     // tiles. Address the face just once for both samples of the specular
     // blend. Diffuse uses the last tile without a second texture read.
-    if (!low) shader.fragmentShader = shader.fragmentShader.replace('#include <envmap_physical_pars_fragment>', `
+    shader.fragmentShader = shader.fragmentShader.replace('#include <envmap_physical_pars_fragment>', `
       #if defined(USE_ENVMAP) && defined(ENVMAP_TYPE_CUBE_UV)
         vec4 turfCubeUV(sampler2D atlas, vec3 ray, float roughness) {
+          // Glossier samples cross into the variable-size region.
+          if (roughness < 0.21) return textureCubeUV(atlas, ray, roughness);
           float face = getFace(ray);
           vec2 tile = vec2(mod(face, 3.0), step(3.0, face));
           float mip = roughnessToMip(roughness);

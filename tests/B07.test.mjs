@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { createLighting } from '../lighting/index.mjs'
+import { createTurf } from '../lighting/turf.mjs'
 import { bakeBounce } from '../lighting/bounce.mjs'
 
 function rig(quality, floodlights, extensions, scene = new THREE.Scene()) {
@@ -149,6 +150,42 @@ test('ground bounce decodes sRGB, scales with incident light and vanishes in dar
   assert.equal(sample().g, 0.5)
   key.intensity = 0
   assert.deepEqual(sample().toArray(), [0, 0, 0])
+})
+
+test('only the verified r180 turf and CubeUV layout select the fast lookup', () => {
+  const atlas = { mapping: THREE.CubeUVReflectionMapping, image: { width: 384, height: 512 } }
+  function compile(material, envMap = atlas) {
+    const shader = {
+      ...THREE.ShaderLib.standard,
+      envMapMode: envMap?.mapping,
+      envMapCubeUVHeight: envMap?.image.height
+    }
+    material.onBeforeCompile(shader, { properties: { get: () => ({ envMap }) } })
+    return shader.fragmentShader
+  }
+  const high = createTurf(THREE, false, 1)
+  const optimized = compile(high)
+  assert.match(optimized, /#define textureCubeUV turfCubeUV/)
+  assert.match(optimized, /if \(roughness < 0\.21\) return textureCubeUV\(/)
+  const stock = compile(createTurf(THREE, true, 1))
+  assert.doesNotMatch(stock, /turfCubeUV/)
+  assert.match(stock, /#include <envmap_physical_pars_fragment>/)
+  for (const envMap of [
+    null, { ...atlas, mapping: THREE.CubeReflectionMapping },
+    { ...atlas, image: { width: 512, height: 512 } },
+    { ...atlas, image: { width: 384, height: 256 } }
+  ]) assert.equal(compile(high, envMap), stock)
+  const chunks = THREE.ShaderChunk
+  for (const overrides of [
+    { REVISION: '181' },
+    { ShaderChunk: { ...chunks, cube_uv_reflection_fragment:
+      chunks.cube_uv_reflection_fragment.replace('cubeUV_minTileSize 16.0', 'cubeUV_minTileSize 32.0') } },
+    { ShaderChunk: { ...chunks, envmap_physical_pars_fragment: undefined } }
+  ]) {
+    const fallback = createTurf({ ...THREE, ...overrides }, false, 1)
+    assert.equal(compile(fallback), stock)
+    assert.notEqual(fallback.customProgramCacheKey(), high.customProgramCacheKey())
+  }
 })
 
 test('relief stays under the paint, rain changes finish without rebuilding maps', () => {
@@ -469,7 +506,7 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
     }
     scene.add(ball, player, actor)
     // Exercise the contact term independently of the directional map.
-    const frames = [], close = [], sheen = [], replay = []
+    const frames = [], close = [], sheen = [], replay = [], lookup = []
     let peakHDR
     // B08 light bank layout. Use plain vectors as supplied by integration.
     const floodlights = []
@@ -611,30 +648,36 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
       camera.fov = 16
       camera.updateProjectionMatrix()
       if (quality === 'high') {
-        // A/B against stock Three on the same roughness, normal, camera and
-        // lighting. Bypass only the turf PMREM lookup in the control.
+        // Use the actual unsupported-revision callback as the stock control
+        // on this same material, renderer and PMREM. Check both linked shaders.
+        const { createTurf } = await import('/lighting/turf.mjs')
         const material = grass.material
         const compile = material.onBeforeCompile
-        const control = shader => {
-          compile(shader)
-          shader.fragmentShader = shader.fragmentShader.replace('#define textureCubeUV turfCubeUV', '')
-        }
+        const control = createTurf({ ...T, REVISION: 'unknown' }, false, 1).onBeforeCompile
         function sample(hook) {
           material.onBeforeCompile = hook
           material.needsUpdate = true
           renderer.render(scene, camera)
+          const { fragmentShader } = renderer.properties.get(material).currentProgram
+          if (gl.getShaderSource(fragmentShader).includes('vec4 turfCubeUV(') !== (hook === compile)) {
+            throw new Error('Unexpected CubeUV program')
+          }
           const data = new Uint8Array(4 * 320 * 128)
           gl.readPixels(480, 128, 320, 128, gl.RGBA, gl.UNSIGNED_BYTE, data)
           return data
         }
-        for (const [weather, height, distance] of [['dry', 25, 92], ['rain', 1.44, 5.5]]) {
+        for (const [weather, height, distance, glossy] of [
+          ['dry', 25, 92], ['rain', 1.44, 5.5], ['rain', 1.44, 5.5, true]
+        ]) {
           camera.position.set(0, height, distance)
           camera.lookAt(0, 0, 0)
           rig.update({ settings: { weather }, ball: { pos: ball.position } }, 0, camera)
+          // Force samples across variable-size tiles below the 0.21 boundary.
+          if (glossy) material.roughness = 0.1
           const base = sample(control), optimized = sample(compile)
-          if (optimized.some((n, k) => Math.abs(n - base[k]) > 1)) {
-            throw new Error('Turf reflection mismatch in ' + weather)
-          }
+          let peak = 0
+          for (let k = 0; k < base.length; k++) peak = Math.max(peak, Math.abs(optimized[k] - base[k]))
+          lookup.push({ weather, roughness: material.roughness, peak })
         }
         rig.update({ ball: { pos: ball.position } }, 0, camera)
         // B11 composites offscreen. Verify that radiance above display
@@ -652,7 +695,7 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
       }
       rig.dispose()
     }
-    return { frames, close, peakHDR, sheen, replay }
+    return { frames, close, peakHDR, sheen, replay, lookup }
   })
   // Isolate B10 self-occlusion from foot contacts, mapped shadows and kit
   // colour. Keep a fixed neutral source while the arm moves away and back.
@@ -727,6 +770,9 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
   assert.deepEqual(errors, [])
   assert.ok(Number.isFinite(samples.peakHDR) && samples.peakHDR > 4)
   assert.equal(samples.close.length, 16)
+  t.diagnostic(JSON.stringify(samples.lookup))
+  assert.equal(samples.lookup.length, 3)
+  for (const row of samples.lookup) assert.ok(row.peak <= 1, JSON.stringify(row))
   t.diagnostic(JSON.stringify(samples.replay))
   for (const row of samples.replay) {
     assert.equal(row.draws, 1)

@@ -51,3 +51,9 @@ export async function runCase(id, seed) {
     throw error
   }
 }
+
+/** Opt-in skinned mesh scan. Leave Three.js unloaded for simulation-only callers. */
+export async function inspectSlide(seed=42) {
+  const {scanSlide} = await import('./slide.mjs')
+  return scanSlide(seed)
+}

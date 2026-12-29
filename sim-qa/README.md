@@ -250,6 +250,47 @@ Read the callback state immediately or clone it to retain a frame. The test
 also sends production snapshots and deltas through both 20 Hz sync views in
 memory and compares impact and recovery to the authoritative values.
 
+### Optional slide penetration scan
+
+Run in the integrated checkout with the candidate motion module installed.
+
+```sh
+node sim-qa/slide-report.mjs
+node sim-qa/slide-report.mjs --json
+```
+
+The normal test suite never runs this scan. The CLI calls `await inspectSlide(42)`
+from `sim-qa/index.mjs`. It replays the keyboard slide above, warms up both
+players' motion from tick one and samples every 60 Hz tick from slide onset
+through recovery. The JSON includes `hipsY` in metres, recovery in seconds,
+overlapping broadcast pixel centres at 1920 × 1080 and two skinned mesh
+measurements, `broadcast` and `close`.
+
+Each level counts pairs of intersecting triangles using edge tests in both
+directions. Bone labels follow dominant skin weights in slider/opponent
+order. `deepest` records the world point and distance in mm from a sampled
+interior vertex to the nearest opposing triangle. The vertex must see an
+outward-facing first exit along all six axis directions. Layered clothing,
+open surfaces and sparse vertices can hide penetration. A crossing with
+no qualifying vertex is still reported. Coplanar or endpoint-only touches
+can be missed. These samples estimate depth and do not measure volume.
+Shared pixels measure projected silhouettes independently of 3D overlap.
+
+On `4cb5116`, Sarlo slid at tick 97 with hips at 0.896 m. They rose to
+0.911 m at 102 before the sustained descent. The broadcast meshes crossed
+on ticks 103–114 and the close meshes on 102–114.
+
+| Tick | Hips Y (m) | Deepest sample, broadcast / close (mm) | Observation |
+| --- | ---: | ---: | --- |
+| 104 | 0.882 | 38.69 / 51.27 | Sarlo left leg against Oburu right leg, hands also cross |
+| 110 | 0.373 | 45.98 / 66.12 | Both left shins, maximum sampled depth |
+| 114 | 0.209 | 23.44 / 32.54 | Only Sarlo left hand against Oburu right shin |
+| 131 | 0.139 | — | Lowest hips, 32 shared pixels |
+| 154 | 0.892 | — | Recovered |
+
+After tick 114 the broadcast silhouettes still shared pixels through 140.
+Neither mesh level showed further crossings through recovery.
+
 ### Diagnostic comparison
 
 The original `4fb2fa4` baseline passed 69/76 with the expanded harness.

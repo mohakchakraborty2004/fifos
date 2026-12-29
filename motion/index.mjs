@@ -60,7 +60,7 @@ function createSolver(THREE, { root, joints }) {
   const previousArm = new THREE.Quaternion()
   const previousElbow = new THREE.Quaternion()
   const gloves = createGloves(THREE, root, joints)
-  const {regroup,releasing} = createLanding(THREE,legs)
+  const recovery = createLanding(THREE,legs)
   const offset = new THREE.Vector3()
   const sampled = new THREE.Vector3()
   let displayedDrop, timedStrike = false
@@ -355,7 +355,7 @@ function createSolver(THREE, { root, joints }) {
       target.set(p.pos.x + cos(yaw) * x, leg.sole, p.pos.z - sin(yaw) * x)
       leg.settle(target, yaw + leg.sign * .085, activity)
     }
-    const transfer = regroup(p,root,landing,reset,s)
+    const transfer = recovery.regroup(p,root,landing,reset,s)
 
     if (reset) {
       contact = kicking = null
@@ -474,7 +474,7 @@ function createSolver(THREE, { root, joints }) {
     const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
     for (const leg of legs) {
       if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball)
-      const firstStep = releasing(leg)
+      const firstStep = recovery.releasing(leg)
       const recoverMiss = contact?.missed && age<.1
       const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||
         (contact?.running && age<.57) ? 15 : firstStep ? 3.4 :
@@ -502,7 +502,7 @@ function createSolver(THREE, { root, joints }) {
     const bob = activity * (.016 + .044 * run) * wave * wave
     hips.position.copy(rest)
     hips.position.x += .048*transfer
-    hips.position.y -= .018*Math.abs(transfer)
+    hips.position.y -= .018*Math.abs(transfer) + .022*recovery.compression
     hips.position.y -= .025 + bob + .075 * load + .04 * guard + .02 * anticipate
     hips.position.y -= response.sink + .098*wind
     hips.position.x += .026 * wave - kickSide * strike * .048 + response.side * response.brace * .053

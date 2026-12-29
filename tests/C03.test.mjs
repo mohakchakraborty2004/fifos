@@ -313,7 +313,7 @@ async function laneRunner() {
         const a = age<0 ? 0 : typeof angle==='function' ? angle(age) : angle
         const rad = a*Math.PI/180
         pad.axes = a===null ? [0,0,sign,0] : [sign*Math.cos(rad),sign*Math.sin(rad),sign,0]
-        pad.buttons[7] = {pressed:sprint}
+        pad.buttons[7] = {pressed:typeof sprint==='function' ? sprint(age) : sprint}
         pad.buttons[6] = {pressed:shield}
         const c = input.sample({tick:++s.tick,matchId:s.matchId,attacking:true})
         const ctx = {commands:{[p.id]:c,back:command(v())},dt,clubs,contacts:[],touches:[],
@@ -478,4 +478,22 @@ test('11v11 outside carry coasts straight or brakes after the input, with both s
     }
   }
   assert.deepEqual(seen,new Set(['L','R']))
+})
+
+test('sprint push leaves time to challenge and rewards slowing down before the cut',live,async()=>{
+  const run = await laneRunner()
+  const held = run(45,{sprint:true})
+  const late = run(45,{sprint:age=>age<0})
+  assert.ok(!held.hits.length && !late.hits.length)
+  for (const ticks of [6,12]) {
+    const brake = run(45,{sprint:age=>age < -ticks})
+    assert.equal(brake.lost,0)
+    assert.ok(brake.hits.some(h=>Math.abs(h.heading-45)<5))
+  }
+  const straight = run(0,{sprint:true})
+  assert.equal(straight.lost,0)
+  assert.ok(straight.hits.every(h=>h.speed>9))
+  const duel = run(45,{sprint:true,defender:v(11.9,0.25)})
+  assert.equal(duel.hits[0].id,'back')
+  assert.ok(duel.lost>0)
 })

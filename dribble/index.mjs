@@ -182,6 +182,15 @@ function touch(p, command, s, hit, carrying) {
     (turning || command?.shield || (!sprint && hit.front > 0.5))
   const out = close ? cut(p,hit,{x,z},moving ? clamp(input) : 0,!!command?.shield)
     : {x:x*speed + vx*leak, z:z*speed + vz*leak}
+  // A fast runner's stretched boot can guide the ball toward the instep
+  // but cannot add the full push of a ball already under the body.
+  if (sprint && fast > 0 && !turning) {
+    const cross = hit.dx*z - hit.dz*x
+    const inside = Math.sign(cross)*Math.max(0,Math.abs(cross) - 0.10)
+    const stretch = Math.max(0,hit.distance - 0.45)
+    out.x -= fast*(3*inside*z + 2.5*stretch*x)
+    out.z -= fast*(-3*inside*x + 2.5*stretch*z)
+  }
   const dx = out.x - vel.x
   const dz = out.z - vel.z
   const dy = -(0.85 - bounce*(0.20-0.26*skill))*vel.y

@@ -1,23 +1,26 @@
 # FIFOS release checks
 
-Initial server checkpoint `b29b286179704b40d70dc4b73486480490b644d1`.
-Linux, Node 22.24.0, npm 10.9.9 and Chromium 159.0.8154.112.
-All observations were local to one machine. Two temporary server-only
-archives were byte-identical. The clean unpack installed only Three.js
-and ws. Two of three release checks passed. The release packer requires
-the missing browser entry and refused to create a game ZIP.
+**Blocked by input rate limits** on integrated commit
+`2989ef430b102671f012e55bc7c19af9b5fd0ebf` with release files overlaid.
+Linux, Node 22.24.0, npm 10.9.9 and Chromium 159.0.8154.112 with
+SwiftShader. All tests ran on one machine. No public server was deployed.
+
+Three of four release checks passed with zero skips. The two-process invite
+test saw 60 shared live ticks and failed because the server returned
+`RATE_LIMITED` 66 times to one player and 75 times to the other.
 
 | Feature | Status | Evidence or limit |
 | --- | --- | --- |
-| Install, server, configurable address | Working and tested | Production-only npm install, default start, explicit env file and private IPv4 bind. |
+| Distribution and server | Working and tested | Two identical ZIPs. Fresh unpack installed only Three.js and ws. Started with normal settings on port 7315. |
 | Eight saved squads | Working and tested | 184 players. All 13 roster tests passed, including regeneration in a second process. |
-| Private rooms, match creation and sync | Working and tested | Server accepted two seats, rejected an extra join and expired an abandoned room. Both seats saw 22 players and matching state. |
-| Browser multiplayer | Partial | Two independent Chromium contexts reached kickoff through native sockets on loopback and across a virtual LAN. Both matched at tick 213 with input 1 acknowledged. These were protocol clients only. |
-| Game entry | Missing | GET / returned 404. The browser acceptance check failed before the lobby. |
-| Lobby, lineup, practice, controls, rendering, HUD, sound and replay | Implemented but unverified | Components present. No integrated playthrough on this checkpoint. |
-| Movement, AI, ball, tackles, keepers, match rules and restarts | Implemented but unverified | Rehearsal stopped after kickoff. |
+| Private rooms, lobby, team choice and kickoff | Working and tested | Manual code and copied invite both joined two seats. Guest code prefilled. Both players loaded the same match. |
+| Rendering and HUD | Working and tested | Stadium, footballers, ball, score, clock and radar visible. WebGL 2 with 960 × 540 drawing buffers. |
+| Input and synchronization | Partial | Movement and J/K actions acknowledged. Both seats saw matching players, ball and score at tick 891, but the server also rejected inputs. |
+| LAN | Partial | Manual join across Linux network namespaces on a virtual LAN. Matching state at tick 876 with the same rate-limit issue. No physical devices tested. |
+| Lineups, practice, settings, gamepads, sound and replay | Implemented but unverified | No complete checks in this rehearsal. |
+| AI, tackles, keepers, match rules and restarts | Implemented but unverified | Verified kickoff and live play only. |
 | Recovery, full time and rematch | Implemented but unverified | No full match or disconnect journey in this rehearsal. |
-| Physical LAN, WAN, TLS and performance | Partial | Separate Linux network namespaces on one machine only. No external host, devices, relay or frame-rate result. |
+| Internet hosting | Missing | Requires a reachable HTTPS/WSS endpoint or relay. No WAN, TLS or hardware performance validation here. |
 | Career, collecting cards, shops and public matchmaking | Missing | Deferred. |
 
 ## Build and verify
@@ -39,7 +42,7 @@ cmp "$build/FIFOS.zip" "$build/repeat.zip"
 python3 -m zipfile -e "$build/FIFOS.zip" "$build/clean"
 cd "$build/clean/FIFOS"
 npm ci --omit=dev
-npm start
+PORT=7315 npm start
 ```
 
 Leave this production server on loopback. In a second terminal at the
@@ -50,13 +53,21 @@ path and omit the browser installation command.
 ```sh
 npm ci
 npx playwright install chromium
-FIFOS_RELEASE_URL=http://127.0.0.1:8080 node --test tests/D05.test.mjs
+env -u DISPLAY FIFOS_RELEASE_URL=http://127.0.0.1:7315 node --test tests/D05.test.mjs
 ```
 
-Require all three checks with zero skips. They check the locked dependency
+Require all four checks with zero skips. They check the locked dependency
 notices and squads, a live two-seat server match, then two isolated browser
 profiles using the real Create Room and Join Room screens. The browser
 check requires the same match ID on both pages and server acknowledgements
-of movement and J/K inputs. Without `FIFOS_RELEASE_URL` the online checks
+of movement and J/K inputs.
+
+The fourth check uses two separate Chromium processes at 1280 × 720.
+One copies the invite, the other opens it. Both ready up and press D or A
+with J for 320 ms. The check requires live WebGL contexts, at least 60
+common live ticks and zero server errors. The test uses the browser
+clipboard. It reports counts without recording invites or seat credentials.
+
+Without `FIFOS_RELEASE_URL` the online checks
 skip and release acceptance is incomplete. Keep the server in normal mode.
 The [extended network suite](../online-qa/README.md) runs separately.

@@ -6,7 +6,7 @@ seeded squad data in `roster/`. The v1 edition contains eight squads of
 together, including the fixed seed in `squad.mjs`.
 
 The project draws its own badges and menu artwork (`identity/`, `lobby/`),
-models players (`athlete/`, `motion/`) and builds the pitch and turf
+models players (`athlete/`, `motion/`) and builds the stadium (`stadium/`), pitch and turf
 (`pitch/`, `lighting/`) in code. The effects in `sound/` use synthesized
 Web Audio. No reference footage, recorded soundtrack or real team assets
 are required.

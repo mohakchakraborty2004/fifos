@@ -207,9 +207,9 @@ export function evaluateFouls(state, ctx) {
   const pending = s.advantage
   delete ctx.advantageAtStart
   if (pending) {
-    const shot = touches.some(t => t.team === pending.team && SHOTS.has(t.kind) &&
-      (!foul || t.t < foul.decision.t))
     const expiresAt = WINDOW_SECONDS / ctx.dt - (s.tick - pending.tick) + pending.t
+    const shot = touches.some(t => t.team === pending.team && SHOTS.has(t.kind) &&
+      t.t <= expiresAt && (!foul || t.t < foul.decision.t))
     const expired = expiresAt <= 1
     // Control reported at tick end can come from a touch after the crossing
     // or even after the window closed. An existing loss still starts at t=0.

@@ -1033,6 +1033,51 @@ test('beneficiary goals and an earlier confirmed header preserve the goal and on
   }
 })
 
+test('only a shot at or before loose-ball expiry can prevent recall on tick 121',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { xyz } = await import('../sim-qa/support.mjs')
+    const { updatePossession } = await import('../dribble/index.mjs')
+    const make = await matchFactory(42)
+    for (const t of [null, 0.39, 0.4, 0.41, 0.9]) {
+      const { s, runner, marker, context, adjudicate, stepBall } = make()
+      s.possession = 0
+      const first = context()
+      first.evidence.push(challenge({ playerId: marker.id, victimId: runner.id,
+        pos: point(11, 3), t: 0.4, reckless: true }))
+      assert.equal(adjudicate(first).type, 'advantage')
+      s.possession = null
+      for (let i = 2; i <= 120; i++) assert.equal(adjudicate(context()), null)
+
+      // Each confirmed shot would cross the line after the 0.4 deadline.
+      s.ball.pos = ball(52.59)
+      const ctx = context()
+      if (t !== null) ctx.contacts.push({ id: 'shot', playerId: runner.id, team: 0, kind: 'shot',
+        t, pos: ball(52.4), radius: 0.1, vel: xyz(), impulse: xyz(10) })
+      stepBall(s, ctx)
+      updatePossession(s, ctx)
+      assert.equal(ctx.touches[0]?.t ?? null, t)
+      assert.equal(s.possession, null)
+      const d = adjudicate(ctx)
+      const onTime = t !== null && t <= 0.4
+      assert.equal(d.type, onTime ? 'goal' : 'restart', String(t))
+      if (!onTime) {
+        assert.equal(d.reason, 'advantage recalled')
+        assert.equal(d.t, 0.4)
+        assert.equal(d.offenceTick, 1)
+        assert.deepEqual(s.restart, { kind: 'direct', team: 0, pos: point(11, 3) })
+      }
+      assert.deepEqual(s.score, [Number(onTime), 0])
+      assert.equal(s.stats[0].shots, Number(onTime))
+      assert.equal(s.advantage, null)
+      assert.equal(adjudicate(context()), null)
+      assert.equal(s.stats[1].fouls, 1)
+      assert.equal(s.stats[1].yellowCards, 1)
+      assert.deepEqual(s.events.filter(e => e.type === 'card').map(e => [e.tick, e.playerId, e.color]),
+        [[121, marker.id, 'yellow']])
+    }
+  })
+
 test('C11 keeps a beneficiary goal ahead of a catch, a later foul or loose-ball expiry',
   requires('referee/index.mjs'), async () => {
     const { decide } = await import('../referee/index.mjs')

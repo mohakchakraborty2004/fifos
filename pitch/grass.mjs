@@ -36,10 +36,12 @@ function upload(attribute, count) {
 export function createGrassInstances(T, turf, low) {
   // Prefixes of one progressive distribution per square metre. Each band
   // adds finer detail to the previous one, never a second copy of its roots.
+  // Low has fewer independently oriented roots. Overlap the two middle
+  // layers across the full 4–8 m replay range to prevent sparse bands.
   const bands = [
     { count: low ? 1 : 3, reach: Infinity },
-    { count: low ? 2 : 54, reach: 10 },
-    { count: low ? 9 : 216, reach: 6.3 },
+    { count: low ? 3 : 54, reach: low ? 11 : 10 },
+    { count: low ? 9 : 216, reach: low ? 8 : 6.3 },
     { count: low ? 25 : 672, reach: 3 }
   ]
   // A square containing any accepted root lies within one diagonal of
@@ -96,6 +98,7 @@ export function createGrassInstances(T, turf, low) {
   // Rotated clump radius plus maximum widened silhouette, lean and breeze.
   const pad = low ? 0.22 : 0.15
   const rootMargin = low ? 0.13 : 0
+  const clump = new T.Sphere(new T.Vector3(), pad)
   const eye = new T.Vector3(), bounds = new T.Box3(), frustum = new T.Frustum()
   const matrix = new T.Matrix4(), clip = new T.Matrix4(), previous = new T.Matrix4()
   let valid = false, disposed = false
@@ -169,6 +172,12 @@ export function createGrassInstances(T, turf, low) {
             const distance = Math.sqrt(dx * dx + dz * dz + eye.y * eye.y)
             const limit = reach * (0.86 + 0.14 * sample(key + 10))
             if (distance >= limit) continue
+            // At boot height a patch can straddle the screen edge. Cull
+            // the extra close clumps individually, allowing for tip motion.
+            if (low && rank > 0) {
+              clump.center.set(x, 0.035, z)
+              if (!frustum.intersectsSphere(clump)) continue
+            }
             const pixels = scale / Math.max(distance, 0.01)
             const alpha = smooth(0.38, 0.86, pixels) * (1 - smooth(0.72, 1, distance / limit))
             if (alpha <= 0) continue

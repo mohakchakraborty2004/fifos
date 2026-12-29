@@ -349,6 +349,25 @@ for (const low of [true, false]) {
   })
 }
 
+test('Low keeps overlapping detail at boot distance across the pitch', t => {
+  const { mesh, look } = grassFixture(t, true)
+  const { bladeFade } = mesh.geometry.attributes
+  const matrices = mesh.instanceMatrix.array
+  for (const distance of [4, 5, 5.5, 6, 6.5, 7, 7.5, 8]) {
+    for (const x of [-36, -20, 0, 20, 36]) {
+      look(x, 1.44, distance)
+      // Count fully faded clumps as zero even if they are still submitted.
+      let coverage = 0
+      for (let i = 0; i < mesh.count; i++) {
+        const dx = matrices[i * 16 + 12] - x
+        const z = matrices[i * 16 + 14]
+        if (dx * dx + z * z < 1) coverage += bladeFade.getX(i)
+      }
+      assert.ok(coverage >= 3, `Thin patch at x=${x}, distance=${distance}`)
+    }
+  }
+})
+
 test('grass disposal releases instance buffers, geometry and material once, leaving turf intact', () => {
   const turf = new T.MeshBasicMaterial({ map: new T.Texture() })
   const { mesh, dispose } = createGrassInstances(T, turf, true)

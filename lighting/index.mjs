@@ -1,7 +1,7 @@
 import { createBlades } from './blades.mjs'
 import { createContacts } from './contacts.mjs'
 import { bakeBounce } from './bounce.mjs'
-import { createEnvironment, pitchIrradiance } from './environment.mjs'
+import { bankField, createEnvironment, pitchIrradiance } from './environment.mjs'
 import { createTurf } from './turf.mjs'
 
 /**
@@ -26,15 +26,16 @@ export function createLighting(THREE, scene, { renderer, grass, quality, floodli
     shadows: shadowMap.enabled, type: shadowMap.type
   }
   const anisotropy = low ? 1 : Math.min(8, capabilities.getMaxAnisotropy() || 1)
-  const turf = createTurf(THREE, low, anisotropy)
+  const banks = bankField(floodlights)
+  const turf = createTurf(THREE, low, anisotropy, banks)
   const blades = createBlades(THREE, turf, low)
   const sky = new THREE.HemisphereLight(0xe4efff, 0xc3bca4, low ? 1.62 : 0.5)
   const fill = new THREE.DirectionalLight(0xe6efff, 0.62)
   fill.name = 'Harbour fill'
   fill.position.set(45, 54, -52)
-  const key = new THREE.DirectionalLight(0xfff6e8, 1.85)
+  const key = new THREE.DirectionalLight(0xfff8ed, 2.04)
   key.name = 'Harbour key'
-  key.position.set(-32, 88, 45)
+  key.position.set(-73, 88, 42)
   key.castShadow = !low
   const contacts = createContacts(THREE, scene, key, low)
 
@@ -43,7 +44,8 @@ export function createLighting(THREE, scene, { renderer, grass, quality, floodli
   if (!low) {
     const bounce = bakeBounce(THREE, scene, turf, sky, key, fill)
     panorama = createEnvironment(THREE, key, floodlights, bounce)
-    turf.lightMap = pitchIrradiance(THREE, floodlights, bounce)
+    turf.lightMap = pitchIrradiance(THREE, banks, bounce)
+    turf.lightMapIntensity = 2.2
     const { width, height } = original.geometry.parameters
     surface = new THREE.PlaneGeometry(width, height, 160, 104)
     grass.geometry = surface
@@ -62,7 +64,7 @@ export function createLighting(THREE, scene, { renderer, grass, quality, floodli
     shadow.camera.updateProjectionMatrix()
     shadow.normalBias = 0.018
     shadow.bias = -0.00006
-    shadow.intensity = 0.72
+    shadow.intensity = 0.94
     shadowMap.type = THREE.PCFSoftShadowMap
   }
 
@@ -83,7 +85,7 @@ export function createLighting(THREE, scene, { renderer, grass, quality, floodli
    * @param {import('three').Camera} camera
    */
   function update(s, dt, camera) {
-    contacts.update(s)
+    contacts.update(s, camera)
     const wet = s.settings?.weather === 'rain'
     if (wet !== rain) {
       rain = wet
@@ -91,8 +93,8 @@ export function createLighting(THREE, scene, { renderer, grass, quality, floodli
       if (!low) {
         turf.roughness = wet ? 0.67 : 1
         scene.backgroundIntensity = wet ? 0.64 : 1
-        key.intensity = wet ? 1.49 : 1.85
-        shadow.intensity = wet ? 0.52 : 0.72
+        key.intensity = wet ? 1.64 : 2.04
+        shadow.intensity = wet ? 0.52 : 0.94
         sky.intensity = wet ? 0.73 : 0.5
       }
     }

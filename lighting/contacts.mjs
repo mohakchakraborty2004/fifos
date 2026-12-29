@@ -32,7 +32,7 @@ function contactShadow(THREE) {
 export function createContacts(T, scene, key, low) {
   const ball = contactShadow(T)
   const geometry = ball.geometry.clone()
-  const opacity = new T.InstancedBufferAttribute(new Float32Array(22 * 3), 1)
+  const opacity = new T.InstancedBufferAttribute(new Float32Array(22 * 5), 1)
   geometry.setAttribute('contactOpacity', opacity.setUsage(T.DynamicDrawUsage))
   const material = ball.material.clone()
   material.onBeforeCompile = shader => {
@@ -51,6 +51,7 @@ export function createContacts(T, scene, key, low) {
   const stamp = new T.Object3D()
   const a = new T.Vector3(), b = new T.Vector3()
   const cache = new WeakMap()
+  let wide = 0
 
   function project(x, z, alongX, alongZ, length, width, alpha) {
     if (alpha < 0.002 || players.count === opacity.count) return
@@ -87,7 +88,18 @@ export function createContacts(T, scene, key, low) {
     const lift = Math.max(0, Math.min(a.y - 0.075, b.y - 0.032))
     const weight = Math.max(0, 1 - lift / 0.35) ** 2
     project((a.x + b.x) / 2, (a.z + b.z) / 2, b.x - a.x, b.z - a.z,
-      0.65 + lift, 0.4 + lift, weight * (low ? 0.46 : 0.58))
+      0.65 + lift + 0.24 * wide, 0.4 + lift + 0.18 * wide, weight * ((low ? 0.46 : 0.58) + 0.12 * wide))
+  }
+
+  // At broadcast scale the lower legs occupy only a few shadow texels.
+  // Connect each boot to the projected hip using the same filtered mask.
+  function leg(ankle, x, z, strength) {
+    const m = ankle.matrixWorld.elements
+    const lift = Math.max(0, m[13] - 0.075)
+    const fx = m[12] + lift * dx, fz = m[14] + lift * dz
+    const length = Math.hypot(x - fx, z - fz)
+    project((x + fx) / 2, (z + fz) / 2, x - fx, z - fz,
+      length + 0.72, 0.54 + 0.2 * lift, strength / (1 + lift))
   }
 
   function body({ hips, chest, left, right, leftToe, rightToe }) {
@@ -98,24 +110,32 @@ export function createContacts(T, scene, key, low) {
     b.setFromMatrixPosition(chest.matrixWorld)
     const height = Math.max(0, (a.y + b.y) / 2)
     // Blend between an upright projection and the grounded torso.
-    // High already has the directional cast from the shadow map.
+    // High adds only the broad penumbra around its actual directional
+    // shadow. Blend in projected legs as camera height increases.
     const up = T.MathUtils.smoothstep(height, 0.2, 0.92)
-    const offset = low ? up * height * 0.74 : 0
+    const offset = up * height * (low ? 0.74 + 0.29 * wide : wide)
     const contact = 0.36 * (1 - up)
-    const cast = low ? 0.22 * up / Math.max(1, height) : 0
+    const cast = (low ? 0.22 + 0.16 * wide : 0.44 * wide) * up / Math.max(1, height)
     project((a.x + b.x) / 2 + dx * offset, (a.z + b.z) / 2 + dz * offset,
       b.x - a.x + dx * offset, b.z - a.z + dz * offset,
-      1.52 + offset, 0.91 + 0.35 * offset, contact + cast)
+      1.52 + 0.62 * offset, 0.91 + 0.4 * offset, contact + cast)
+    if (wide && up) {
+      const x = a.x + dx * a.y, z = a.z + dz * a.y
+      const strength = wide * up * (low ? 0.22 : 0.28)
+      leg(left, x, z, strength)
+      leg(right, x, z, strength)
+    }
   }
 
-  function update(s) {
+  function update(s, camera) {
+    wide = T.MathUtils.smoothstep(camera?.position.y ?? 0, 4, 17)
     players.count = 0
     if (s.players) {
       for (const p of s.players) {
         if (p.red) continue
         const bones = skeleton(p.id)
         if (bones) body(bones)
-        else if (low) project(p.pos.x + dx * 0.82, p.pos.z + dz * 0.82, dx, dz, 2.4, 1.2, 0.23)
+        else if (low) project(p.pos.x + dx * 0.82, p.pos.z + dz * 0.82, dx, dz, 2.4, 1.2, 0.23 + 0.12 * wide)
         else project(p.pos.x, p.pos.z, dx, dz, 1.05, 0.83, 0.16)
       }
     }
@@ -126,7 +146,7 @@ export function createContacts(T, scene, key, low) {
     const offset = low ? lift : 0
     const spread = 1 + Math.min(1.25, lift * 1.5)
     ball.position.set(x + dx * offset, 0.012, z + dz * offset)
-    ball.scale.set(0.58 * spread, 0.72 * spread, 1)
+    ball.scale.set((0.58 + 0.09 * wide) * spread, (0.72 + 0.17 * wide) * spread, 1)
     const touch = 0.63 * Math.max(0, 1 - lift / (low ? 1.5 : 0.8)) ** 2 / spread
     // Keep a single faint projected landing cue beyond contact on low.
     ball.material.opacity = low ? Math.max(touch, 0.18 / (1 + lift * 0.28)) : touch

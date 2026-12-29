@@ -10,9 +10,23 @@ function texture(THREE, pixels, width, height, anisotropy) {
   return map
 }
 
+// Two mower passes per band. Slightly wandering edges, overlap and
+// interrupted reflections keep long lanes readable without ruler lines.
+function mowing(x, z, tufts) {
+  const pos = (x + 0.19 * patch(0.17 * x, z * 0.09) + 0.07 * tufts) / 5.25
+  const lane = Math.floor(pos)
+  const across = pos - lane
+  const direction = lane & 1 ? 1 : -1
+  const joint = Math.abs(across - 0.5)
+  const blade = 0.78 + 0.20 * patch(lane * 3, z * 0.14)
+    + 0.11 * patch(Math.floor(pos * 2), z * 0.38)
+  const overlap = Math.max(0, 1 - joint * 22)
+  return direction * Math.min(1, blade - 0.25 * overlap)
+}
+
 // Eight texels per metre including runoff. Bake scuffs into the albedo so they
 // filter down with the grass and never compete for depth with B01 paint.
-function field(THREE, anisotropy) {
+function field(THREE, anisotropy, banks) {
   const width = 1024, height = 768
   const pixels = new Uint8Array(width * height * 4)
   for (let j = 0, k = 0; j < height; j++) {
@@ -22,22 +36,32 @@ function field(THREE, anisotropy) {
       const fleck = grain(i, j)
       const tufts = patch(x * 2.4, z * 3.7)
       const clumps = patch(x * 0.58, z * 0.64)
-      const lane = Math.floor((x + 0.035 * tufts) / 5.25)
-      const cut = (lane & 1 ? 1 : -1) * (4.5 + 1.6 * patch(lane, z * 0.14))
-      const light = cut + fleck * 7 + tufts * 6 + clumps * 4
-        + patch(x * 0.14, z * 0.11) * 4
+      const cut = mowing(x, z, tufts)
+      // Older transverse passes show through unevenly. Longer fibres
+      // along the latest cut pick up narrow streaks of reflected light.
+      const cross = Math.tanh(3.2 * Math.sin((z + 0.17 * clumps) * Math.PI / 5.1))
+      const fibres = patch(x * 3.2, z * 0.43)
+      const damp = patch(x * 0.145, z * 0.11)
+      const light = 6.9 * cut + cross * (4.1 + 1.8 * damp)
+        + 11 * fleck + 8.5 * tufts + 5 * clumps + 6.5 * fibres + 6.5 * damp
 
-      // Concentrate torn sod in the keeper's landing area, with a much
-      // smaller worn patch at each penalty mark. Keep the edges irregular.
+      // More exposed soil through the keeper's landing area, the spots
+      // and the central corridor. Scattered divots follow the traffic.
       const end = Math.abs(x)
-      const mouth = 1 - ((end - 51) / 3.3) ** 2 - (z / 5) ** 2
-      const spot = 0.65 - ((end - 41.5) / 1.3) ** 2 - z * z
-      const wear = Math.max(0, Math.max(mouth, spot) + 0.27 * clumps)
-        * (0.46 + tufts * 0.28 + fleck * 0.24)
-      pixels[k] = 88 + light + 53 * wear
-      pixels[k + 1] = 151 + light - 18 * wear
-      pixels[k + 2] = 73 + light * 0.72 - 5 * wear
-      pixels[k + 3] = lane & 1 ? 255 : 0
+      const mouth = 1 - ((end - 51) / 4.1) ** 2 - (z / 6) ** 2
+      const spot = 0.9 - ((end - 41.5) / 1.55) ** 2 - (z / 1.3) ** 2
+      const middle = 0.45 - (x / 8) ** 2 - (z / 6) ** 2
+      const traffic = Math.max(0, 1 - (z / 25) ** 2)
+      const torn = Math.max(0, tufts + 0.4 * clumps + 0.22 * fleck - 0.57)
+      const wear = Math.max(0, Math.max(mouth, spot, middle) + 0.25 * clumps)
+        * (0.53 + tufts * 0.32 + fleck * 0.26) + traffic * torn * 0.54
+      // The unlit low material folds the bank field into the same
+      // filtered RGB lookup. High uses its linear irradiance map instead.
+      const gain = banks ? Math.sqrt(0.71 + 0.54 * banks(x, z)) : 1
+      pixels[k] = (75 + light + 8 * damp + 58 * wear) * gain
+      pixels[k + 1] = (143 + light - 18 * wear) * gain
+      pixels[k + 2] = (75 + light * 0.69 - 6 * damp - 10 * wear) * gain
+      pixels[k + 3] = 127.5 * (1 + cut)
     }
   }
   const map = texture(THREE, pixels, width, height, anisotropy)
@@ -90,11 +114,11 @@ function surface(THREE, anisotropy) {
     for (let i = 0; i < width; i++, k += 4) {
       const x = 105 * i / (width - 1) - 52.5
       const clumps = patch(x * 0.81, z * 1.17)
-      const cut = Math.tanh(5 * Math.sin(x * Math.PI / 5.25))
+      const cut = mowing(x, z, clumps)
       const wear = Math.max(0, 1 - ((Math.abs(x) - 51) / 3.3) ** 2 - (z / 5) ** 2)
       const edge = Math.min(1, 52.5 - Math.abs(x), 34 - Math.abs(z))
       pixels[k] = 255 - edge * (85 + 49 * clumps + 16 * cut + 90 * wear)
-      pixels[k + 1] = 218 + 15 * clumps + 11 * cut - 35 * wear + 10 * grain(i, j)
+      pixels[k + 1] = Math.min(255, 207 + 21 * clumps + 19 * cut - 35 * wear + 14 * grain(i, j))
       pixels[k + 3] = 255
     }
   }
@@ -102,15 +126,15 @@ function surface(THREE, anisotropy) {
 }
 
 /** @returns {import('three').MeshStandardMaterial | import('three').MeshBasicMaterial} */
-export function createTurf(THREE, low, anisotropy) {
-  const map = field(THREE, anisotropy)
+export function createTurf(THREE, low, anisotropy, banks) {
+  const map = field(THREE, anisotropy, low && banks)
   const relief = low ? null : surface(THREE, anisotropy)
   // Low has a flat surface under a fixed rig. Match its broadcast colour
   // with a single linear RGB multiplier measured against the lit grass.
   const material = low ? new THREE.MeshBasicMaterial({
-    map, color: new THREE.Color(0.81, 0.995, 0.73), toneMapped: false
+    map, color: new THREE.Color(0.92, 0.98, 1.02), toneMapped: false
   }) : new THREE.MeshStandardMaterial({
-    color: new THREE.Color(0.905, 0.905, 0.905),
+    color: banks ? new THREE.Color(0.76, 0.75, 0.64) : new THREE.Color().setScalar(0.905),
     map, normalMap: blades(THREE, anisotropy),
     normalScale: new THREE.Vector2(0.52, 0.52),
     roughnessMap: relief,
@@ -139,7 +163,7 @@ export function createTurf(THREE, low, anisotropy) {
       float comb = 2.0 * sampledDiffuseColor.a - 1.0;
       vec3 eye = normalize(turfView);
       float grazing = 1.0 - abs(eye.y);
-      diffuseColor.rgb *= 1.0 + grazing * eye.z * (0.075 * comb + 0.035 * eye.z);
+      diffuseColor.rgb *= 1.0 + grazing * eye.z * (0.096 * comb + 0.035 * eye.z);
       #ifdef USE_NORMALMAP
         float blade = texture2D(normalMap, vNormalMapUv).a - 0.5;
         diffuseColor.rgb *= 1.0 + vec3(1.05, 0.77, 0.6) * blade;

@@ -49,6 +49,11 @@ test('mipmapped grass has gentle bands and local wear at both ends on both tiers
     assert.ok(contrast > 5 && contrast < 24)
     assert.ok(average(sign * 51, 0, 0) > average(sign * 51, 10, 0) + 10)
   }
+  // Direction is filtered with the diffuse texture. Follow one lane
+  // through the field to check the strength varies along its length.
+  const along = Array.from({ length: 31 }, (_, i) => average(8, i * 2 - 30, 3))
+  assert.ok(Math.max(...along) - Math.min(...along) > 25)
+  assert.ok(Math.min(...along) > 128)
   assert.equal(high.key.shadow.mapSize.x, 2048)
   assert.equal(low.renderer.shadowMap.enabled, false)
   assert.equal(low.key, undefined)
@@ -74,6 +79,22 @@ test('linear HDR probe captures the banks and pitch bounce without painting lamp
   const light = grass.material.lightMap.image
   const sample = (x, y, c) => light.data[4 * (y * light.width + x) + c]
   assert.ok(sample(64, 23, 1) > sample(64, 56, 1))
+  // The beam covers several metres in each direction and falls away
+  // between banks. Compare low with the high unlit albedo to isolate
+  // lighting from local variations in mowing direction and wear.
+  const low = rig('low', [bank])
+  const base = grass.material.map.image
+  const baked = low.grass.material.map.image
+  function delta(x) {
+    const k = 4 * ((base.height / 2 + 18 * 8) * base.width + base.width / 2 + x * 8) + 1
+    return baked.data[k] - base.data[k]
+  }
+  for (const sign of [-1, 1]) {
+    assert.ok(delta(sign) > 8 && delta(14 * sign) < -12)
+    assert.ok(sample(64 + sign, 18, 1) > sample(64 + 17 * sign, 18, 1) + 100)
+  }
+  assert.equal(low.grass.material.lightMap, null)
+  low.dispose()
   dispose()
 })
 
@@ -257,6 +278,16 @@ test('contacts follow animated boots and grounded torso through lift, fall and r
     update(state, 0)
     assert.equal(shadows.count, count)
     assert.equal(alpha.getX(0), planted)
+    const broadcast = new THREE.PerspectiveCamera()
+    broadcast.position.y = 25
+    update(state, 1 / 60, broadcast)
+    assert.equal(shadows.count, 5)
+    assert.ok(data[44] > -37.3 && data[46] < 4.65)
+    // Two leg masks bridge the projected torso to the animated boots.
+    for (const k of [60, 76]) assert.ok(data[k] > -38 && data[k] < data[44])
+    broadcast.position.y = 1.44
+    update(state, 0, broadcast)
+    assert.equal(shadows.count, count)
     state.players[0].red = true
     update(state, 0)
     assert.equal(shadows.count, 0)
@@ -386,7 +417,7 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
     const { createPitch, pitch } = await import('/pitch/index.mjs')
     const { createLighting } = await import('/lighting/index.mjs')
     const renderer = new T.WebGLRenderer({ antialias: true })
-    const w = 1008, h = 564
+    const w = 1280, h = 720
     renderer.setSize(w, h)
     const gl = renderer.getContext()
     const scene = new T.Scene()
@@ -397,7 +428,24 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
     const player = new T.Mesh(new T.CapsuleGeometry(0.24, 1.32),
       new T.MeshStandardMaterial({ color: 0xffffff }))
     player.castShadow = true
-    scene.add(ball, player)
+    // Exercise the same boot, leg and torso batch as a B10 athlete.
+    const actor = new T.Group()
+    actor.userData.playerId = 'runner'
+    const hips = new T.Bone()
+    hips.name = 'hips'
+    hips.position.y = 0.94
+    actor.add(hips)
+    for (const [name, x, y, z] of [
+      ['chest', 0, 0.38, 0],
+      ['leftFoot', 0.14, -0.86, 0], ['leftToe', 0.14, -0.91, 0.15],
+      ['rightFoot', -0.14, -0.86, 0], ['rightToe', -0.14, -0.91, 0.15]
+    ]) {
+      const joint = new T.Bone()
+      joint.name = name
+      joint.position.set(x, y, z)
+      hips.add(joint)
+    }
+    scene.add(ball, player, actor)
     // Exercise the contact term independently of the directional map.
     const frames = [], close = [], sheen = [], replay = []
     let peakHDR
@@ -426,22 +474,25 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
       const rig = createLighting(T, scene, { renderer, grass, quality, floodlights })
       for (const end of [-1, 1]) {
         player.position.set(end * 38, 0.9, 8)
+        actor.position.set(end * 38, 0, 8)
+        const key = scene.getObjectByName('Harbour key').position
+        const torso = actor.position.clone().addScaledVector(key, -1.12 / key.y)
         for (let frame = 0; frame < 8; frame++) {
           const x = end * (40 + frame * 0.18)
           camera.position.set(x, 25, 92)
           camera.lookAt(x, 0, -4.5)
           ball.position.set(x, pitch.ballRadius, -6 + frame * 1.5)
-          rig.update({ players: [{ pos: player.position }], ball: { pos: ball.position } }, 1 / 60, camera)
+          rig.update({ players: [{ id: actor.userData.playerId, pos: actor.position }], ball: { pos: ball.position } }, 1 / 60, camera)
           renderer.render(scene, camera)
           const turf = patch(end * 38, 0, -14)
           const lit = patch(x, pitch.ballRadius, ball.position.z)
-          const cast = patch(player.position.x + 0.44, 0, 7.4)
+          const cast = patch(torso.x, 0, torso.z)
           // Same pixels without the foreground objects or their shadows.
           ball.visible = player.visible = false
           rig.update({ players: [], ball: { pos: { x, y: 3, z: ball.position.z } } }, 0, camera)
           renderer.render(scene, camera)
           const ground = patch(x, pitch.ballRadius, ball.position.z)
-          const bare = patch(player.position.x + 0.44, 0, 7.4)
+          const bare = patch(torso.x, 0, torso.z)
           frames.push({ end, quality, turf: turf.mean, highlight: lit.max - ground.max,
             contact: ground.min - lit.min, cast: bare.mean - cast.mean })
           ball.visible = player.visible = true
@@ -572,7 +623,7 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
       const contact = Math.min(...group.map(s => s.contact))
       const cast = Math.min(...group.map(s => s.cast))
       t.diagnostic(JSON.stringify({ quality, end, drift, highlight, contact, cast }))
-      assert.ok(drift < 3 && highlight > 60 && contact > 15 && cast > 4)
+      assert.ok(drift < 3 && highlight > 60 && contact > 15 && cast > 10)
     }
   }
 })

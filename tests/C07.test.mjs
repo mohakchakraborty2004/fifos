@@ -536,6 +536,59 @@ const matchIntegration = {
   skip: !existsSync(new URL('../integration/simulation.mjs', import.meta.url)) && 'Match pipeline pending integration'
 }
 
+test('outfield AI yields the penalty keeper slot until the reserve takes over',
+  matchIntegration, async () => {
+    const { create, step } = await import('../integration/simulation.mjs')
+    const { substitute } = await import('../match/index.mjs')
+    for (const team of [0, 1]) for (const exhausted of [false, true]) {
+      const s = create({ clubs: ['CBA', 'VGR'], matchId: 'stand-in', seed: 42 })
+      const defending = 1 - team
+      const dismissed = s.players.find(p => p.team === defending && p.position === 'GK')
+      dismissed.red = true
+      const squad = s.personnel[defending]
+      squad.dismissed.push(dismissed.id)
+      if (exhausted) squad.used = s.competition.subs
+      const standIn = team ? 'CBA-dem' : 'VGR-blu'
+      const reserve = team ? 'CBA-nor' : 'VGR-cor'
+      s.lifecycle.started = true
+      s.phase = 'restart'
+      s.restart = { kind: 'penalty', team, pos: { x: s.attack[team] * 41.5, z: 0 } }
+      step(s, [null, null], [false, false])
+      assert.equal(s.restart.keeperId, standIn)
+      assert.equal(plan(s)[standIn], undefined)
+      const human = Object.freeze({ action: 'rush', edge: 'press' })
+      assert.equal(plan(s, { [standIn]: human })[standIn], human)
+
+      const change = substitute(s, defending, team ? 'CBA-ban' : 'VGR-ves', reserve, { dt, clubs, emit() {} })
+      assert.equal(change.ok, !exhausted)
+      if (exhausted) assert.equal(change.reason, 'subLimit')
+      const keeper = exhausted ? standIn : reserve
+      while (s.tick < 50) {
+        step(s, [null, null], [false, false])
+        if (s.tick < 49) assert.equal(s.restart.keeperId, keeper)
+        else assert.equal(s.phase, 'live')
+        const commands = plan(s)
+        assert.equal(commands[keeper], undefined)
+        if (!exhausted) assert.ok(commands[standIn], 'former keeper returns to outfield duty')
+      }
+      assert.equal(s.lastRestart.tick, 49)
+    }
+  })
+
+test('a temporary keeper can still take an explicitly nominated shootout kick', () => {
+  const s = match()
+  const [keeper, standIn] = s.players
+  keeper.red = true
+  s.phase = 'shootout'
+  s.restart = { kind: 'penalty', team: 0, pos: { x: 41.5, z: 0 },
+    takerId: standIn.id, preparedTick: s.tick - 48 }
+  const shot = plan(s)[standIn.id]
+  assert.equal(shot.action, 'shot')
+  assert.equal(shot.edge, 'release')
+  s.restart = null
+  assert.equal(plan(s)[standIn.id], undefined)
+})
+
 test('both shootout orders allow a keeper choice after selection and start fresh on a retake',
   matchIntegration, async () => {
     const { create, step } = await import('../integration/simulation.mjs')

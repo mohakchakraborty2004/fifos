@@ -1,10 +1,10 @@
-/** @typedef {import('../contracts/index.mjs').Player} Player */
+import { BODY, entry, resolveImpacts } from './impact.mjs'
+
 /** @typedef {import('../contracts/index.mjs').V2} V2 */
 /** @typedef {import('../contracts/index.mjs').V3} V3 */
 
 const BALL = 0.11
 const MASS = 0.43
-const BODY = 0.28
 const KICKS = new Set(['pass', 'driven', 'through', 'loft', 'cross', 'cutback', 'oneTwo',
   'shot', 'placed', 'power', 'chip', 'volley'])
 const clamp = x => Math.max(0, Math.min(1, x))
@@ -18,18 +18,6 @@ const fitness = p => p.balance * (0.6 + 0.4 * p.stamina)
 
 // Movement has advanced the player to the end of the tick. The ball is still at t=0.
 const at = (p, t, dt) => offset(p.pos, p.vel, (t - 1) * dt)
-
-/** First entry into a sphere in relative coordinates. Infinity means no hit. */
-function entry(x, y, z, dx, dy, dz, radius) {
-  const c = x*x + y*y + z*z - radius*radius
-  if (c <= 0) return 0
-  const b = x*dx + y*dy + z*dz
-  if (b >= 0) return Infinity
-  const discriminant = b*b - (dx*dx + dy*dy + dz*dz) * c
-  if (discriminant < 0) return Infinity
-  const t = c / (Math.sqrt(discriminant) - b)
-  return t <= 1 ? t : Infinity
-}
 
 /**
  * Sweep both ends and the side of a horizontal shin/boot capsule.
@@ -136,25 +124,20 @@ function challenge(s, ctx, p, players, c, departing) {
     team: p.team, victimId: victim?.id ?? null, pos: { x: point.x, z: point.z }, t,
     ballFirst, ballT: ballFirst ? hit.t : null, playerT: body?.t ?? null,
     speed, force, behind, reckless, dangerous }
-  return { p, victim, evidence }
+  // Preserve the victim's approach for C10's scoring-opportunity check.
+  if (victim) evidence.towardsGoal = victim.vel.x * s.attack[victim.team] > 0.5
+  const normal = distance ? { x: toOther.x/distance, z: toOther.z/distance } : axis
+  return { p, victim, evidence, normal, axis }
 }
 
 // Apply costs only after every player has planned from the same movement poses.
-function resolve(ctx, { p, victim, evidence }) {
-  const { kind, outcome, force, dangerous, pos, t } = evidence
+function commitChallenge(ctx, { p, evidence }) {
+  const { kind, outcome, force, pos, t } = evidence
   const slide = kind === 'slide'
   const recovery = (slide ? 0.95 : kind === 'shoulder' ? 0.22 : 0.32) + (outcome === 'miss' ? 0.16 : 0)
   p.recovery = Math.max(p.recovery, recovery)
+  delete p.pendingStrike
   p.balance = clamp(p.balance - (slide ? 0.36 : 0.08) - 0.14*force)
-  if (victim) {
-    const shield = ctx.commands[victim.id]?.shield ? 0.2 : 0
-    const impact = force * (1.1 - 0.35*power(victim) - shield)
-    victim.balance = clamp(victim.balance - impact)
-    if (dangerous || victim.balance < 0.35) {
-      victim.recovery = Math.max(victim.recovery, 0.25 + 0.65*impact)
-    }
-  }
-
   ctx.evidence.push(evidence)
   // B02 emits the tackle event on actual boot contact.
   if (!evidence.ballFirst) ctx.emit('tackle', { playerId: p.id, team: p.team, pos, kind, outcome, t })
@@ -242,33 +225,6 @@ function leavingPlayer(s, p, dt) {
 }
 
 /**
- * Project overlapping pairs apart in stable order. Remove only inward normal
- * velocity so players can still run alongside each other after contact.
- * @param {Player[]} players
- * @param {Record<string, import('../contracts/index.mjs').Command>} commands
- */
-function separate(players, commands) {
-  const weight = p => (1 + power(p) + fitness(p)) * (commands[p.id]?.shield ? 1.4 : 1)
-  for (let i = 0; i < players.length; i++) {
-    const a = players[i]
-    for (let j = i + 1; j < players.length; j++) {
-      const b = players[j]
-      const d = sub(b.pos, a.pos)
-      if (dot(d, d) >= 4*BODY*BODY) continue
-      const gap = length(d)
-      const n = gap ? { x: d.x/gap, z: d.z/gap } : a.facing
-      const share = weight(b)/(weight(a) + weight(b))
-      const push = Math.min(0.16, 2*BODY - gap)
-      a.pos = offset(a.pos, n, -push*share)
-      b.pos = offset(b.pos, n, push*(1-share))
-      const speed = Math.max(0, dot(sub(a.vel, b.vel), n))
-      a.vel = offset(a.vel, n, -speed*share)
-      b.vel = offset(b.vel, n, speed*(1-share))
-    }
-  }
-}
-
-/**
  * Run after movement and dedicated kick/keeper planners, before stepBall.
  * Referee evidence is geometric. Only physics confirms a touch. A null
  * victimId means no opponent was hit, even on a missed challenge.
@@ -278,11 +234,11 @@ function separate(players, commands) {
 export function planDuels(s, ctx) {
   if (s.phase !== 'live' && s.phase !== 'extra') return
   const players = s.players.filter(p => !p.red).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  const challenges = []
   if (!s.ball.heldBy) {
     const busy = new Set(ctx.contacts.map(c => c.playerId))
     const lane = releaseLane(s.ball, ctx.contacts, ctx.dt)
     const start = ctx.contacts.length
-    const challenges = []
     let header = null
     for (const p of players) {
       if (busy.has(p.id)) continue
@@ -311,10 +267,19 @@ export function planDuels(s, ctx) {
     }
     if (header) ctx.contacts.push(header.contact)
     challenges.sort((a, b) => a.evidence.t - b.evidence.t)
-    for (const attempt of challenges) resolve(ctx, attempt)
+    for (const attempt of challenges) commitChallenge(ctx, attempt)
     const planned = ctx.contacts.splice(start)
     planned.sort((a, b) => a.t - b.t)
     ctx.contacts.push(...planned)
   }
-  separate(players, ctx.commands)
+  const interrupted = resolveImpacts(s, ctx, players, challenges)
+  // C04 runs before us. Keep an earlier release, plus the attacking boot
+  // of a committed slide. Only B02 can confirm the surviving contacts.
+  for (let i = ctx.contacts.length - 1; i >= 0; i--) {
+    const c = ctx.contacts[i]
+    const hit = interrupted.get(c.playerId)
+    if (hit != null && c.t > hit && (KICKS.has(c.kind) || c.kind === 'header')) {
+      ctx.contacts.splice(i, 1)
+    }
+  }
 }

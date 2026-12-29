@@ -2338,3 +2338,44 @@ test('a late sprint cushion and a full reversal both load the opposite foot',{
     assert.ok(loaded>=3 && slip<.02)
   }
 })
+
+test('a defender assigned keeper duty braces and settles in live play and replay',()=>{
+  for (const team of [0,1]) {
+    const s=samples().live
+    const p=s.players.find(q=>q.team===team && q.position==='DF')
+    const sign=team ? -1 : 1
+    Object.assign(p,{pos:{x:-sign*52,z:0},vel:{x:0,z:0},facing:{x:sign,z:0}})
+    const acting=modelFor(p),reference=modelFor(p)
+    const matrices=m=>JOINTS.map(key=>m.joints[key].matrixWorld.toArray())
+    const frames=[]
+    try {
+      s.players=[p]
+      s.lastTouch=null
+      s.ball.pos={x:p.pos.x+sign*2,y:.6,z:1}
+      for(let i=0;i<60;i++) {
+        s.tick=i
+        s.phase=i<8?'shootout':i<22?'live':'goal'
+        s.restart=i<8?{kind:'penalty',team:1-team,keeperId:p.id,dive:sign}:null
+        s.events=i<22?[]:[{type:'goal',tick:22,team:1-team}]
+        p.keeper={mode:i<8?'set':'dive',sign,hand:{x:sign*.42,y:.8,z:sign*.8},
+          committed:{z:sign*1.72},dive:.48-Math.min(14,i-8)/60,penaltySide:sign}
+        acting.draw(s,60)
+        reference.draw(s,60,{}, {...p,position:'GK'})
+        assert.deepEqual(matrices(acting),matrices(reference))
+        frames.push({s:structuredClone(s),expected:matrices(acting)})
+      }
+      for(const row of [...frames,frames[22],frames[59]]) {
+        acting.draw(row.s,60,{replay:true},row.s.players[0])
+        assert.deepEqual(matrices(acting),row.expected)
+      }
+      delete p.keeper
+      s.tick+=15
+      s.phase='live'
+      s.events=[]
+      acting.draw(s,60)
+      reference.draw(s,60)
+      assert.deepEqual(matrices(acting),matrices(reference))
+      assert.equal(p.position,'DF')
+    } finally { acting.dispose(); reference.dispose() }
+  }
+})

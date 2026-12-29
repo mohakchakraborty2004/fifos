@@ -43,6 +43,12 @@ export function createMotion(THREE, athlete) {
   return createPlayback(athlete, () => createSolver(THREE, athlete))
 }
 
+// C08 can assign the gloves to an outfielder without changing their
+// roster position. Use the actual assignment, including penalty setup.
+function keeperRole(p,s) {
+  return p.position==='GK' || !!p.keeper || s.restart?.keeperId===p.id
+}
+
 function createSolver(THREE, { root, joints }) {
   const { hips, spine, chest, neck, head } = joints
   const rest = hips.position.clone()
@@ -176,7 +182,7 @@ function createSolver(THREE, { root, joints }) {
     // anchors on the explicit placement, even within the same phase.
     const award = previous.phase==='stoppage' && s.phase==='restart' && distance<.001 &&
       contact?.kind==='dribble' && root.position.distanceTo(s.ball.pos)<.64
-    const waiting = award || p.position==='GK' && previous.phase==='goal' && s.phase==='kickoff' && distance<.001
+    const waiting = award || keeperRole(p,s) && previous.phase==='goal' && s.phase==='kickoff' && distance<.001
     // A shootout retake repositions the keeper inside the same phase.
     // Discard the previous launch only at the actual line placement.
     const retake = s.phase==='shootout' && s.restart?.keeperId===p.id &&
@@ -298,7 +304,8 @@ function createSolver(THREE, { root, joints }) {
     // During a goal hold the player record still describes the launch,
     // including the last nonzero velocity. Use the confirmed crossing
     // to finish that motion, even on a seek into the middle of the hold.
-    const holding = p.position==='GK' && (s.phase==='goal' || s.phase==='kickoff')
+    const keeper=keeperRole(p,s)
+    const holding = keeper && (s.phase==='goal' || s.phase==='kickoff')
     if (reset || !holding) goalTick = undefined
     if (holding) {
       const event = s.events.findLast(e=>e.type==='goal' && e.tick<=s.tick)
@@ -347,7 +354,7 @@ function createSolver(THREE, { root, joints }) {
     const shuffle = smooth(Math.abs(lateral) / Math.max(1, speed))
     const duty = clamp((.665 - .355 * shuffle) * hz / Math.max(.1, speed), .1, .55)
     const range = hypot(dx,dz)
-    const cadence = p.position==='GK' ? phase : gait.cadence(p,phase,step,dt,reset,range)
+    const cadence = keeper ? phase : gait.cadence(p,phase,step,dt,reset,range)
     const matched = matchPose(root, legs, cadence, duty, lateral, forward, brake * 10, turn, dt, reset)
     const wave = cos(2 * PI * (cadence - duty * .5)) * activity
     const weight = sin(2 * PI * cadence) * activity
@@ -469,7 +476,7 @@ function createSolver(THREE, { root, joints }) {
     carry.circle(p,s.ball,yaw,front,across,s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
       s.ball.vel.x*sin(yaw)+s.ball.vel.z*cos(yaw)-forward,age,reset,dribble,kicking)
     reach.approach(p,s,yaw,front,across,spin,speed,contact,age,reset)
-    const moving = p.position!=='GK' && !hands && !header && !throwing && !p.impact
+    const moving = !keeper && !hands && !header && !throwing && !p.impact
     if (moving) gait.sample(p,s,yaw,cadence,dt,reset,activity,forward,lateral,turn,brake,range,age,contact)
     carry.backstep(p,s.ball,yaw,forward,lateral,front,across,age,reset || !moving,contact)
     if (moving && dribble && contact.named) {
@@ -555,7 +562,7 @@ function createSolver(THREE, { root, joints }) {
         (contact.named && (carry.planted===leg || (speed>3 && age>.04 &&
           (age<.11 || leg.target.y-leg.sole<.009)))))
       const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) && !replant
-      if (p.position === 'GK') gloves.brace(leg)
+      if (keeper) gloves.brace(leg)
       const settling = s.phase==='shootout' && gloves.returning && p.keeper?.mode==='set' && !p.keeper.penaltySide && !s.restart
       const resetSpeed = settling ? (leg.loaded ? 2.4 : 4.2) : 0
       const recoveryStep = gloves.recovering || landing ? 6.4 : resetSpeed
@@ -632,7 +639,7 @@ function createSolver(THREE, { root, joints }) {
 
     // Keep keeper reach and the surface-constrained fall/slide solver
     // independent of outfield upper-body phases.
-    const upright = p.position !== 'GK' && !hands && !header && !throwing &&
+    const upright = !keeper && !hands && !header && !throwing &&
       !response.slide && p.impact?.kind !== 'fall'
     if (upright) {
       duel.sample(p,s,yaw,dt,reset || !duelActive,forward,lateral,spin,phase,front,across,contact,age,kickSide)

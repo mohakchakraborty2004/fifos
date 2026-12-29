@@ -117,9 +117,7 @@ test('repeating 180 to 165 preserves confirmed poses and live ball rotation',asy
 })
 
 const url = process.env.FIFOS_QA_URL
-test('a deferred replay advances all 22 poses and panel spin without hidden draws', {
-  skip:!url && 'Requires the loopback FIFOS_QA_URL',timeout:60000
-},async t=>{
+async function openScene(t) {
   assert.ok(['127.0.0.1','localhost','[::1]'].includes(new URL(url).hostname))
   const {chromium} = await import('playwright')
   const browser = await chromium.launch({executablePath:process.env.FIFOS_QA_CHROMIUM,
@@ -133,6 +131,13 @@ test('a deferred replay advances all 22 poses and panel spin without hidden draw
     await route.fulfill({response,body:(await response.text()).replace(/<script type="module".*?<\/script>/,'')})
   })
   await page.goto(url)
+  return {page,errors}
+}
+
+test('a deferred replay advances all 22 poses and panel spin without hidden draws', {
+  skip:!url && 'Requires the loopback FIFOS_QA_URL',timeout:60000
+},async t=>{
+  const {page,errors} = await openScene(t)
   const frames = await recordMatch()
   const result = await page.evaluate(async frames=>{
     const {createScene} = await import('/integration/scene.mjs')
@@ -218,4 +223,45 @@ test('a deferred replay advances all 22 poses and panel spin without hidden draw
   assert.equal(result.beforeDraws,2)
   assert.equal(result.draws,3)
   assert.ok(result.gap<1e-6 && result.angle<1e-6)
+})
+
+test('only the current contact uses displayed ball time, including hidden replay advances',{
+  skip:!url && 'Requires the loopback FIFOS_QA_URL',timeout:60000
+},async t=>{
+  const {playDuel} = await import('../sim-qa/duel-inputs.mjs')
+  const frames = []
+  await playDuel(42,'outside',(_,s)=>{
+    if (s.tick===117 || s.tick===118) frames.push(structuredClone(s))
+  })
+  const {page,errors} = await openScene(t)
+  await page.route('**/motion/index.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
+    import {createMotion as real} from '/motion/index.mjs?real'
+    export function createMotion(...args) {
+      const motion = real(...args)
+      return {...motion,update(p,s,dt,options) {
+        window.calls.push([p.id,options?.tickFraction])
+        motion.update(p,s,dt,options)
+      }}
+    }`}))
+  const samples = await page.evaluate(async ([s,next])=>{
+    const {createScene} = await import('/integration/scene.mjs')
+    let draws = 0
+    const view = createScene(document.querySelector('canvas'),{quality:'low',onFrame(){draws++}})
+    function sample(state,ballTick,replay=false,hidden=false) {
+      window.calls = []
+      if (hidden) view.advanceReplay(state,1/20)
+      else view.draw(state,1/60,0,replay,ballTick)
+      return [draws,window.calls.length,window.calls.filter(([,fraction])=>fraction!=null)]
+    }
+    const result = [sample(s,s.tick),sample(s,s.tick-.5),sample(s,s.tick-3),
+      sample(s,undefined),sample(next,next.tick),sample(s,undefined,true,true),sample(s,undefined,true)]
+    view.dispose()
+    return result
+  },frames)
+  assert.deepEqual(errors,[])
+  const hit = frames[0].lastTouch
+  assert.ok(hit.tick===117 && hit.t<.5)
+  const end = [[hit.playerId,1]]
+  assert.deepEqual(samples,[[1,22,end],[2,22,[[hit.playerId,.5]]],[3,22,[]],
+    [4,22,[]],[5,22,[]],[5,22,end],[6,22,end]])
 })

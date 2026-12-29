@@ -1,3 +1,4 @@
+import {jointSteps} from './joint-steps.mjs'
 import {Box3,Ray,Triangle,Vector3} from 'three'
 import {playPracticeSlide} from './opening.mjs'
 import {createViews} from './skins.mjs'
@@ -5,7 +6,7 @@ import {check,dt} from './support.mjs'
 
 // Bone labels describe the strongest bind influence. All intersection tests
 // use the deformed triangles in world space, including clothing and boots.
-function skin(mesh) {
+export function skin(mesh) {
   const {position,skinWeight,skinIndex} = mesh.geometry.attributes
   const indices = mesh.geometry.index.array
   const points = Array.from({length:position.count},(_,i) => {
@@ -28,7 +29,7 @@ function skin(mesh) {
 
 const axes = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].map(a=>new Vector3(...a))
 
-function measure(slider,opponent) {
+export function measure(slider,opponent) {
   const ray = new Ray(), hit = new Vector3(), tmp = new Vector3()
   function pierces(a,b,tri) {
     ray.origin.copy(a)
@@ -135,6 +136,7 @@ export async function scanSlide(seed) {
   const views = createViews()
   const ids = ['CBA-sar','VGR-obu']
   const models = [], frames = []
+  const measureStep = jointSteps()
   let onset, recovered
   try {
     await playPracticeSlide(seed,(_,s) => {
@@ -149,13 +151,14 @@ export async function scanSlide(seed) {
       for (const model of models) model.draw(s,dt,(mesh,i) => {
         if (onset) levels[i].push(skin(mesh))
       })
+      const jointStep = measureStep(models[0].joints,s.tick)
       if (!onset) return
       const [close,broadcast] = levels
       const [a,b] = broadcast.map(mesh=>silhouette(mesh,views.camera))
       let sharedPixels = 0
       for (const pixel of a) if (b.has(pixel)) sharedPixels++
       const hipsY = models[0].joints.hips.getWorldPosition(new Vector3()).y
-      frames.push({tick:s.tick,hipsY,recovery:slider.recovery,sharedPixels,
+      frames.push({tick:s.tick,jointStep,hipsY,recovery:slider.recovery,sharedPixels,
         broadcast:measure(...broadcast),close:measure(...close)})
     })
     check(onset && recovered,'completed practice slide',{seed,onset,recovered})

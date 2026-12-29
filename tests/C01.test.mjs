@@ -457,8 +457,10 @@ for (const seat of [0, 1]) {
     assert.ok(client.receive(delta))
     assert.equal(client.receive(ready), false)
     assert.equal(client.receive(delta), false)
+    const timing = {}
     for (let frame = 0; frame < 3; frame++) {
-      const shown = client.sample(now + frame * 1000 / 60)
+      const shown = client.sample(now + frame * 1000 / 60, timing)
+      assert.equal(timing.ballTick, prepared.tick)
       assert.deepEqual(shown.ball, prepared.ball)
       assert.deepEqual(shown.players, prepared.players)
       assert.deepEqual(shown.events, prepared.events)
@@ -516,6 +518,91 @@ for (const seat of [0, 1]) {
     client.dispose()
   })
 }
+
+test('ballTick tracks the displayed ball at 60 Hz across 20 Hz updates, early arrival and contact holds', () => {
+  const { live } = samples()
+  let now = 0
+  const options = { seat: 0, send: assert.fail, now: () => now }
+  const client = createSync(options)
+  const plain = createSync(options)
+  const timing = { ballTick: -1 }
+  assert.equal(client.sample(now, timing), null)
+  assert.equal(timing.ballTick, undefined)
+  let base = null
+  for (let frame = 0; frame < 27; frame++) {
+    now = frame * 1000 / 60
+    // Deliver 612 one render early. The adaptive cursor still precedes 609,
+    // so the official contact frame must remain visible for another sample.
+    const step = frame === 11 ? 12 : frame
+    if (frame !== 12 && step % 3 === 0) {
+      live.tick = 600 + step
+      live.ball.pos.x = step / 4
+      if (step === 9) live.lastTouch = { tick: 608, playerId: live.selected[0], kind: 'kick' }
+      if (step === 18) live.ball.heldBy = live.selected[1]
+      if (step === 21) live.ball.heldBy = null
+      if (step === 24) live.phase = 'stoppage'
+      const packet = encodeSnapshot(live, base, 0, epoch + step * 1000 / 60)
+      assert.ok(client.receive(packet))
+      assert.ok(plain.receive(packet))
+      base = structuredClone(live)
+    }
+    const shown = client.sample(now, timing)
+    assert.deepEqual(shown, plain.sample(now))
+    const observed = 600 + shown.ball.pos.x * 4
+    assert.ok(Math.abs(timing.ballTick - observed) < 1e-9)
+    if (frame === 4) assert.equal(timing.ballTick, 601)
+    if (frame >= 9 && frame <= 11) assert.equal(timing.ballTick, 609)
+    if (frame === 11) assert.equal(shown.tick, 612)
+    if (frame === 12) assert.ok(Math.abs(timing.ballTick - 609.75) < 1e-9)
+    if ([18, 21, 24].includes(frame)) assert.equal(timing.ballTick, shown.tick)
+    const repeat = {}
+    assert.deepEqual(client.sample(now, repeat), shown)
+    assert.equal(repeat.ballTick, timing.ballTick)
+  }
+  client.dispose()
+  assert.equal(client.sample(now, timing), null)
+  assert.equal(timing.ballTick, undefined)
+  plain.dispose()
+})
+
+test('ballTick uses the actual frame on a pause, long gap, resync and rematch', () => {
+  const { live, load } = samples()
+  let now = 0
+  const client = createSync({ seat: 1, send: assert.fail, now: () => now })
+  const timing = {}
+  function check(state) {
+    assert.deepEqual(client.sample(now, timing), state)
+    assert.equal(timing.ballTick, state?.tick)
+  }
+  assert.ok(client.receive(full(live)))
+  const next = advance(live)
+  next.ball.pos.x++
+  now = 50
+  assert.ok(client.receive(encodeSnapshot(next, live, 0, epoch + now)))
+  const half = {}
+  assert.equal(client.sample(now + 25, half).ball.pos.x, live.ball.pos.x + 0.5)
+  assert.equal(half.ballTick, live.tick + 1.5)
+  assert.ok(client.receive({ v: 1, type: 'lobby', room: { ...load.room, phase: 'paused' } }))
+  check(next)
+  assert.ok(client.receive({ v: 1, type: 'lobby', room: { ...load.room, phase: 'live' } }))
+  now += 1000
+  const resume = advance(next)
+  resume.ball.pos.x++
+  assert.ok(client.receive(encodeSnapshot(resume, next, 0, epoch + now)))
+  check(resume)
+  const gap = advance(resume, 30)
+  gap.ball.pos.x++
+  now += 50
+  assert.ok(client.receive(encodeSnapshot(gap, null, 0, epoch + now)))
+  check(gap)
+  assert.equal(half.ballTick, live.tick + 1.5)
+  assert.ok(client.receive({ ...load, matchId: 'again' }))
+  check(null)
+  const fresh = { ...live, matchId: 'again', tick: 0 }
+  assert.ok(client.receive(full(fresh)))
+  check(fresh)
+  client.dispose()
+})
 
 test('remote playout uses monotonic ms, adapts to jitter and never delays contact or score', () => {
   const { live, goal } = samples()

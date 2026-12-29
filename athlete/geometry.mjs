@@ -8,6 +8,7 @@ import { bodyUV } from './surface.mjs'
 export function surface(THREE, joints, height, distant) {
   const positions = [], colors = [], uv = [], indices = [], weights = [], bones = []
   const seams = []
+  const flex = new Map()
   const boneIndex = new Map(Object.keys(joints).map((name, i) => [name, i]))
   const palette = new Map()
   const borders = new Map()
@@ -26,12 +27,34 @@ export function surface(THREE, joints, height, distant) {
     weights.push(1 - t, t, 0, 0)
   }
 
+  function tintVertex(p) {
+    if (p.blend) {
+      if (!palette.has(p.tint)) palette.set(p.tint, new THREE.Color(p.tint))
+      const tint = palette.get(p.tint)
+      const k = colors.length - 3
+      colors[k] += p.blend * (tint.r - colors[k])
+      colors[k + 1] += p.blend * (tint.g - colors[k + 1])
+      colors[k + 2] += p.blend * (tint.b - colors[k + 2])
+    }
+  }
+
+  // Sparse bind-space offsets grouped by driving joint. Only the depth
+  // component changes, so cuffs and contact rows can remain fixed.
+  function correction(p) {
+    if (!p.flex) return
+    const [joint, offset] = p.flex
+    if (!flex.has(joint)) flex.set(joint, [])
+    flex.get(joint).push(positions.length - 1, p.z * height, offset * height)
+  }
+
   // The MakeHuman patches share the same index and skin buffers as the kit.
   function patch({ points, triangles }, sign, bind, fit) {
     const start = positions.length / 3
     for (let i = 0; i < points.length; i += 3) {
       const p = fit(points[i] / 1e5, points[i + 1] / 1e5, points[i + 2] / 1e5)
       vertex(sign * p.x, p.y, p.z, p.color, bind, p.u, p.v, p.tile ?? 'skin', p.shade)
+      tintVertex(p)
+      correction(p)
     }
     for (let i = 0; i < triangles.length; i += 3) {
       const a = triangles[i], b = triangles[i + 1], c = triangles[i + 2]
@@ -48,7 +71,8 @@ export function surface(THREE, joints, height, distant) {
         const p = sample(i, j)
         const n = positions.length / 3
         vertex(p.x, p.y, p.z, p.color, p.bind, p.u ?? i / columns, p.v ?? j / rows,
-          shirt ? null : 'fabric', p.shade)
+          shirt ? null : (p.tile ?? 'fabric'), p.shade)
+        correction(p)
         if (!i || !j || i === columns || j === rows) {
           const key = [p.x, p.y, p.z].map(x => Math.round(x * 1e6)).join(',')
           if (!borders.has(key)) borders.set(key, [])
@@ -62,12 +86,13 @@ export function surface(THREE, joints, height, distant) {
     }
   }
 
-  function loft(center, rows, color, bind, { sides = 10, shape, tile = 'fabric', capped = true, bottom = true } = {}) {
+  function loft(center, rows, color, bind, { sides = 10, shape, fixedSides = false, skipFar, tile = 'fabric', capped = true, bottom = true } = {}) {
     const start = positions.length / 3
-    if (distant) sides = sides > 10 ? 8 : 6
+    if (distant && !fixedSides) sides = sides > 10 ? 8 : 6
     const stride = sides + 1
     for (const [j, [y, rx, rz, z = 0, x = 0]] of rows.entries()) {
-      const row = start + j * stride
+      if (distant && skipFar?.includes(j)) continue
+      const row = positions.length / 3
       for (let i = 0; i < stride; i++) {
         const angle = (i % sides / sides - .25) * 2 * Math.PI
         const dx = Math.sin(angle), dz = Math.cos(angle)
@@ -75,14 +100,7 @@ export function surface(THREE, joints, height, distant) {
         shape?.(point, dx, dz, j)
         const v = (y - rows[0][0]) / (rows.at(-1)[0] - rows[0][0])
         vertex(point.x, point.y, point.z, point.color, bind, i / sides, v, tile, point.shade)
-        if (point.blend) {
-          if (!palette.has(point.tint)) palette.set(point.tint, new THREE.Color(point.tint))
-          const tint = palette.get(point.tint)
-          const k = colors.length - 3
-          colors[k] += point.blend * (tint.r - colors[k])
-          colors[k + 1] += point.blend * (tint.g - colors[k + 1])
-          colors[k + 2] += point.blend * (tint.b - colors[k + 2])
-        }
+        tintVertex(point)
         if (j && i < sides) {
           const a = row + i, b = row + i + 1
           indices.push(a - stride, b - stride, a, a, b - stride, b)
@@ -92,9 +110,10 @@ export function surface(THREE, joints, height, distant) {
     }
     if (!capped) return
     // Duplicate the perimeter for flat end caps, keeping side normals smooth.
+    const lastRow = positions.length / 3 - stride
     for (const top of [false, true]) {
       if (!top && !bottom) continue
-      const row = start + (top ? rows.length - 1 : 0) * stride
+      const row = top ? lastRow : start
       const base = positions.length / 3
       for (let i = row; i < row + sides; i++) {
         for (const [array, size] of [[positions, 3], [colors, 3], [uv, 2], [bones, 4], [weights, 4]]) {
@@ -135,7 +154,32 @@ export function surface(THREE, joints, height, distant) {
     }
     geometry.addGroup(0, shirtStart, 0)
     geometry.addGroup(shirtStart, indices.length - shirtStart, 1)
+    geometry.correctPose = poseDriver(THREE, geometry.attributes.position, joints, flex)
     return geometry
   }
   return { loft, oval, patch, panel, finish, distant }
+}
+
+// Linear blend skinning loses radius on the outside of a bent hinge.
+// sin²(half angle) restores volume smoothly and has zero slope at rest.
+// Always start at bind depth so seeks and repeated poses are exact.
+function poseDriver(THREE, position, joints, flex) {
+  const drivers = Array.from(flex, ([joint, rows]) => ({
+    joint: joints[joint], rows: new Float32Array(rows), last: 0
+  }))
+  position.setUsage(THREE.DynamicDrawUsage)
+  return () => {
+    let changed = false
+    for (const driver of drivers) {
+      const { joint, rows } = driver
+      const amount = Math.min(.82, joint.quaternion.x ** 2)
+      if (driver.last === amount) continue
+      driver.last = amount
+      changed = true
+      for (let i = 0; i < rows.length; i += 3) {
+        position.array[rows[i]] = rows[i + 1] + rows[i + 2] * amount
+      }
+    }
+    if (changed) position.needsUpdate = true
+  }
 }

@@ -212,3 +212,146 @@ test('D02 practice broadcast shot past diving keeper seed=42', {
   assert.ok(trace.shot.tick<trace.dive && trace.dive<trace.goals[0].tick)
   assert.deepEqual(trace.score,[1,0])
 })
+
+for (const [route,miss,impact,turnover,shot,foot,dive,finish] of [
+  ['inside',120,'pressure',null,145,'L',187,197],
+  ['outside',156,null,151,157,'R',200,237],
+  ['loss',120,'stumble',150,null,null,null,null]
+]) {
+  test('D02 native 11v11 duel '+route+' seed=42',{skip:pending},async () => {
+    const {playDuel} = await import('../sim-qa/index.mjs')
+    const {createPractice} = await import('../integration/practice.mjs')
+    const replay = createPractice({seed:42})
+    const impacts = []
+    const result = await playDuel(42,route,(c,s)=>{
+      assert.equal(s.players.length,22)
+      assert.equal(s.tick,c.tick)
+      assert.equal(JSON.stringify(replay.step(structuredClone(c))),JSON.stringify(s),'input replay tick '+s.tick)
+      for (const p of s.players) if (p.impact?.tick===s.tick && p.impact.kind===impact)
+        impacts.push([p.id,s.tick])
+    })
+    const {attacker,defender,events,recovery,recovered} = result
+    assert.ok(events.some(e=>e.playerId===attacker && e.kind==='dribble' && e.tick<miss))
+    assert.ok(events.some(e=>e.playerId===defender && e.tick===miss && e.outcome==='miss'))
+    assert.equal(recovery,miss)
+    assert.equal(recovered,miss+29)
+    if (impact) {
+      const t = route==='inside' ? 134 : 132
+      for (const id of [attacker,defender]) assert.ok(impacts.some(([p,tick])=>p===id && tick===t))
+    }
+    if (turnover) assert.ok(events.some(e=>e.playerId===defender && e.tick===turnover && e.kind==='pass'))
+    const shots = events.filter(e=>e.kind==='shot' && e.playerId===attacker)
+    assert.deepEqual(shots.map(e=>[e.tick,e.foot]),shot ? [[shot,foot]] : [])
+    assert.equal(result.dive??null,dive)
+    if (finish) assert.ok(events.some(e=>e.tick===finish && (route==='inside' ?
+      e.kind==='parry' && e.playerId==='VGR-ave' : e.type==='goal' && e.playerId===attacker)))
+    assert.deepEqual(result.score,route==='outside' ? [1,0] : [0,0])
+  })
+}
+
+test('D02 load is determined before testing slip, excluding pivot and toe roll',async () => {
+  const {stances,distribution} = await import('../sim-qa/stance.mjs')
+  const foot = (tick,x,yaw=0,height=0) => ({tick,yaw,
+    heel:{x,z:0,minMm:height},fore:{x,z:.15,minMm:0}})
+  const result = stances([foot(1,0),foot(2,.012),foot(3,.024),foot(4,.3,0,15),
+    foot(5,0),foot(6,.4,.5),foot(7,0,0,10),foot(8,0)])
+  assert.deepEqual(result.windows.map(w=>w.type),['loaded','pivot','single'])
+  assert.deepEqual(result.slip,{count:1,p95:24,max:24})
+  assert.equal(result.toeOnly,2)
+  assert.deepEqual(distribution(Array.from({length:20},(_,i)=>20-i)),{count:20,p95:19,max:20})
+  assert.equal(distribution([]).p95,null)
+})
+
+test('D02 actual C16 cadence, hidden advances and paired rig observations',{skip:pending},async t => {
+  const {inspectDuel} = await import('../sim-qa/index.mjs')
+  const {tracks} = await inspectDuel(42,'outside')
+  for (const {hz,mode,frames,players,drawn,warmed} of tracks) {
+    if (mode==='pitchside') {
+      assert.equal(drawn[0],87)
+      assert.ok(drawn.every(tick=>tick%3===0))
+      assert.equal(warmed.length>0,hz===30)
+      assert.deepEqual([...new Set([...drawn,...warmed])].sort((a,b)=>a-b),
+        Array.from({length:79},(_,i)=>87+3*i))
+    }
+    assert.ok(frames.every((f,i)=>!i || f.tick>frames[i-1].tick))
+    for (const id of ['CBA-orl','VGR-hal']) {
+      const player = players[id]
+      assert.equal(player.samples,frames.length)
+      for (const level of ['close','broadcast']) {
+        const {L,R,slip,contacts} = player[level]
+        assert.ok(L.windows.length && R.windows.length && slip.count>0)
+        assert.ok(Number.isFinite(slip.p95) && slip.p95<=slip.max)
+        if (mode==='live' && hz===60 && id==='CBA-orl')
+          assert.ok(contacts.some(c=>c.tick===157 && c.foot==='R' && c.named))
+        t.diagnostic(JSON.stringify({id,level,hz,mode,slip}))
+      }
+    }
+  }
+})
+
+test('D02 fall follows player-first foul and dismissal, with official restart',{skip:pending},async () => {
+  const {inspectDuel} = await import('../sim-qa/index.mjs')
+  const {scenario:s,tracks:[live]} = await inspectDuel(42,'fall',{rates:[60]})
+  assert.ok(s.impacts.some(i=>i.playerId===s.attacker && i.tick===120 && i.kind==='fall'))
+  assert.ok(s.events.some(e=>e.tick===120 && e.playerId===s.defender && e.outcome==='playerFirst'))
+  assert.ok(s.events.some(e=>e.tick===120 && e.playerId===s.defender && e.color==='red'))
+  assert.ok(s.events.some(e=>e.tick===120 && e.restart?.kind==='direct' && e.restart.team===0))
+  assert.ok(live.frames.filter(f=>f.tick>=120).every(f=>f.players[1]===null))
+  assert.ok(live.players[s.attacker].hipsY[0]<.28)
+})
+
+test('D02 duel loss both 30 Hz phases count every loaded sample',{skip:pending},async t => {
+  const {inspectDuel} = await import('../sim-qa/index.mjs')
+  const {tracks} = await inspectDuel(42,'loss',{rates:[30],phase:'both'})
+  assert.deepEqual(tracks.map(track=>track.phase),['even','odd'])
+  for (const {phase,drawn,players,frames} of tracks) {
+    assert.deepEqual(drawn,Array.from({length:102},(_,i)=>2*i+(phase==='odd'?1:2)))
+    for (const [slot,id] of ['CBA-orl','VGR-ven'].entries()) for (const level of ['close','broadcast']) {
+      const player = players[id][level]
+      for (const side of ['L','R']) {
+        const {windows,flatSamples,loadedSamples,vertices} = player[side]
+        const flat = frames.map(f=>f.players[slot][level][side])
+          .filter(s=>Math.max(s.heel.minMm,s.fore.minMm)<=5)
+        assert.equal(flatSamples,flat.length)
+        assert.equal(windows.reduce((n,w)=>n+w.samples,0),flatSamples)
+        assert.ok(loadedSamples>0 && loadedSamples<=flatSamples)
+        const eligible = windows.filter(w=>w.type==='loaded')
+        assert.equal(loadedSamples,eligible.reduce((n,w)=>n+w.samples,0))
+        const worst = eligible.reduce((a,b)=>a.vertexMm>b.vertexMm?a:b)
+        assert.equal(worst.vertexMm,vertices.max)
+        assert.ok(Number.isFinite(vertices.p95) && worst.vertexMm+1e-8>=worst.slipMm)
+        t.diagnostic(JSON.stringify({phase,id,level,side,flatSamples,loadedSamples,vertices,worst}))
+      }
+    }
+  }
+})
+
+for (const [route,id,tick,foot,kind] of [
+  ['loss','VGR-ven',169,'L','pass'],['outside','CBA-orl',157,'R','shot']
+]) test('D02 duel '+route+'-late two-tick cut delay',{skip:pending},async t=>{
+  const {playDuel,inspectDuel} = await import('../sim-qa/index.mjs')
+  const commands = []
+  const original = await playDuel(42,route,c=>{commands[c.tick]=structuredClone(c)})
+  const late = route+'-late'
+  await playDuel(42,late,c=>{
+    const i = c.tick
+    const source = commands[i>=original.cut && i<=original.cut+22 ? i-2 : i]
+    assert.deepEqual(c,{...commands[i],move:source.move,sprint:source.sprint})
+  })
+  const {tracks} = await inspectDuel(42,late,{rates:[30,60],phase:'both'})
+  for (const {phase,hz,mode,players} of tracks) {
+    if (mode!=='live') continue
+    const {peaks,close,broadcast} = players[id]
+    assert.ok(Number.isFinite(peaks.ankleMm.ankleMm) && peaks.ankleMm.from<peaks.ankleMm.tick)
+    for (const level of [close,broadcast]) {
+      const hit = level.contacts.find(c=>c.tick===tick)
+      if (phase==='even') assert.equal(hit,undefined)
+      else {
+        assert.ok(hit?.named && hit.foot===foot && hit.kind===kind)
+        assert.ok(Number.isFinite(hit.impactGapMm) && Number.isFinite(hit.endGapMm))
+      }
+    }
+    t.diagnostic(JSON.stringify({phase,hz,id,ankle:peaks.ankleMm,rotation:peaks.angleRad,
+      contacts:[close,broadcast].map(l=>l.contacts.find(c=>c.tick===tick))}))
+  }
+})

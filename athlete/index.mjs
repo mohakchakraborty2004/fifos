@@ -69,8 +69,16 @@ export function createAthlete(THREE, { player, club, kit, texture, surface }) {
   // same skeleton, and only the active level submits its two material groups.
   const skeleton = new THREE.Skeleton(Object.values(joints))
   const distant = athleteGeometry(THREE, joints, player, kit, id === club.captain, true)
+  // Three updates local matrices before both rendering and CPU surface
+  // queries (including C06 grounding). Use the same corrected vertices.
+  class AthleteMesh extends THREE.SkinnedMesh {
+    updateMatrix() {
+      this.geometry.correctPose()
+      super.updateMatrix()
+    }
+  }
   for (const shape of [geometry, distant]) {
-    const mesh = new THREE.SkinnedMesh(shape, materials)
+    const mesh = new AthleteMesh(shape, materials)
     const far = shape === distant
     mesh.name = id + (far ? '-broadcast' : '-body')
     mesh.visible = !far

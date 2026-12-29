@@ -461,10 +461,15 @@ function render(force = false) {
     }
   }
   const replayFrame = replay.sample(now,scene.advanceReplay)
-  const frame = replayFrame ?? sync?.sample(now) ?? latest
+  // A sync sample may display an earlier ball than its authoritative tick.
+  // Local and replay states already contain the confirmed endpoint.
+  const timing = {}
+  const sampled = replayFrame ? null : sync?.sample(now,timing)
+  const frame = replayFrame ?? sampled ?? latest
+  const ballTick = sampled ? timing.ballTick : frame.tick
   if (!replayFrame && document.activeElement === element('skip')) focusField()
   element('skip').hidden = !replayFrame
-  scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat,replayFrame !== null)
+  scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat,replayFrame !== null,ballTick)
   lastFrame = now
   const summaryRoot = !local && latest.phase === 'fulltime'
     ? element('lobby').querySelector('[data-match-summary]') : undefined

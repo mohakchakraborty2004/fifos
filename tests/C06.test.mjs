@@ -981,6 +981,8 @@ test('practice slide keeps the contact, clears the standing player and rises ove
       const y = joints.hips.position.y
       r.model.draw(state,hz,{replay:true},p)
       if (s.tick === 95 || s.tick === 96) {
+        assert.equal(p.impact.kind,'pressure')
+        assert.ok(joints.hips.position.y<.83,'load the brace before leaving the feet')
         for (const mesh of surfaces(root)) {
           const gap = skinGap(mesh,['rightFoot','rightToe'],vector().copy(state.ball.pos))-.11
           assert.ok(gap > 0,'free boot entered the blocked ball before the slide')
@@ -992,6 +994,7 @@ test('practice slide keeps the contact, clears the standing player and rises ove
       close(root.position.x,p.pos.x)
       close(root.position.z,p.pos.z)
       if (s.tick === 97) {
+        assert.ok(hip.y<.84,'retain the brace through contact')
         assert.equal(state.lastTouch.kind,'slide')
         const point = vector().copy(state.lastTouch.pos)
         for (const mesh of surfaces(root)) {
@@ -1179,5 +1182,339 @@ test('rear reception clears both boots and transfers to the named through-pass f
     })
     for (const {hz,odd,hits} of tracks)
       assert.deepEqual(hits,hz===30 ? (odd ? [33,45] : [44]) : [33,44,45])
+  }
+})
+
+test('mirrored receipt, planted cut, missed challenge and release use both shoulders and gaze', async t => {
+  const {matchFactory} = await import('../sim-qa/match.mjs')
+  const {place,launch,xy,xyz} = await import('../sim-qa/support.mjs')
+  const make = await matchFactory(42)
+  for (const dir of [-1,1]) {
+    const {s,runner,marker,tick} = make()
+    place(runner,0,0)
+    place(marker,3.9,1.3*dir)
+    launch(s,xyz(3.35,.11,.14*dir),xyz(-8,0,0))
+    const attacker = modelFor(runner), defender = modelFor(marker)
+    t.after(()=>{attacker.dispose(); defender.dispose()})
+    const poses = [], frames = []
+    for (let i=1;i<=95;i++) {
+      const move = i<=23 ? xy(.24) : i<=42 ? xy(.82,.36*dir) : i<=68 ? xy(.16,-.95*dir) : xy(.9)
+      tick({move,aim:xy(1,-.03*dir),sprint:i>=25,action:i===78?'pass':'none',
+        edge:i===78?'release':'hold',held:.32},
+      {move:i<40?xy(-.45,-.08*dir):xy(-.25,-.68*dir),aim:xy(-1),
+        action:i===51?'tackle':'contain',edge:i===51?'press':'hold'})
+      frames.push(structuredClone(s))
+      attacker.draw(s,60,{replay:true},runner)
+      defender.draw(s,60,{replay:true},marker)
+      const a=attacker.joints,b=defender.joints
+      poses.push(anglesOf(b))
+      if (i===20) {
+        assert.equal(s.lastTouch.playerId,runner.id)
+        assert.ok(Math.abs(a.leftShoulder.rotation.z)+Math.abs(a.rightShoulder.rotation.z)>.08)
+        assert.ok(a.head.rotation.x>.19)
+      }
+      if (i===40) assert.ok(b.hips.position.y < .49*clubs[1].players.find(q=>q.id===marker.id).height)
+      if (i===51) assert.ok(s.events.some(e=>e.tick===51 && e.outcome==='miss'))
+      if (i===78) assert.equal(s.lastTouch.kind,'pass')
+      for (const j of [a,b]) for (const side of ['left','right']) {
+        const elbow = j[side+'ForeArm'].rotation.x
+        assert.ok(elbow<0 && elbow>=-2.28)
+      }
+    }
+    assert.ok(angularStep(poses[57],poses[81])>.35)
+    for (const i of [60,38,51,77,94]) {
+      const frame=frames[i]
+      defender.draw(frame,60,{replay:true},frame.players.find(p=>p.id===marker.id))
+      close(angularStep(poses[i],anglesOf(defender.joints)),0)
+    }
+  }
+})
+
+test('slide and fall preserve arm momentum on entry, seek and restart', {
+  skip:!existsSync(new URL('../sim-qa/duel-inputs.mjs',import.meta.url))
+},async t => {
+  const {playDuel} = await import('../sim-qa/duel-inputs.mjs')
+  const {playPracticeSlide} = await import('../sim-qa/opening.mjs')
+  for (const [kind,id,onset] of [['slide','CBA-sar',97],['fall','CBA-orl',120]]) {
+    const frames = []
+    const record = (_,s)=>{if (s.tick<=onset+60) frames.push(structuredClone(s))}
+    if (kind==='slide') await playPracticeSlide(42,record)
+    else await playDuel(42,'fall',record)
+    const actor = s=>s.players.find(p=>p.id===id)
+    const names = ['leftArm','leftForeArm','leftHand','rightArm','rightForeArm','rightHand']
+    for (const rate of [30,60,120]) {
+      const m = modelFor(actor(frames[0]))
+      t.after(()=>m.dispose())
+      const pose = ()=>names.map(k=>m.joints[k].getWorldPosition(vector()))
+      const cache = []
+      let step=0, angle=0
+      for (const s of frames) {
+        const elapsed = rate===30 ? 2 : 1
+        if ((s.tick-onset)%elapsed) continue
+        const old = pose()
+        const previous = names.map(k=>m.joints[k].quaternion.clone())
+        m.draw(s,rate,{replay:true},actor(s))
+        close(m.root.position.x,actor(s).pos.x)
+        close(m.root.position.z,actor(s).pos.z)
+        if (s.tick<onset || s.tick>onset+7) continue
+        const positions = pose()
+        cache.push({s,positions})
+        for (const [i,k] of names.entries()) {
+          if (s.tick===onset) assert.ok(positions[i].distanceTo(old[i])/elapsed < .15)
+          step = Math.max(step,positions[i].distanceTo(old[i])/elapsed)
+          angle = Math.max(angle,previous[i].angleTo(m.joints[k].quaternion)/elapsed)
+        }
+      }
+      t.diagnostic(kind+' '+rate+' Hz arm step '+step.toFixed(3)+' m / '+angle.toFixed(3)+' rad')
+      assert.ok(step<.26 && angle<.5)
+      for (const {s,positions} of cache.reverse()) {
+        m.draw(s,rate,{replay:true},actor(s))
+        pose().forEach((v,i)=>close(v.distanceTo(positions[i]),0))
+      }
+      const restart = frames.find(s=>s.events.some(e=>e.tick===s.tick && e.type==='restart' && e.reason==='ready'))
+      if (restart) {
+        const fresh = modelFor(actor(restart))
+        t.after(()=>fresh.dispose())
+        fresh.draw(restart,rate,{},actor(restart))
+        m.draw(frames[restart.tick-2],rate,{},actor(frames[restart.tick-2]))
+        m.draw(restart,rate,{},actor(restart))
+        close(angularStep(anglesOf(m.joints),anglesOf(fresh.joints)),0)
+      }
+    }
+  }
+})
+
+test('11v11 cuts keep the support fixed and reach the accepted tangent on either side', {
+  skip:!existsSync(new URL('../sim-qa/duel.mjs',import.meta.url))
+},async t => {
+  const {scanDuel} = await import('../sim-qa/duel.mjs')
+  const {stances} = await import('../sim-qa/stance.mjs')
+  for (const route of ['inside','loss','outside']) {
+    const {tracks} = await scanDuel(42,route,{rates:[30,60,120]})
+    for (const track of tracks) {
+      const live = track.mode==='live'
+      for (const player of Object.values(track.players)) {
+        if (!player.samples) continue
+        for (const level of [player.close,player.broadcast]) {
+          const label = route+' '+track.hz+' '+track.mode
+          assert.ok(level.slip.count>=2 && level.slip.max<20,label+' stance')
+          if (live) {
+            assert.ok(level.air.every(run=>run.end-run.start<=6),label+' flight')
+            for (const hit of level.contacts) {
+              assert.ok(Math.abs(hit.impactGapMm)<10 && hit.pointMm<10,label+' contact '+hit.tick)
+            }
+          }
+          // Impact at t<1 and the ball endpoint are distinct samples.
+          assert.ok(level.overlaps.every(o=>o.confirmed || o.mm<5),label+' loose ball')
+        }
+      }
+      // Repeat the independent 5 mm load classification with one more
+      // millimetre of heel and forefoot clearance on approach.
+      if (live) for (const i of [0,1]) for (const side of ['L','R']) {
+        for (const level of ['close','broadcast']) {
+          const samples = track.frames.map(({tick,players})=>{
+            const {heel,fore,yaw} = players[i][level][side]
+            return {tick,yaw,heel:{...heel,minMm:heel.minMm-1},fore:{...fore,minMm:fore.minMm-1}}
+          })
+          const measured = stances(samples)
+          assert.ok(measured.slip.max<20)
+        }
+      }
+      if (route==='loss' && live) {
+        const [carrier,challenger] = track.frames.find(f=>f.tick===138).players
+        assert.ok(carrier.forwardLean-challenger.forwardLean>16)
+        assert.ok(carrier.hipsY-challenger.hipsY>.065)
+      }
+      if (live && track.hz===60) {
+        const touches = Object.values(track.players).flatMap(p=>p.close.contacts)
+        const lead = touches.find(c=>c.tick===({inside:145,loss:150,outside:151})[route])
+        assert.equal(lead?.foot,'L')
+        t.diagnostic(route+' named L gap '+lead.impactGapMm.toFixed(2)+' mm, end '+lead.endGapMm.toFixed(2)+' mm')
+      }
+    }
+  }
+})
+
+test('both 30 Hz phases preserve the loaded support and delayed turn contacts', {
+  skip:!existsSync(new URL('../sim-qa/duel.mjs',import.meta.url))
+},async t => {
+  const {scanDuel} = await import('../sim-qa/duel.mjs')
+  const loss = await scanDuel(42,'loss',{rates:[30],phase:'both'})
+  if (!loss.tracks[0].phase) return t.skip('requires D02 draw phase support')
+  assert.deepEqual(loss.tracks.map(track=>track.phase),['even','odd'])
+  for (const {players,phase} of loss.tracks) {
+    for (const level of ['close','broadcast']) {
+      const foot = players['VGR-ven'][level].R
+      const plant = foot.windows.find(w=>w.start<=(phase==="odd" ? 135 : 140) && w.end>=160)
+      assert.ok(plant?.type==='loaded' && plant.vertexMm<1e-3)
+    }
+  }
+  for (const [route,id,tick,foot] of [
+    ['loss-late','VGR-ven',169,'L'], ['outside-late','CBA-orl',157,'R']
+  ]) {
+    const {tracks} = await scanDuel(42,route,{phase:'both'})
+    for (const track of tracks) {
+      const p = track.players[id]
+      const live = track.mode==='live'
+      for (const level of [p.close,p.broadcast]) {
+        assert.ok(level.slip.count>=2 && level.slip.max<20)
+        const hit = level.contacts.find(c=>c.tick===tick)
+        if (!live || track.phase==='even') continue
+        assert.equal(hit?.foot,foot)
+        assert.ok(Math.abs(hit.impactGapMm)<10 && hit.pointMm<10)
+        assert.ok(hit.endGapMm>0)
+      }
+      if (!live) continue
+      const i = Object.keys(track.players).indexOf(id)
+      const steps = track.frames.filter(f=>f.tick>=146 && f.tick<=tick+1)
+        .map(f=>f.players[i].jointStep)
+      for (const s of steps) {
+        const elapsed = s.tick-s.from
+        assert.ok(s.ankleMm<=250.01*elapsed,route+' ankle '+s.tick)
+        assert.ok(s.angleRad<.8*elapsed,route+' angle '+s.tick)
+      }
+    }
+  }
+})
+
+test('turn release and incoming pass acquisition keep adjacent joints continuous', {
+  skip:!existsSync(new URL('../sim-qa/duel.mjs',import.meta.url))
+},async () => {
+  const {scanDuel} = await import('../sim-qa/duel.mjs')
+  for (const [route,centre] of [['outside',141],['fall',113]]) {
+    const {tracks} = await scanDuel(42,route,{phase:'both',rates:[30,60,120]})
+    for (const track of tracks) {
+      if (track.mode!=='live') continue
+      for (const frame of track.frames) {
+        if (Math.abs(frame.tick-centre)>1) continue
+        const step = frame.players[0].jointStep
+        const elapsed = frame.tick-step.from
+        const limit = route==='fall' ? .23 : .105
+        assert.ok(step.distanceMm<1000*elapsed*(limit+.08))
+        assert.ok(step.angleRad<.5*elapsed && step.hipVerticalMm<35*elapsed)
+        if (step.ankleMm!==undefined) assert.ok(step.ankleMm<1000*elapsed*limit)
+      }
+      if (route==='fall' && track.phase!=='odd') {
+        for (const level of ['close','broadcast']) {
+          const hit = track.players['CBA-orl'][level].contacts.find(c=>c.tick===114)
+          assert.ok(Math.abs(hit.impactGapMm)<10 && hit.pointMm<10)
+        }
+      }
+    }
+  }
+})
+
+test('a timed boot yields after the tangent, including retries, seek and the next step', {
+  skip:!existsSync(new URL('../sim-qa/duel-inputs.mjs',import.meta.url))
+},async t => {
+  const {playDuel} = await import('../sim-qa/duel-inputs.mjs')
+  const frames = []
+  await playDuel(42,'outside',(_,s)=>{
+    if (s.tick<=120) frames[s.tick] = structuredClone(s)
+  })
+  for (const [id,tick,side] of [['CBA-sar',44,'right'],['CBA-orl',117,'left']]) {
+    const s = frames[tick], hit = s.lastTouch
+    const actor = frame => frame.players.find(p=>p.id===id)
+    assert.equal(hit.tick,tick)
+    const hold = side==='left' ? 'rightFoot' : 'leftFoot'
+    for (const replay of [false,true]) for (const hz of [30,60,120]) {
+      const dt = hz===30 ? 2 : 1
+      const model = modelFor(actor(s))
+      const {joints,root} = model
+      const pose = ()=>Object.values(joints).flatMap(j=>j.matrixWorld.toArray())
+      const at = part=>joints[part].getWorldPosition(vector())
+      const draw = (frame,tickFraction)=>model.draw(frame,hz,{tickFraction,replay},actor(frame))
+      for (let k=dt===1 || tick%2 ? 1 : 2;k<tick;k+=dt) draw(frames[k],1)
+      const before = at(side+'Foot')
+      draw(s,hit.t)
+      const contactPose = pose(), support = at(hold)
+      for (const mesh of surfaces(root)) {
+        assert.ok(bootDistance(mesh,side,hit.contactPoint)<.001)
+        close(bootDistance(mesh,side,hit.pos),.11,.001)
+      }
+      draw(s,undefined)
+      assert.deepEqual(pose(),contactPose)
+      for (const fraction of [-1,1.1,NaN]) {
+        draw(s,fraction)
+        assert.deepEqual(pose(),contactPose)
+      }
+      let last = at(side+'Foot')
+      for (const u of [.25,.5,.75,1]) {
+        const sample = u===1 ? s : structuredClone(s)
+        if (u!==1) sample.ball.pos = vector().copy(hit.pos).lerp(s.ball.pos,u)
+        draw(sample,hit.t+u*(1-hit.t))
+        const ankle = at(side+'Foot')
+        close(at(hold).distanceTo(support),0)
+        assert.ok(ankle.distanceTo(last)<.027)
+        last = ankle
+      }
+      draw(s,1)
+      const endPose = pose()
+      assert.notDeepEqual(endPose,contactPose)
+      assert.ok(last.distanceTo(before)<.25*dt)
+      for (const mesh of surfaces(root)) {
+        const gap = bootDistance(mesh,side,s.ball.pos)-.11
+        assert.ok(gap>=-1e-5 && gap<.01,id+' endpoint gap '+gap)
+      }
+      draw(s,1)
+      assert.deepEqual(pose(),endPose)
+      draw(s,hit.t)
+      assert.deepEqual(pose(),contactPose)
+      draw(s,1)
+      assert.deepEqual(pose(),endPose)
+      const old = anglesOf(joints)
+      draw(frames[tick+dt],1)
+      const next = pose()
+      assert.ok(angularStep(old,anglesOf(joints))<.55*dt)
+      assert.ok(at(side+'Foot').distanceTo(last)<.25*dt)
+      if (replay) {
+        draw(s,1)
+        assert.deepEqual(pose(),endPose)
+        draw(frames[tick+dt],1)
+        assert.deepEqual(pose(),next)
+      }
+      model.dispose()
+    }
+  }
+})
+
+test('slide starts from the loaded sole, rolls off and folds behind the leading leg', async t=>{
+  const {playPracticeSlide} = await import('../sim-qa/opening.mjs')
+  const {bootGeometry} = await import('../sim-qa/boot-contacts.mjs')
+  const frames = []
+  await playPracticeSlide(42,(_,s)=>{
+    if (s.tick<=154) frames.push(structuredClone(s))
+  })
+  for (const [hz,phase] of [[30,0],[30,1],[60,0],[120,0]]) {
+    const actor = s=>s.players.find(p=>p.id==='CBA-sar')
+    const m = modelFor(actor(frames[0]))
+    const boots = surfaces(m.root).map(mesh=>bootGeometry(mesh,'left'))
+    let worst = 0, release = 0
+    for (const s of frames) {
+      if (hz===30 && s.tick%2!==phase) continue
+      m.draw(s,hz,{tickFraction:1,replay:true},actor(s))
+      if (s.tick<93 || s.tick>104) continue
+      for (const boot of boots) {
+        boot.draw()
+        const points = boot.points()
+        if (!boot.anchor) boot.anchor = points.map(v=>v.clone())
+        if (s.tick<=97) {
+          close(boot.clearanceMm(),0,.5)
+          for (const [i,v] of points.entries()) {
+            const a = boot.anchor[i]
+            worst = Math.max(worst,Math.hypot(v.x-a.x,v.z-a.z))
+          }
+        }
+        if (s.tick===98) {
+          const foot = m.joints.leftFoot.getWorldPosition(vector())
+          const base = m.joints.leftFoot.position.length()
+          assert.ok(foot.y>.045*(base/.235)+.008)
+        }
+        if (s.tick>=99) release = Math.max(release,boot.clearanceMm())
+      }
+    }
+    t.diagnostic(hz+' Hz phase '+phase+' support drift '+(worst*1000).toFixed(3)+' mm, clearance '+release.toFixed(1)+' mm')
+    assert.ok(worst<.001 && release>50)
+    m.dispose()
   }
 })

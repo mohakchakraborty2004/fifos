@@ -1,6 +1,6 @@
 # FIFOS 1.0 integration board
 
-**Release held for review.** See the [clock and restart corrections](#clock-and-restart-corrections) following `c6e3fd9`. The [heartbeat and local play corrections](#heartbeat-and-local-play) follow the [room recovery update](#room-recovery-update) at `d6816a5`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
+**Release held for review.** See [penalties and restarts](#penalty-choices-throw-entry-and-late-goal-kicks) and [duel and contact timing](#duel-and-contact-timing) for the corrections after `eb5ccfb`. Earlier evidence includes the [clock and restart corrections](#clock-and-restart-corrections) following `c6e3fd9`. The [heartbeat and local play corrections](#heartbeat-and-local-play) follow the [room recovery update](#room-recovery-update) at `d6816a5`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
 
 The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix below. Each owner supplies the listed directory and `tests/ID.test.mjs`. Ready for integration means an owner revision is available for integrated checks, including those already in the tree. Verified applies only to the acceptance evidence listed. A module smoke alone does not qualify.
 
@@ -16,18 +16,18 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
 | B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 5fffc81 monotonic budgets, 395d011 Harbour, 0e31428 bounded movement, f9d4187 accepted tactics only, 030c00b heartbeat, 1cf9f44 overlapping resume and paired history |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 257f754 compact recovery, d0ef9b6 reconnect labels, 703db3e Harbour, 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
-| B07 | lighting | 53fb93e0 | B01 | verified | 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
+| B07 | lighting | 53fb93e0 | B01 | verified | 9179db7 High athlete occlusion, 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
 | B08 | stadium | c860cc09 | B01–02 | verified | 6aa1582 supporter groups and reactions, connected nets, real goal tail seeks and kickoff reset |
-| B09 | identity | 93180a53 | A03 | verified | a6213a6 22 players shared fabric maps, one disposal per map |
-| B10 | athlete | f0f526a5 | A03 B09 | verified | cc9bac9 close hair over 46f4e9d, 184 roster entries and near/far transitions checked |
+| B09 | identity | 93180a53 | A03 | verified | 42865dd bindings and seams, 22 players shared fabric maps, one disposal per map |
+| B10 | athlete | f0f526a5 | A03 B09 | verified | d6984ae faces, sleeves and boots after 1509ffc, cc9bac9 close hair over 46f4e9d, 184 roster entries and near/far transitions checked |
 | B11 | camera | 09dac2c5 | A01 B01 B07 B08 | verified | ef1a13b live framing with c3559a2 Pitchside, control and strict tests |
 | B12 | match | b8591aa0 | A03 C10 C11 | verified | 6940bca period-end cards, eligibility and stats, d528248 control-share audit |
-| C01 | sync | a148b098 | B03 B05 | verified | a520e92 restart placement, fd5072e bounded presentation, delayed replay and predicted impacts |
+| C01 | sync | a148b098 | B03 B05 | verified | d6c56b8 displayed ball timing, a520e92 restart placement, fd5072e bounded presentation, delayed replay and predicted impacts |
 | C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e real retries through heartbeat detection, old tab and expiry isolated from local play |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | e4f0ae8 shared charge transfer and linear chip, both seats checked |
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
-| C06 | motion | 1057dae0 | B03 B10 | verified | 4a09a4a after 71f2ae8 and 9fa66c5. Live and replay support, through pass and slide checked. Tick 44 endpoint limitation below |
+| C06 | motion | 1057dae0 | B03 B10 | verified | ae4e477 over 1efa546. Confirmed contact timing, dual-level slide, stance and replay checks. Manual penalty glove gaps remain |
 | C07 | tactics | 9fc7342a | C13 B03 C12 | verified | 7ca6749 live Q runs, nominated keeper included, AI shootout complete |
 | C08 | keeper | 5089bfa9 | B02–03 | verified | 643bcd8 penalty direction through contact, 0285072 tests on 2ca5090 receding rebound and real penalty checks |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
@@ -40,7 +40,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C16 | replay | e6a84264 | B12 C01 | verified | 44571e5 confirmed poses through missed frames, 22 rigs and ball matched |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | verified | 639d1ae live substitution and reload at 0a6d17f, HT Escape and kickoff checked at 628540b |
 | D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 93114b9 evidence, all five open-play profiles passed at 4cb5116 |
-| D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | e405682 includes live and Pitchside support diagnostics, verified on both seeds and detail levels |
+| D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 5432974 adds live duels, delayed inputs and Pitchside support diagnostics, verified on both seeds and detail levels |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | verified | 0d44373 matched capture driver, support comparison delivered at 1ed76f1 |
 | D04 | perf | cbdc3a77 | A02 B05 D01 | verified | 3cf6c51 profiling harness, paired High and Auto on software, hardware unverified |
 | D05 | distribution | 49601609 | D01–04 | verified | e453fab performance notes, deterministic 221-file unpack and both browser seats checked on 41b4a8a |
@@ -249,7 +249,7 @@ The candidate retained all 13 confirmed dribble and cutback events per seed, a g
 
 **Contact measurements.** The worst measured gap between the sampled boot surface and the sphere at the confirmed impact centre was 8.30 mm. The largest distance to the recorded surface point was 8.42 mm. A separate estimate interpolates boot vertices linearly at the fractional impact time. At 158 the sampled gap was zero on both pins while the estimate changed from +115.03 mm on the comparison to +23.89 mm on the candidate. The largest absolute estimate on the candidate was 28.07 mm at 305.
 
-At 44 Sarlo's right boot met the recorded impact centre at exactly one radius. At the end of that tick the moving ball intersected the boot by 49.46 mm. The dribble carried no foot label. At 45 the through pass explicitly named the left boot and the sampled sphere gaps were 0 mm Close and 8.13 mm Broadcast. The tick-end overlap remains a visual limitation. D02 reported no remaining motion blocker.
+At 44 Sarlo's right boot met the recorded impact centre at exactly one radius. At the end of that tick the moving ball intersected the boot by 49.46 mm. The dribble carried no foot label. At 45 the through pass explicitly named the left boot and the sampled sphere gaps were 0 mm Close and 8.13 mm Broadcast. This measurement predates the [endpoint correction](#duel-and-contact-timing). D02 reported no remaining motion blocker.
 
 ### Close view checks
 
@@ -363,3 +363,18 @@ Six integration checks reproduced the three review failures on both sides of `eb
 - Throws from 52.4 m and 52.499 m entered the field before leaving over the goal line. The official awarded one goal kick or corner according to direction. An outward throw from the exact corner never entered and was retaken.
 - A connected keeper retained the charge through a delay signal at 481. Either side could hand off to AI at 482 or 780 for one loft. A human pass at 780 also worked. The original deadline at 781 still awarded the opposing corner.
 - A guest who scrolled to Ready at 480×270 previously saw the reconnect timer 128 pixels above the viewport. The timer appeared at y=93 after the fix. Screenshots of the wordmark matched with or without the underlying HUD. Live, paused and paired lobby blackouts recovered without a socket close event. The active peer retained its controls and countdown. Field focus and acknowledged input returned after resume.
+
+## Duel and contact timing
+
+The presentation comparison keeps B03 movement, C05 impacts, B02 flight and the camera settings fixed. The visual changes use B10 `d6984ae` for boot shape, hair, faces and clothing, B09 `42865dd` for fabric detail, B07 `9179db7` for High self-occlusion, C06 `ae4e477` for pose and contact timing, C01 `d6c56b8` for the displayed ball time and D02 `5432974` for diagnostics. The shirt surface is shared across the scene. The rig still has 21 joints. Automatic selects Low on software rendering and narrow screens. The separate experimental turf shader and alternate movement physics are excluded.
+
+**State parity.** With identical commands, all 2,294 serialized match states across eight runs matched the corrected gameplay commit `2fc68a1` byte for byte before and after the visual changes. The runs were inside, loss, outside, fall, slide, cutback, goal and parry. The earlier capture control used `c6e3fd9`. Compared with that control, 2,114 states gained only the inactive `keeper.penaltySide` value of zero. The trajectories, decisions, events and scores in these traces did not change.
+
+**Checks and scope.**
+
+- The [D02 commands](../sim-qa/README.md) exercise all 22 players. Inside included reception at 116, a miss at 120, shot at 145 and parry at 197. Outside reached goal at 237 and net at 248. The practice slide had no detected mesh crossings from 97 through recovery at 154. The separate free-kick placement is an authoritative reset.
+- Across the default duel scans at 30, 60 and 120 Hz, loaded stance slip was below 0.001 mm at p95 with a worst measured 9.28 mm. These figures apply to the diagnostic's loaded, non-pivot windows. The cutback drill on seeds 42 and 20260054 recorded 13 contacts apiece and goal at 415. The largest sampled impact gap was below 0.001 mm at both detail levels. Longest measured airborne intervals in the carry were 83 ms live and 100 ms in the 30 Hz Pitchside sequence.
+- Impact and tick-end measurements use different times. In actual Low and High WebGL draws, the nearest boot triangle cleared the moving ball by 0.55 mm at tick 44 and 2.34 mm at 117. Both detail levels agreed. Seeking from 117 to 120 and back restored the same pose. Hidden advances update each rig once without drawing. C01 passes the displayed time separately so a delayed ball does not take a newer touch's endpoint correction.
+- **Known visual limitation.** In a seed 42 manually committed penalty save, the nearest weighted glove vertex can miss the displayed ball. A 20 Hz snapshot stream drawn at 60 Hz in Low Chromium gave both seats the same result. For a shot with aim Z of +0.8 toward the home keeper, the measured gap at tick 42 was 530 mm to the recorded impact sphere and 616 mm to the displayed ball. This is a skinning and timing discrepancy. The server adjudicates the actual goalkeeper contact and the client never moves the ball to match a pose.
+
+**Joint verification.** The Node 22 run with two workers, strict C05 and D02, real C02 timing and Chromium for the lobby passed 899 tests with no failures. The 45 opt-ins were 22 browser integration checks, 14 D01 profiles, five distribution checks and four module graphics checks. A separate Chromium loopback run passed 23/23 including the 22 integration opt-ins and the ordinary replay seek check. The compact rematch votes took 826 ms, and the 22-player deferred replay had zero measured pose and spin differences. These software tests do not establish hardware frame rates or internet performance.

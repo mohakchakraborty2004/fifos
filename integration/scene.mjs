@@ -78,14 +78,20 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     submitted = 0
     return now >= nextFrame
   }
-  function updateModels(s,dt,options) {
+  function updateModels(s,dt,options,ballTick) {
+    const touch = s.lastTouch
+    const fraction = ballTick - (s.tick - 1)
+    const timed = touch?.tick === s.tick && Number.isFinite(touch.t) &&
+      touch.t >= 0 && touch.t <= 1 && Number.isFinite(ballTick) &&
+      fraction >= touch.t && fraction <= 1
+    const contactOptions = timed ? {...options,tickFraction:fraction} : options
     prepare(s.clubs)
     if (s.players.length) surface ??= kitSurface(THREE)
     for (const id of models.keys()) if (!s.players.some(p => p.id === id && !p.red)) remove(id)
     for (const p of s.players) {
       if (p.red) continue
       if (!models.has(p.id)) add(p)
-      models.get(p.id).motion.update(p,s,dt,options)
+      models.get(p.id).motion.update(p,s,dt,p.id===touch?.playerId ? contactOptions : options)
     }
     ball.update(s,dt,options)
   }
@@ -93,11 +99,11 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
   // C16 keys its confirmed-frame cursor by this closure. Replacement scenes
   // have empty histories and need their own cursor, including on a rewind.
   function advanceReplay(s,dt) {
-    if (!disposed) updateModels(s,dt,replayOptions)
+    if (!disposed) updateModels(s,dt,replayOptions,s.tick)
   }
 
-  function draw(s,dt,seat,replayActive = false) {
-    updateModels(s,dt,replayActive ? replayOptions : undefined)
+  function draw(s,dt,seat,replayActive = false,ballTick = replayActive ? s.tick : undefined) {
+    updateModels(s,dt,replayActive ? replayOptions : undefined,ballTick)
     broadcast.update(s,dt,seat)
     const close = replayActive && replayAngle === 'pitchside' && !reducedMotion
     if (close) {

@@ -3,6 +3,13 @@ const slots = { skin: 0, hair: 1, boot: 2, fabric: 3 }
 const cache = new WeakMap()
 
 export function bodyUV(uv, tile, u, v) {
+  // Reserve a narrow strip at the fabric tile edge for the turned cuff.
+  // Non-sleeve fabric stays clear of that stitch line and its mip footprint.
+  if (tile === 'sleeve' || tile === 'fabric') {
+    const y = tile === 'sleeve' ? 132 + 115 * v : 156 + 91 * v
+    uv.push(.5375 + .425 * u, y / 256)
+    return
+  }
   const index = slots[tile]
   uv.push((index % 2 + .075 + .85 * u) / 2, ((index >> 1) + .075 + .85 * v) / 2)
 }
@@ -33,6 +40,12 @@ function maps(THREE, shirt) {
       } else {
         height[i] = .095 * Math.cos((x + y) * phase * 32) * Math.sin((x - y) * phase * 16)
         finish = 236 + grain * 20
+        if (!shirt && y >= 142 && y <= 145) {
+          // Paired runs of thread only affect relief and roughness.
+          const thread = .5 + .5 * Math.cos(x * phase * 25)
+          height[i] += (y === 143 || y === 144 ? .25 : -.1) * thread
+          finish -= 22 * thread
+        }
       }
       roughness.set([255, finish, 255, 255], i * 4)
     }

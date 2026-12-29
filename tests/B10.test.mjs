@@ -187,6 +187,41 @@ test('sleeves and shorts stay joined through a bent sprint pose at both distance
   dispose()
 })
 
+test('hinge corrections follow either stride, restore exactly and leave contact anchors fixed', () => {
+  const player = home.players.find(p => p.position === 'FW')
+  const { root, joints, dispose } = createAthlete(THREE, { player, club: home })
+  const buffers = root.levels.map(({ object }) => object.geometry.attributes.position)
+  const rest = buffers.map(p => p.array.slice())
+  const anchors = Object.values(joints).map(j => j.position.clone())
+  for (const [side, sign] of [['left', 1], ['right', -1]]) {
+    const pose = [side + 'Arm', side + 'ForeArm', side + 'UpLeg', side + 'Leg']
+    const set = scale => {
+      pose.forEach((name, i) => { joints[name].rotation.x = [.95, -1.32, -1.2, 1.65][i] * scale })
+      root.updateMatrixWorld(true)
+    }
+    set(1)
+    for (const [level, p] of buffers.entries()) {
+      const changed = new Set()
+      for (let i = 0; i < p.count; i++) {
+        const dz = p.getZ(i) - rest[level][3*i + 2]
+        if (!dz) continue
+        assert.ok(sign * p.getX(i) > 0)
+        const y = p.getY(i) / player.height
+        assert.ok(y > .22 && y < .83 && Math.abs(dz) < .03)
+        changed.add(y < .35 ? 'knee' : y < .5 ? 'shorts' : y < .68 ? 'elbow' : 'sleeve')
+      }
+      assert.equal(changed.size, 4)
+      const version = p.version
+      root.updateWorldMatrix(true, true)
+      assert.equal(p.version, version)
+    }
+    set(0)
+    buffers.forEach((p, i) => assert.deepEqual(p.array, rest[i]))
+  }
+  Object.values(joints).forEach((j, i) => assert.deepEqual(j.position, anchors[i]))
+  dispose()
+})
+
 test('B09 atlas has upright outward-facing UVs, white tint and caller lifetime', () => {
   const texture = new THREE.Texture()
   const athlete = createAthlete(THREE, { club: away, player: away.players[1], texture })
@@ -261,7 +296,20 @@ function checkCrown(mesh, player) {
     count++
   }
   if (player.face.style === 'shaved') assert.equal(count, 0)
-  else assert.ok(count > 0, player.id)
+  else {
+    assert.ok(count > 0, player.id)
+    // The cranium and hair share the head transform above the temples.
+    // Probe the bind mesh directly to catch exposed scalp between rings.
+    const bindMesh = new THREE.Mesh(mesh.geometry, mesh.material)
+    const ray = new THREE.Raycaster()
+    for (let i = 0; i < 12; i++) {
+      const angle = i * Math.PI / 6
+      ray.ray.direction.set(-Math.sin(angle), -.77, -Math.cos(angle)).normalize()
+      ray.ray.origin.set(0, .944 * player.height, 0).sub(ray.ray.direction)
+      const hit = ray.intersectObject(bindMesh, false)[0]
+      assert.ok(hit?.uv.x > .5 && hit.uv.y < .5, mesh.name + ' exposed scalp at ' + i * 30)
+    }
+  }
   return { count, heights: heights.size }
 }
 
@@ -296,6 +344,32 @@ test('both detail levels fit every roster entry and keep one skeleton and two dr
     count++
   }
   t.diagnostic(`Validated ${count} registrations at both levels`)
+  texture.dispose()
+})
+
+test('rear waistband remains behind the double hem across all eight kits', () => {
+  // Orthographic 540 x 560 reproduction from VQT-hen, in stature units.
+  const camera = new THREE.OrthographicCamera(-.17, .17, .17 * 560 / 540, -.17 * 560 / 540, .1, 10)
+  camera.position.set(0, .692, 4)
+  camera.updateMatrixWorld()
+  const ray = new THREE.Raycaster()
+  const texture = new THREE.Texture()
+  for (const club of clubs) for (const player of club.players) {
+    const { root, joints, dispose } = createAthlete(THREE, { player, club, texture })
+    joints.leftArm.rotation.z = .3
+    joints.rightArm.rotation.z = -.3
+    root.rotation.y = Math.PI
+    root.scale.setScalar(1 / player.height)
+    root.updateMatrixWorld()
+    for (const { object } of root.levels) {
+      for (const [x, y] of [[232, 518], [345, 510]]) {
+        ray.setFromCamera({ x: x / 270 - 1, y: 1 - y / 280 }, camera)
+        const hit = ray.intersectObject(object, false)[0]
+        assert.equal(hit?.face.materialIndex, 1, object.name + ' hem at ' + x)
+      }
+    }
+    dispose()
+  }
   texture.dispose()
 })
 

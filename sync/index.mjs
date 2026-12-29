@@ -255,12 +255,19 @@ export function createSync({
    * predictedKick {seq,action,edge,age} is a local animation
    * cue in seconds, never an Event. Acknowledgement or expiry removes it.
    * @param {number} [nowMs] performance.now() or requestAnimationFrame time
+   * @param {{ballTick?:number}} [timing] Optional caller-owned output. For this
+   * sample only, ballTick is the displayed ball's simulation tick (possibly
+   * fractional), or undefined when unavailable. The state tick remains official.
    * @returns {State|null}
    */
-  function sample(nowMs = now()) {
-    if (disposed || !latest) return null
+  function sample(nowMs = now(), timing) {
+    if (disposed || !latest) {
+      if (timing) delete timing.ballTick
+      return null
+    }
     const out = structuredClone({ ...latest, events: events.sample() })
-    buffer.apply(out, seat, nowMs)
+    const ballTick = buffer.apply(out, seat, nowMs)
+    if (timing) timing.ballTick = Number.isFinite(ballTick) ? ballTick : undefined
     if (prediction) {
       // Only overlay motion. Even if B03 expired the private impact, C06
       // needs the authoritative impact and presentation tick together.

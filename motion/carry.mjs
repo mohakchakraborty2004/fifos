@@ -44,7 +44,7 @@ export function createCarry(THREE, legs) {
       kicking.pose(transfer,yaw,0,weight)
     }
   }
-  function prepare(p, ball, yaw, forward, lateral, ahead, across, age, reset, dribble, kicking, accel) {
+  function prepare(p, ball, yaw, forward, lateral, ahead, across, age, reset, dribble, kicking, accel, rearTouch) {
     // When the runner is overtaking a short push, the next swing goes
     // inside the ball. Do not start it on the accepted contact tick.
     const stretch = dribble && ball.pos.y < .28 && !p.impact ?
@@ -105,6 +105,18 @@ export function createCarry(THREE, legs) {
         other.target.y += .035*sin(PI*stretch)
       }
       return stretch
+    }
+    // When the ball runs beyond a heel cushion, step through in the
+    // inside lane instead of blending back through the trailing ball.
+    if (rearTouch && dribble && !p.impact && age>1/60 && age<.43 && ball.pos.y<.24) {
+      const advance = smooth((age-.035)/.19)
+      const x = kicking.sign*(.106-.036*sin(PI*advance))
+      const z = clamp(ahead+.208,-.34,.206)
+      const rise = .051+.079*sin(PI*advance)
+      target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,kicking.sole+rise,
+        p.pos.z - sin(yaw)*x + cos(yaw)*z)
+      kicking.pose(target,yaw,0,smooth(age/.046)*(1-smooth((age-.296)/.129)))
+      return 0
     }
     // On a rear cushion the ball advances past the instep. Follow it
     // inward with the heel, leaving the toe clear until the next stride.

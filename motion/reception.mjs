@@ -56,7 +56,14 @@ export function createReception(THREE, legs) {
           foot.brace.set(p.pos.x + vx*time + cos(yaw)*wide + sin(yaw)*lead, foot.sole,
             p.pos.z + vz*time - sin(yaw)*wide + cos(yaw)*lead)
         }
-        foot.pose(foot.brace,foot.braceYaw,0,weight)
+        // When an incoming pass crosses the midline during wind-up,
+        // bring the previous support through the step before planting it
+        // in the new lane. Keep the final central brace in world space.
+        if (prepared && prepared!==foot) {
+          foot.pose(bracePoint,braceYaw,0,weight)
+          foot.pose(foot.brace,foot.braceYaw,0,weight*.48)
+          foot.target.y += .035*weight
+        } else foot.pose(foot.brace,foot.braceYaw,0,weight)
         foot.target.y += .036*sin(PI*weight)
       }
       prepared = null

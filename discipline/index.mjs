@@ -184,25 +184,42 @@ export function evaluateFouls(state, ctx) {
   return { type: 'advantage', team, playerId, reason, t, cards: [] }
 }
 
+/** @typedef {(Decision & {penaltyComplete?:boolean}) | {type:'miss',team:Team,t?:number,cards?:Card[]}} Ruling */
+
+/** @param {Ruling} ruling */
+function resolvesPlay(ruling) {
+  return ruling.type === 'goal' || ruling.type === 'restart' || ruling.type === 'miss' ||
+    (ruling.type === 'card' && ruling.restart) || ruling.penaltyComplete
+}
+
 /**
- * Attach outstanding sanctions after C11 chooses the one ruling and before
- * lifecycle clears advantage. Do not book a player for a later, void foul.
- * @template {(Decision & {penaltyComplete?:boolean}) | {type:'miss',team:Team,t?:number,cards?:Card[]} | null} D
+ * Attach sanctions only to a stoppage adjudicated by C11. An outstanding
+ * advantage still has time to develop until B12 actually ends the period.
+ * @template {Ruling|null} D
  * @param {State} state @param {D} ruling @param {Context} ctx @returns {D}
  */
 export function finalizeSanctions(state, ruling, ctx) {
+  if (!ruling || !resolvesPlay(ruling)) return ruling
+  return /** @type {D} */ (settlePeriodSanctions(state, ruling, ctx))
+}
+
+/**
+ * B12 calls at actual expiry before personnel and stats. Keep the referee's
+ * ruling and its cutoff. Without a prior stoppage, settle through tick end.
+ * @param {State} state @param {Ruling|null} ruling @param {Context} ctx
+ * @returns {Ruling|null}
+ */
+export function settlePeriodSanctions(state, ruling, ctx) {
   const s = /** @type {Match} */ (state)
   const m = s.discipline
-  if (!m || !ruling) return ruling
-  const resolved = ruling.type === 'goal' || ruling.type === 'restart' || ruling.type === 'miss' ||
-    (ruling.type === 'card' && ruling.restart) || ruling.penaltyComplete
-  if (!resolved) return ruling
-  if (m.submitted && (ruling.t ?? 1) < m.submitted.t - 1e-12) m.cards.push(...m.submitted.cards)
+  if (!m) return ruling
+  const until = ruling && resolvesPlay(ruling) ? ruling.t ?? 1 : 1
+  if (m.submitted && until < m.submitted.t - 1e-12) m.cards.push(...m.submitted.cards)
   delete m.submitted
   const pending = s.advantage
   if (pending) {
-    const inPlay = pending.tick < s.tick || pending.t <= (ruling.t ?? 1) + 1e-12
-    const scored = ruling.type === 'goal' && ruling.team === pending.team
+    const inPlay = pending.tick < s.tick || pending.t <= until + 1e-12
+    const scored = ruling?.type === 'goal' && ruling.team === pending.team
     if (inPlay && pending.delayed && !(scored && pending.delayed.reason === 'DOGSO')) {
       m.cards.push(pending.delayed)
     }
@@ -211,6 +228,11 @@ export function finalizeSanctions(state, ruling, ctx) {
   if (!m.cards.length) return ruling
   const cards = withDismissals(s, m.cards)
   m.cards = []
+  if (!ruling) {
+    const { playerId } = cards[0]
+    const team = s.players.find(p => p.id === playerId)?.team ?? 0
+    return { type: 'card', team, playerId, reason: 'delayed sanction', t: 1, cards }
+  }
   // C11 may have carried a sanction into its ruling. Consume one match at a
   // time so two distinct cautions for the same player remain two cautions.
   const existing = [...(ruling.cards ?? [])]

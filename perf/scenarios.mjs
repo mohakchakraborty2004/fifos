@@ -49,7 +49,9 @@ export function scenarioClips(simulation) {
   const clips = { fastCounter: [], crowdedCorner: [] }
   // 10 lead-in and 40 measured frames at 20 Hz per sequence.
   const history = []
-  for (let i = 0; i < 3600; i++) {
+  // The first sustained counter on 1e030dc ends at tick 9525. Keep the
+  // original inputs and stop as soon as both windows are complete.
+  for (let i = 0; i < 180 * 60; i++) {
     const inputs = [command(state, 0), command(state, 1)]
     const start = performance.now()
     simulation.step(state, inputs, [true, true])

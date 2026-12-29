@@ -122,8 +122,14 @@ Run the following separately from live play. It measures the production
 `createScene().draw` path at fixed game ticks, including shadows, stadium,
 players, ball and camera. Each run renders the same snapshots from a seeded
 11v11 game driven through `integration/simulation.mjs` using v1 commands.
-There are no fixture states. Capture fails if the scenarios cannot be found.
-For each scenario the harness feeds every third tick through the scene,
+There are no fixture states. Capture searches up to 10,800 simulation ticks and
+fails if the scenarios cannot be found. Save the original clips when
+comparing renderers across simulation changes. Use the same recorded states
+for both renderers and label their source revision. Regenerate clips separately
+to validate the current simulation. On a slow software renderer, bound a high
+preset diagnostic by passing the first 22 rows of each clip (10 warm-up and
+12 measured). For 12 samples nearest-rank p95 equals the maximum.
+By default the harness feeds every third tick through the scene,
 one per rAF with dt 0.05, discards 10 lead-in draws and measures 40.
 This isolates rendering from live networking, HUD updates and prediction.
 `stepOnlyMs` measures Node simulation work at those sampled ticks. Live

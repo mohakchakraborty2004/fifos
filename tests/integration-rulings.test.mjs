@@ -652,7 +652,7 @@ for (const team of [0,1]) {
 }
 
 for (const team of [0,1]) for (const kind of ['direct','indirect']) {
-  for (const change of ['wall','other','stand-in']) {
+  for (const change of ['wall','preview','other','stand-in']) {
     test(kind+' kick for seat '+team+' keeps its charge when a reserve replaces '+change,t=>{
       const s = create({clubs:['CBA','VGR'],matchId:'prepared-wall',seed:42})
       const sign = s.attack[team], defending = 1-team
@@ -670,12 +670,18 @@ for (const team of [0,1]) for (const kind of ['direct','indirect']) {
       const aim = xy(sign,.1)
       host.input(team,command(s,team,{action:'pass',edge:'press',held:.05,aim,move:xy(0,.1)}))
       advance(6)
+      // A wall player can be selected or queued for the next switch.
+      if (change==='wall' || change==='preview') {
+        const [first,second] = s.restart.wall
+        s.selected[defending] = change==='wall' ? first.id : second.id
+        s.nextSelected[defending] = change==='preview' ? first.id : second.id
+      }
       const before = structuredClone(s)
       const {wall,takerId,charge,preparedTick} = before.restart
       assert.equal(charge.action,'pass')
       const other = s.players.find(p=>p.team===defending && !p.red &&
         p.id!==former.id && !wall.some(w=>w.id===p.id))
-      const outId = change==='wall' ? wall[0].id : change==='other' ? other.id : former.id
+      const outId = change==='wall' || change==='preview' ? wall[0].id : change==='other' ? other.id : former.id
       const reserve = team?'CBA-nor':'VGR-cor'
       const sub = (seq,inId)=>host.message(defending,{v:1,type:'tactics',matchId:s.matchId,seq,outId,inId})
       assert.equal(sub(1,outId).ok,false)
@@ -685,6 +691,12 @@ for (const team of [0,1]) for (const kind of ['direct','indirect']) {
       const formerSpot = structuredClone(position(former.id))
       function check(state) {
         const r = state.restart
+        if (state.tick===6 && (change==='wall' || change==='preview')) {
+          for (const key of ['selected','nextSelected']) {
+            const previous = before[key][defending]
+            assert.equal(state[key][defending],previous===outId ? former.id : previous)
+          }
+        }
         assert.equal(r.preparedTick,preparedTick)
         assert.equal(r.takerId,takerId)
         assert.deepEqual(r.charge,charge)

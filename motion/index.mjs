@@ -91,7 +91,8 @@ function createSolver(THREE, { root, joints }) {
     // Avoid crossing the standing leg for an incompatible far-side label.
     const previousFoot = kicking
     const named = event.foot === 'L' ? legs[0] : event.foot === 'R' ? legs[1] : null
-    kicking = named && named.sign * side >= -.1 ? named :
+    const hitSide = kind==='dribble' && event.tick===s.tick ? side + lateral*(1-(event.t ?? 1))/HZ : side
+    kicking = named && named.sign * hitSide >= -.1 ? named :
       Math.abs(side) > .05 ? legs[Number(side < 0)] :
       legs[Number(legs[0].target.y <= legs[1].target.y)]
     const standing = kicking === legs[0] ? legs[1] : legs[0]
@@ -369,6 +370,8 @@ function createSolver(THREE, { root, joints }) {
     const age = contact ? (s.tick - contact.tick + 1 - contact.fraction) / HZ : Infinity
     const envelope = 1 - smooth((age - .055) / .34)
     const dribble = contact?.kind === 'dribble'
+    if (dribble && p.impact?.kind==='stumble') contact.stumble=p.impact.tick
+    const regain=dribble && contact.stumble!=null ? (s.tick-contact.stumble+1)/HZ : 0
     const tackle = contact?.kind === 'tackle' || contact?.kind === 'slide'
     // Extend into a challenge over several ticks. The boot alone meets
     // confirmed kicks immediately, with torso and arm momentum trailing it.
@@ -469,14 +472,49 @@ function createSolver(THREE, { root, joints }) {
     carry.backstep(p,s.ball,yaw,forward,lateral,front,across,age,reset || !moving,contact)
     if (moving && dribble && contact.named) {
       stretch = carry.roll(p,yaw,front,across,spin,age,kicking,s.ball,stretch,lateral)
+      if (s.ball.pos.y<.2) carry.brake(p,yaw,front,across,lateral,age,contact)
     }
     pivot.sample(p,yaw,spin,dt,reset,moving,gait.room,range,age,contact)
     const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
     for (const leg of legs) {
-      if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball, moving && dribble && contact.named && age<.4 && contact.running)
+      if (impact && leg!==kicking && contact.running && Math.abs(lateral)>.8*speed) {
+        // Keep the outside ankle in its own lane on an abrupt transfer
+        // across the roll. A loaded support still owns its anchor.
+        const lane=(leg.target.x-p.pos.x)*cos(yaw)-(leg.target.z-p.pos.z)*sin(yaw)
+        const shift=leg.sign*clamp(leg.sign*lane,.122,.41)-lane
+        leg.target.x+=shift*cos(yaw)
+        leg.target.z-=shift*sin(yaw)
+        leg.clearBall(point,true)
+      }
+      if (preparing && !response.down && contact?.tick !== s.tick) {
+        const recovering = age<.14 && leg===kicking
+        leg.clearBall(ball, moving && dribble && contact.named && age<.4 && (contact.running || recovering))
+      }
+      // A stumbling runner may have rotated away from the previous
+      // contact heading. Bring the free ankle back under the hip before
+      // touchdown so that the new support survives the weight transfer.
+      if (regain>0 && regain<.48 && age>.1) {
+        const across=(leg.target.x-p.pos.x)*cos(yaw)-(leg.target.z-p.pos.z)*sin(yaw)
+        const wide=Math.max(0,leg.sign*across-leg.reach*.34)
+        const brace=smooth((age-.1)/.115)*smooth(regain/.083)*(1-smooth((regain-.315)/.165))
+        const shift=leg.sign*wide*brace
+        if (wide>0 && leg.loaded) leg.target.y-=Math.min(leg.target.y-leg.sole,.035)*brace*smooth(wide/.11)
+        leg.target.x-=shift*cos(yaw)
+        leg.target.z+=shift*sin(yaw)
+      }
+      if (s.phase==='stoppage' && dribble && !response.down && range<.62 && age>.05) {
+        const shift=smooth((age-.05)/.12)*smooth((.62-range)/.24)*smooth((s.tick-(p.impact?.tick ?? s.tick-5)+1)/5)
+        const f=front-.36
+        if (leg.sign*sideBall>0) {
+          const x=leg.sign*.125
+          nextStep.set(p.pos.x+cos(yaw)*x+sin(yaw)*f,leg.sole,p.pos.z-sin(yaw)*x+cos(yaw)*f)
+          leg.pose(nextStep,yaw,0,shift)
+          leg.clearBall(ball,true)
+        }
+      }
       const firstStep = recovery.releasing(leg)
       const recoverMiss = contact?.missed && age<.1
-      const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||
+      const limit = regain>.22 && regain<.48 && age>.32 ? 4.5 : recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||
         (contact?.running && age<.57) ? 15 : firstStep ? 3.4 :
         pivot.stance>.018 && speed<5.4 && !strike ? (speed<3.6 ? 5.7 : 9.6) : 0
       const replant = moving && dribble && ((gait.marking>.85 && age>.065) ||

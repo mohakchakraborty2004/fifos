@@ -2130,3 +2130,97 @@ test('the heel clears a reversing roll through the two frames after impact',{
   }
   if (!count) return t.skip('requires the named short roll')
 })
+
+test('sprint cuts keep both boots clear through the transfer and the outside foot ready',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {inspectTurnContacts}=await import('../sim-qa/turn-display.mjs')
+  if (!inspectTurnContacts) return t.skip('requires skinned contact probe')
+  let samples=0
+  for (const [cut,angle,from,to,rate] of [
+    [199,45,252,252,{fps:60}],
+    [201,-180,212,245,{fps:60}],
+    [201,180,212,245,{fps:120}],
+    [202,135,212,245,{fps:30}],
+    [201,-135,212,245,{fps:30,odd:true}]
+  ]) {
+    const trace={mode:'practice',gear:'sprint',cut,angle,from,to}
+    const hits=inspectTurnContacts(trace,rate)
+    for (const hit of hits) {
+      if (!hit.drawn || !hit.foot) continue
+      samples++
+      for (const [i,pair] of hit.impact.entries()) {
+        const error=Math.abs(pair[Number(hit.foot==='R')])
+        const inside=-Math.min(...hit.endpoint[i])
+        assert.ok(error<=10 && inside<=10,JSON.stringify({angle,cut,tick:hit.tick,rate,error,inside}))
+      }
+    }
+  }
+  if (!samples) return t.skip('requires sprint retouches')
+  t.diagnostic(`${samples} sprint contacts at the displayed cadence`)
+})
+
+test('the outside support holds through a stumbling turn at half cadence',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {playTurn}=await import('../sim-qa/turn-inputs.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  let m,boots,start,count=0
+  playTurn({angle:135,gear:'jog'},s=>{
+    if (!(s.tick%2) || s.tick>263) return
+    const p=s.players.find(q=>q.id==='CBA-orl')
+    if (!m) {
+      m=modelFor(p)
+      boots=surfaces(m.root).map(mesh=>bootGeometry(mesh,'right'))
+      t.after(()=>m.dispose())
+    }
+    m.draw(s,30,{tickFraction:1},p)
+    if (s.tick<259 || p.impact?.kind!=='stumble') return
+    const foot=m.joints.rightFoot.getWorldPosition(vector())
+    start??=foot
+    for (const boot of boots) {
+      boot.draw()
+      assert.ok(boot.clearanceMm()<1)
+    }
+    assert.ok(foot.distanceTo(start)<.02)
+    count++
+  })
+  if (!count) return t.skip('requires a paired stumble')
+  assert.equal(count,3)
+})
+
+test('the trailing boot loads under the sprinting carrier between mirrored pushes',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {playTurn}=await import('../sim-qa/turn-inputs.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  for (const angle of [-45,45]) {
+    let m,boots,count=0,minHip=Infinity,maxSpan=0,flight=0,maxFlight=0,plant
+    playTurn({angle,gear:'sprint'},s=>{
+      if (s.tick>252) return
+      const p=s.players.find(q=>q.id==='CBA-orl')
+      if (!m) {
+        m=modelFor(p)
+        boots=surfaces(m.root).map(mesh=>['left','right'].map(side=>bootGeometry(mesh,side)))
+        t.after(()=>m.dispose())
+      }
+      m.draw(s,60,{tickFraction:1},p)
+      if (s.tick<218 || s.tick>232 || s.lastTouch?.playerId!==p.id || !s.lastTouch.foot) return
+      const [l,r]=['left','right'].map(side=>m.joints[side+'Foot'].getWorldPosition(vector()))
+      minHip=Math.min(minHip,m.joints.hips.getWorldPosition(vector()).y)
+      maxSpan=Math.max(maxSpan,Math.hypot(l.x-r.x,l.z-r.z))
+      const soles=boots.map(pair=>pair.map(boot=>{boot.draw();return boot.clearanceMm()}))
+      flight=soles.some(pair=>Math.min(...pair)>20) ? flight+1 : 0
+      maxFlight=Math.max(flight,maxFlight)
+      if (soles.every(pair=>pair[Number(angle>0)]<1)) {
+        const foot=angle>0?r:l
+        plant??=foot
+        assert.ok(foot.distanceTo(plant)<.02)
+        count++
+      }
+    })
+    if (!maxSpan) return t.skip('requires the named sprint roll')
+    t.diagnostic(JSON.stringify({angle,minHip,maxSpan,maxFlight,count}))
+    assert.ok(minHip>.74 && maxSpan<.75 && maxFlight<9 && count>=3)
+  }
+})

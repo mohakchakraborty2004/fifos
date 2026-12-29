@@ -51,13 +51,14 @@ export function refreshPenaltyKeeper(s) {
   const r = s.restart
   if (s.phase !== 'restart' || r?.kind !== 'penalty' || r.preparedTick == null || r.released) return false
   const previous = r.keeperId
-  if (!assignPenaltyKeeper(s,r) || r.keeperId === previous) return false
+  if (!assignPenaltyKeeper(s,r) || r.keeperId == null || r.keeperId === previous) return false
   const team = 1-r.team
   s.selected[team] = r.keeperId
   const changed = s.players.filter(p => p.id === previous || p.id === r.keeperId)
   const standIn = changed.find(p => p.id === previous)
   if (standIn) delete standIn.keeper
   // B12 substitutes the preview ID too when that outfielder comes off.
+  /** @param {import('../contracts/index.mjs').Player} p */
   const alternate = p => p.team === team && p.id !== r.keeperId && available(s,p)
   if (!s.players.some(p => p.id === s.nextSelected[team] && alternate(p))) {
     s.nextSelected[team] = changed.find(alternate)?.id ?? s.players.find(alternate)?.id ?? ''

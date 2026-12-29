@@ -80,7 +80,7 @@ function wallFor(r, opponents, sign) {
 
 /** A reserve may enter for an outfielder while the stand-in is still eligible. */
 export function assignPenaltyKeeper(s,r) {
-  const keeper = effectiveKeeper(s,1-r.team)
+  const keeper = effectiveKeeper(s,r.team === 0 ? 1 : 0)
   if (!keeper) return false
   if (r.preparedTick == null || r.keeperId !== keeper.id) {
     r.keeperId = keeper.id

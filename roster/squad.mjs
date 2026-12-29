@@ -2,6 +2,7 @@
 // stream, so changing a shirt number or reordering a squad cannot reroll anyone.
 export const worldSeed = 0x5c71d3a9;
 
+/** @param {string} id @returns {(limit:number) => number} */
 function stream(id) {
   let state = worldSeed;
   for (const ch of id) state = Math.imul(state ^ ch.charCodeAt(0), 16777619);
@@ -11,13 +12,15 @@ function stream(id) {
   };
 }
 
-const attributeKeys = [
+const attributeKeys = /** @type {const} */ ([
   'pace', 'acceleration', 'passing', 'shooting', 'control',
   'strength', 'tackling', 'stamina', 'handling', 'composure',
-];
+]);
+/** @typedef {Record<typeof attributeKeys[number], number>} Attributes */
 
 // Position, secondary roles, characteristic trait, ratings in attributeKeys order.
 // Keepers are specialists with no secondary outfield role.
+/** @satisfies {Record<string, ['GK'|'DF'|'MF'|'FW', string[], string, number[]]>} */
 const profiles = {
   GK: ['GK', [], 'claims crosses',       [54, 59, 61, 16, 54, 78, 31, 65, 83, 79]],
   RB: ['DF', ['RWB', 'RM'], 'overlaps', [81, 79, 73, 52, 72, 69, 76, 86, 13, 69]],
@@ -40,7 +43,9 @@ const origins = [
   'Yara Sound', 'North Eshen', 'Talun', 'Koro Reach', 'Sola Mesa', 'Mirro Isle',
 ];
 
+/** @param {ReturnType<typeof stream>} pick @param {number} strength */
 function appearance(pick, strength) {
+  /** @param {string[]} items */
   const choose = (items) => items[pick(items.length)];
   const build = strength >= 80 ? choose(['broad', 'powerful']) : choose(['lean', 'athletic', 'compact']);
   return {
@@ -64,29 +69,38 @@ function appearance(pick, strength) {
 }
 
 /**
+ * @typedef {import('./kits.mjs').ClubKits & {
+ *   name:string, town:string, stadium:string, supporters:string, formation:string,
+ *   crest:{motif:string, silhouette:string, detail:string},
+ *   tactics:{style:string, width:string, press:string, risk:string}
+ * }} ClubInfo
+ * @typedef {[key:string, name:string, number:number, role:keyof typeof profiles,
+ *   age:number, cm:number, foot:'L'|'R', specialty?:(string|string[]), ratings?:Partial<Attributes>]} Entry
+ */
+
+/**
  * Registration rows are saved in match order, keeper first, lines right to
  * left, then 12 substitutes. Heights in source rows are in centimetres.
- * @typedef {[string, string, number, string, number, number, string, (string|string[])?, Object?]} Entry
- * @param {Object} info Club details including tactics and kits
- * @param {Object} bias Club adjustments to positional ratings
- * @param {number[]} duties Shirt numbers for captain, penalty, free kick, left and right corners
+ * @param {ClubInfo} info Club details including tactics and kits
+ * @param {Partial<Attributes>} bias Club adjustments to positional ratings
+ * @param {[number,number,number,number,number]} duties Shirt numbers for captain, penalty, free kick, left and right corners
  * @param {Entry[]} rows Registration, full name, shirt, role, age, cm, foot, special trait, ratings
  */
 export function squad(info, bias, duties, rows) {
-  const players = rows.map(([key, name, number, role, age, cm, foot, specialty, ratings]) => {
+  const players = rows.map(([key, name, number, role, age, cm, foot, specialty = [], ratings]) => {
     const id = info.id + '-' + key;
     const pick = stream(id);
     const [position, secondaryPositions, trait, base] = profiles[role];
-    const attributes = Object.fromEntries(attributeKeys.map((stat, i) => {
+    const attributes = /** @type {Attributes} */ (Object.fromEntries(attributeKeys.map((stat, i) => {
       const value = base[i] + (bias[stat] ?? 0) + pick(13) - 6;
       return [stat, Math.min(99, Math.max(1, value))];
-    }));
+    })));
     Object.assign(attributes, ratings);
-    const shortName = name.split(' ').at(-1);
+    const shortName = name.slice(name.lastIndexOf(' ') + 1);
     return {
       id, name, shortName, shirtName: shortName.toUpperCase(), number, position, role,
       secondaryPositions: [...secondaryPositions], age, height: cm / 100, foot,
-      weakFoot: 2 + pick(4), traits: [trait, ...[specialty].flat().filter(Boolean)], attributes,
+      weakFoot: 2 + pick(4), traits: [trait].concat(specialty), attributes,
       birthplace: pick(4) === 0 ? info.town : origins[pick(origins.length)],
       ...appearance(pick, attributes.strength),
     };

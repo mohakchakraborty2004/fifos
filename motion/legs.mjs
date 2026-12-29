@@ -92,6 +92,17 @@ export function createLeg(THREE, joints, side, sign) {
       // Unweight the toe promptly when stepping out of a pivot.
       target.y += .017 * Math.sin(Math.PI * u)
       heading += (plantYaw - heading) * (1 - smooth(u * 1.4))
+      // At push-off the heel rises before the knee comes through. A matched
+      // start or braking pose may have almost no pitch despite a high heel.
+      // Use the actual trailing distance, fading out as the boot passes under
+      // the body. Roll over the forefoot only after releasing the stance lock.
+      const forward = vx*sin(yaw) + vz*cos(yaw)
+      const trail = (root.position.x-target.x)*sin(yaw) + (root.position.z-target.z)*cos(yaw)
+      const drive = smooth((forward-1.3)/3.2)
+      const roll = smooth(u/.19) * smooth((trail/reach+.12)/.45) * drive
+      pitch = Math.max(pitch, (.57 + .18*run)*roll)
+      const rise = toe.position.z*sin(pitch) + toe.position.y*(1-cos(pitch))
+      target.y = Math.max(target.y,sole + rise + .02*roll)
     }
     heading = yaw + clamp(heading - yaw, -1.05, 1.05)
   }

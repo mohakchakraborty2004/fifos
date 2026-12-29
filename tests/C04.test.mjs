@@ -90,6 +90,18 @@ test('chip gets under a grounded ball with lift and backspin', () => {
   assert.ok(v.y > 7 && v.y / v.x > 0.7 && k.spin.z > 0)
 })
 
+test('chip speed keeps linear release control across the keeper reach boundary', () => {
+  function speed(ticks) {
+    const f = fixture('chip', { held: ticks * dt })
+    f.p.attributes.shooting = 83
+    return norm(strike(f).v)
+  }
+  const tap = speed(0), full = speed(42)
+  for (const ticks of [1, 21, 25, 26, 41]) {
+    assert.ok(Math.abs(speed(ticks) - (tap + (full - tap) * ticks / 42)) < 1e-10)
+  }
+})
+
 test('cross carries across the pitch with loft and inward curl', () => {
   const f = fixture('cross', { aim: { x: 0, z: -1 }, held: 0.6 })
   const { k, v } = strike(f)

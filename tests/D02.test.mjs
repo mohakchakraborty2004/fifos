@@ -140,20 +140,22 @@ for (const sign of [-1,1]) {
   })
 }
 
-for (const z of [-3.25,-1.5,1.5,3.25,'low']) {
-  const seed = z==='low' ? 42 : 20260064
+for (const z of [-3.25,-1.5,1.5,3.25,'low','curve']) {
+  const low = z==='low' || z==='curve'
+  const seed = low ? 42 : 20260064
   test(`D02 glove surface Z=${z} seed=${seed}`, {
     skip:pending && 'integration/simulation.mjs pending'
   }, async t => {
     const {inspectGloves} = await import('../sim-qa/gloves.mjs')
     const reports = await inspectGloves(seed,z)
     t.diagnostic(JSON.stringify(reports))
-    const reachable = z==='low' || Math.abs(z)<2
+    const reachable = low || Math.abs(z)<2
     for (const {fps,dive,save,kind,pos,score,levels} of reports) {
       assert.equal(!!save,reachable)
       assert.ok(dive>0 && (!save || dive<save))
       if (reachable) assert.equal(kind,'parry')
-      if (z==='low') assert.ok(pos.y<.5,'low save')
+      if (low) assert.ok(pos.y<.5,'low save')
+      if (reachable) assert.equal(save,z==='low' ? 179 : z==='curve' ? 183 : 25)
       assert.deepEqual(score,reachable ? [0,0] : [1,0])
       for (const level of levels) {
         const label = fps+'fps '+JSON.stringify(level)
@@ -170,8 +172,28 @@ test('D02 practice placed shot bends into a keeper dive seed=42', {
   skip:pending && 'integration/simulation.mjs pending'
 }, async t => {
   const {playCurvedShot} = await import('../sim-qa/index.mjs')
-  const trace = await playCurvedShot(42)
-  t.diagnostic(JSON.stringify(trace))
+  const {clearance,palmPosition} = await import('../sim-qa/flight.mjs')
+  let prior,rebound
+  const trace = await playCurvedShot(42,(_,s) => {
+    const keeper = s.players.find(p=>p.id==='VGR-ave')
+    const hand = palmPosition(keeper)
+    const hit = s.lastTouch
+    if (hit?.tick===s.tick && hit.save) {
+      assert.equal(keeper.keeper.mode,'dive')
+      assert.equal(s.ball.heldBy,null)
+      assert.equal(hit.deliberate,false)
+      assert.equal(s.events.filter(e=>e.type==='save').length,1)
+      rebound = {gap:clearance(prior.hand,hand,hit),incoming:prior.vel,outgoing:{...s.ball.vel}}
+    }
+    prior = {hand,vel:{...s.ball.vel}}
+  })
+  t.diagnostic(JSON.stringify({...trace,rebound}))
+  assert.equal(trace.save?.tick,183)
+  const {gap,incoming,outgoing} = rebound
+  assert.ok(Math.abs(gap)<=.001,'glove clearance '+gap+' m')
+  const speed = v => Math.hypot(v.x,v.y,v.z)
+  assert.ok(incoming.x>0 && incoming.z<0 && outgoing.x<0 && outgoing.z>0)
+  assert.ok(speed(outgoing)<speed(incoming))
   assert.equal(trace.shot?.player,'CBA-orl')
   assert.ok(Math.abs(trace.bend)>.1 && trace.shot.spinY*trace.bend<0)
   assert.ok(trace.dive>trace.shot.tick && trace.dive<trace.save?.tick)
@@ -186,6 +208,7 @@ test('D02 practice broadcast shot past diving keeper seed=42', {
   t.diagnostic(JSON.stringify(trace))
   assert.equal(trace.shot?.player,'CBA-orl')
   assert.deepEqual(trace.goals.map(e=>[e.playerId,e.team]),[['CBA-orl',0]])
+  assert.equal(trace.goals[0].tick,181)
   assert.ok(trace.shot.tick<trace.dive && trace.dive<trace.goals[0].tick)
   assert.deepEqual(trace.score,[1,0])
 })

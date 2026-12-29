@@ -1,4 +1,5 @@
 import {Vector3} from 'three'
+import {playCurvedShot} from './opening.mjs'
 import {createViews} from './skins.mjs'
 import {launchDive,replayRates} from './flight.mjs'
 import {matchFactory} from './match.mjs'
@@ -39,61 +40,106 @@ function lowParry({s,teams}) {
   return p
 }
 
+function gloveProbe(views,s,p,fps) {
+  const model = views.model(p)
+  const vertices = model.levels.map(gloveVertices)
+  const frames = []
+  const v = new Vector3()
+  let last = -1,save,dive
+  return {
+    advance() {
+      if (!dive && p.keeper?.mode==='dive') dive = s.tick
+      if (s.lastTouch?.save && !save) save = structuredClone(s.lastTouch)
+    },
+    draw() {
+      const elapsed = s.tick-last
+      const dt = 1/fps
+      views.update(s,dt)
+      const surfaces = []
+      model.draw(s,dt,(mesh,index) => {
+        const ball = save?.tick===s.tick ? save.pos : s.ball.pos
+        let gap = Infinity,step = 0
+        for (const {i,previous} of vertices[index]) {
+          mesh.getVertexPosition(i,v).applyMatrix4(mesh.matrixWorld)
+          gap = Math.min(gap,v.distanceTo(ball)-radius)
+          if (last>=0) step = Math.max(step,v.distanceTo(previous))
+          previous.copy(v)
+        }
+        if (!elapsed) check(step<1e-6,'same-tick glove pose',{tick:s.tick,step})
+        surfaces[index] = {gap,step:step/(elapsed||1)}
+      })
+      if (elapsed) frames.push({tick:s.tick,surfaces})
+      last = s.tick
+    },
+    result() {
+      const levels = model.levels.map((mesh,i) => {
+        const nearest = frames.reduce((a,b) => a.surfaces[i].gap<b.surfaces[i].gap ? a : b)
+        const tick = save?.tick ?? nearest.tick
+        const around = frames.filter(f => Math.abs(f.tick-tick)<=4)
+        const at = around.find(f => f.tick===tick)
+        const peak = around.reduce((a,b) => a.surfaces[i].step>b.surfaces[i].step ? a : b)
+        return {name:mesh.name,count:vertices[i].length,tick,gap:at?.surfaces[i].gap,
+          closest:nearest.surfaces[i].gap,peakStep:peak.surfaces[i].step,peakTick:peak.tick}
+      })
+      return {dive,save:save?.tick,kind:save?.kind,t:save?.t,pos:save?.pos,score:s.score,levels}
+    },
+    dispose:model.dispose
+  }
+}
+
+// Record the real broadcast-camera inputs, including four ticks of recoil.
+// Replay commands through fresh practice sessions and check every state
+// against the live run before drawing the corresponding keeper pose.
+async function curveReplay(seed) {
+  const {createPractice} = await import('../integration/practice.mjs')
+  const commands = [], states = []
+  const views = createViews()
+  let probe,live
+  try {
+    const trace = await playCurvedShot(seed,(command,s) => {
+      commands.push(structuredClone(command))
+      states.push(JSON.stringify(s))
+      probe ??= gloveProbe(views,s,s.players.find(p=>p.id==='VGR-ave'),60)
+      probe.advance()
+      probe.draw()
+    },4)
+    check(trace.save?.tick===183 && states.length===187,'practice parry with follow-through',trace)
+    live = {fps:60,live:true,...probe.result()}
+  } finally {
+    probe?.dispose()
+    views.dispose()
+  }
+  function make() {
+    const drill = createPractice({seed})
+    const s = drill.getState()
+    return {s,tick() {
+      const i = s.tick
+      drill.step(structuredClone(commands[i]))
+      check(JSON.stringify(s)===states[i],'live practice state on replay',{seed,tick:s.tick})
+    }}
+  }
+  return {make,ticks:commands.length,live}
+}
+
 /** Signed nearest surface separation and largest vertex step around a save.
  * The non-save control uses the time of closest approach instead. */
 export async function inspectGloves(seed,z) {
-  const make = await matchFactory(seed)
+  const curve = z==='curve'
+  const run = curve ? await curveReplay(seed) : null
+  const make = run?.make ?? await matchFactory(seed)
   const views = createViews()
   try {
     const low = z==='low'
-    return replayRates(make,low ? 66 : 36,(m,fps) => {
-      const p = low ? lowParry(m) : launchDive(m,z)
-      const model = views.model(p)
-      const vertices = model.levels.map(gloveVertices)
-      const frames = []
-      const v = new Vector3()
-      let last = -1,save,dive
-      return {
-        advance() {
-          m.tick()
-          if (!dive && p.keeper?.mode==='dive') dive = m.s.tick
-          if (m.s.lastTouch?.save && !save) save = structuredClone(m.s.lastTouch)
-        },
-        draw() {
-          const s = m.s
-          const elapsed = s.tick-last
-          const dt = 1/fps
-          views.update(s,dt)
-          const surfaces = []
-          model.draw(s,dt,(mesh,index) => {
-            const ball = save?.tick===s.tick ? save.pos : s.ball.pos
-            let gap = Infinity,step = 0
-            for (const {i,previous} of vertices[index]) {
-              mesh.getVertexPosition(i,v).applyMatrix4(mesh.matrixWorld)
-              gap = Math.min(gap,v.distanceTo(ball)-radius)
-              if (last>=0) step = Math.max(step,v.distanceTo(previous))
-              previous.copy(v)
-            }
-            if (!elapsed) check(step<1e-6,'same-tick glove pose',{tick:s.tick,step})
-            surfaces[index] = {gap,step:step/(elapsed||1)}
-          })
-          if (elapsed) frames.push({tick:s.tick,surfaces})
-          last = s.tick
-        },
-        result() {
-          const levels = model.levels.map((mesh,i) => {
-            const nearest = frames.reduce((a,b) => a.surfaces[i].gap<b.surfaces[i].gap ? a : b)
-            const tick = save?.tick ?? nearest.tick
-            const around = frames.filter(f => Math.abs(f.tick-tick)<=4)
-            const at = around.find(f => f.tick===tick)
-            return {name:mesh.name,count:vertices[i].length,tick,gap:at?.surfaces[i].gap,
-              closest:nearest.surfaces[i].gap,peakStep:Math.max(...around.map(f=>f.surfaces[i].step))}
-          })
-          return {dive,save:save?.tick,kind:save?.kind,t:save?.t,pos:save?.pos,score:m.s.score,levels}
-        },
-        dispose:model.dispose
-      }
+    const reports = replayRates(make,run?.ticks ?? (low ? 66 : 36),(m,fps) => {
+      const p = curve ? m.s.players.find(p=>p.id==='VGR-ave') : low ? lowParry(m) : launchDive(m,z)
+      const probe = gloveProbe(views,m.s,p,fps)
+      return {...probe, advance() {
+        m.tick()
+        probe.advance()
+      }}
     },true)
+    if (curve) reports.unshift(run.live)
+    return reports
   } finally {
     views.dispose()
   }

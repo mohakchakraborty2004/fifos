@@ -164,6 +164,7 @@ export function diveRange(make) {
           const goals = s.events.filter(e=>e.type==='goal')
           check(dive>0,'dive toward the shot',{z,dive})
           same([reachable?1:0,reachable?0:1],[s.events.filter(e=>e.type==='save').length,goals.length])
+          if (reachable) same(25,save)
           same(reachable?live:goal,outcome(s,goals[0]))
           if (!reachable) same(null,s.lastTouch)
           return {z,dive,save,gloveGap,goal:goals[0]?.tick}

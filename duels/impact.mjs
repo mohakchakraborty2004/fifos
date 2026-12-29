@@ -6,6 +6,8 @@
 const clamp = x => Math.max(0, Math.min(1, x))
 const dot = (a, b) => a.x*b.x + a.z*b.z
 const priority = { pressure: 1, stumble: 2, fall: 3, slide: 4 }
+const pressureSpeed = 0.5 // m/s of inward relative motion
+const offBalance = p => p.recovery > 0 && p.impact && p.impact.kind !== 'pressure'
 export const BODY = 0.28
 const diameter = 2*BODY
 
@@ -65,7 +67,20 @@ function apply(s, ctx, { p, hit }) {
 // coupling both bodies as rigidly as shoulder-to-shoulder contact.
 function collide({ a, b, normal, kind, bodies, t }) {
   const v = a.p.vel, w = b.p.vel
-  const closing = Math.max(0, dot(v, normal) - dot(w, normal))
+  const vn = dot(v, normal), wn = dot(w, normal)
+  const closing = Math.max(0, vn - wn)
+  // A leg can trip a runner before the bodies meet. If both are still
+  // recovering, or only creeping together under friction, dissipate the
+  // closing speed without a second push. A fresh charge still transfers
+  // momentum. The common normal speed is the one closest to rest.
+  const recovering = a.p.recovery > 0 && b.p.recovery > 0
+  if (!kind && closing > 0 && (recovering || closing < pressureSpeed) &&
+      (offBalance(a.p) || offBalance(b.p))) {
+    const shared = Math.max(wn, Math.min(0, vn))
+    a.p.vel = { x: v.x + normal.x*(shared-vn), z: v.z + normal.z*(shared-vn) }
+    b.p.vel = { x: w.x + normal.x*(shared-wn), z: w.z + normal.z*(shared-wn) }
+    return
+  }
   const leg = kind === 'tackle' || kind === 'slide'
   const coupling = bodies ? 1 : kind === 'slide' ? 0.55 : 0.4
   const impulse = closing * coupling / (1/a.mass + 1/b.mass)
@@ -75,7 +90,7 @@ function collide({ a, b, normal, kind, bodies, t }) {
 
   // The trip load affects footing only. It adds no translational energy.
   const trip = leg ? (kind === 'slide' ? 0.22 : 0.08) + 0.05*closing : 0
-  if (closing < 0.5 && !leg) return
+  if (closing < pressureSpeed && !leg) return
   reaction(a, { x: -normal.x, z: -normal.z }, recoil * (kind ? 0.11 : 0.12), t)
   reaction(b, normal, push * (kind ? 0.22 : 0.12) + trip, t)
 }

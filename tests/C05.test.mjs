@@ -448,6 +448,58 @@ test('B04 input through B03, C04, C05 and B02', {
     }
   })
 
+  await t.test('follow-through stops at the fallen player without another push or knockdown', () => {
+    for (const [action, gap] of [['slide', 1.44], ['tackle', 1.09], ['shoulder', 0.57]]) {
+      const { s, p, q, keys, step } = play(3, true, 9)
+      q.pos = v(0, gap)
+      q.vel = v(0, -8)
+      q.facing = v(0, -1)
+      const first = step(true, { ...command(action, q.facing), move: q.facing, sprint: true })
+      assert.equal(first.evidence.length, 1)
+      assert.equal(p.impact.kind, 'fall')
+      const onset = s.tick
+      const duration = p.impact.durationTicks
+      const stride = p.stride, sliderStride = q.stride
+      keys('keydown', 'KeyD')
+      for (let age = 1; age <= duration; age++) {
+        const speed = Math.hypot(p.vel.x, p.vel.z)
+        const ctx = step()
+        assert.deepEqual(ctx.evidence, [])
+        assert.ok(Math.hypot(p.pos.x-q.pos.x, p.pos.z-q.pos.z) >= 0.56-1e-8)
+        assert.ok(Math.hypot(p.vel.x, p.vel.z) <= speed + 1e-9, action + ' at age ' + age)
+        if (age < duration) {
+          assert.equal(p.impact.tick, onset)
+          assert.equal(p.stride, stride)
+          assert.equal(p.vel.x, 0)
+        }
+        if (q.impact?.kind === 'slide') assert.equal(q.stride, sliderStride)
+      }
+      assert.equal(p.impact, undefined)
+      assert.equal(p.recovery, 0)
+      assert.equal(q.impact, undefined)
+      step()
+      assert.ok(p.vel.x > 0 && p.stride !== stride)
+      assert.equal(p.impact, undefined)
+    }
+  })
+
+  await t.test('a new opponent can still collide with a falling player without resetting the fall', () => {
+    const { p, q, step, s } = play(3, true, 9)
+    q.pos = v(0, 1.44)
+    q.vel = v(0, -8)
+    q.facing = v(0, -1)
+    step(true, { ...command('slide', q.facing), move: q.facing, sprint: true })
+    const fall = structuredClone(p.impact)
+    assert.equal(fall.kind, 'fall')
+    const other = s.players[13]
+    other.pos = v(-0.58, p.pos.z)
+    other.vel = v(4)
+    const ctx = step()
+    assert.ok(p.vel.x > 0 && other.vel.x < 4)
+    assert.deepEqual(p.impact, fall)
+    assert.deepEqual(ctx.evidence, [])
+  })
+
   await t.test('a fall interrupts only strikes later than the player contact', () => {
     for (const earlyHit of [false, true]) {
       const { p, q, keys, step, touches } = play(0.55, true, 9)

@@ -2,6 +2,8 @@ import { pitch, restartPosition } from '../pitch/index.mjs'
 import { effectiveKeeper } from '../contracts/keeper.mjs'
 
 /** @typedef {import('../contracts/index.mjs').V2} V2 */
+/** @typedef {import('../contracts/index.mjs').Player} Player */
+/** @typedef {import('./index.mjs').PendingRestart} Restart */
 
 export const clamp = (n, low, high) => Math.max(low, Math.min(n, high))
 export const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
@@ -63,12 +65,13 @@ function choose(players, r, keeperDrop) {
 
 // Three closest outfield defenders form the wall for a free kick in range.
 // Close to goal they may stand on the line between the posts (Law 13).
-function wallFor(r, opponents, sign) {
+/** @param {Restart} r @param {Player[]} opponents @param {number} sign @param {string} [keeperId] */
+function wallFor(r, opponents, sign, keeperId) {
   const goal = {x:52.5*sign,z:0}
   const d = distance(r.pos,goal)
   if (d > 34) return []
   const dx = (goal.x-r.pos.x)/d, dz = -r.pos.z/d
-  return opponents.filter(p => p.position !== 'GK')
+  return opponents.filter(p => p.id !== keeperId && p.position !== 'GK')
     .sort((a,b) => distance(a.pos,r.pos)-distance(b.pos,r.pos))
     .slice(0,3).map((p,i) => {
       const offset = (i-1)*0.82
@@ -76,6 +79,68 @@ function wallFor(r, opponents, sign) {
         { x:r.pos.x+9.25*dx-dz*offset, z:r.pos.z+9.25*dz+dx*offset }
       return {id:p.id,pos}
     })
+}
+
+/** Keep a legal stance, or move an out-of-position keeper behind the wall.
+ * @param {Player} keeper @param {Restart} r @param {number} sign
+ * @param {Player} [standIn] Former keeper still on the field after a substitution.
+ */
+function guardFreeKick(keeper,r,sign,standIn) {
+  const line = pitch.halfLength*sign
+  /** @param {V2} pos */
+  const clear = pos => pos.x*sign>=pitch.goalArea.frontX && pos.x*sign<=pitch.halfLength &&
+    Math.abs(pos.z)<=pitch.goalWidth/2 && (pos.x===line || distance(pos,r.pos)>=9.15) &&
+    !r.wall?.some(w=>distance(pos,w.pos)<1)
+  if (clear(keeper.pos)) return
+  if (standIn && clear(standIn.pos)) {
+    const spot = standIn.pos
+    place(standIn,keeper.pos,r.pos)
+    place(keeper,spot,r.pos)
+    return
+  }
+  if (!r.wall?.length) return
+  const centre = {x:line-1.5*sign,z:0}
+  // At close range the wall can occupy the middle of the goal line.
+  const far = {x:line,z:-side(r.pos.z)*2}
+  const spot = clear(centre) ? centre : clear(far) ? far : {x:line,z:-far.z}
+  place(keeper,spot,r.pos)
+}
+
+/**
+ * Repair only vacated wall slots. A substitute inherits the outgoing player's
+ * spot, so a returning keeper can trade places with a surviving stand-in.
+ * @param {import('./index.mjs').State} s
+ * @param {string} [previousKeeperId] Defending keeper before the substitution.
+ * @returns {boolean} Whether the keeper changed or a wall slot needed repair.
+ */
+export function refreshFreeKickWall(s,previousKeeperId) {
+  const r = s.restart
+  if (s.phase !== 'restart' || !r || (r.kind !== 'direct' && r.kind !== 'indirect') ||
+      r.preparedTick == null || r.released) return false
+  const team = r.team === 0 ? 1 : 0
+  const keeper = effectiveKeeper(s,team)
+  const defenders = s.players.filter(p=>p.team===team && p.id!==keeper?.id &&
+    p.position!=='GK' && available(s,p))
+  const changed = previousKeeperId != null && previousKeeperId !== keeper?.id
+  const standIn = defenders.find(p=>p.id===previousKeeperId)
+  if (standIn) delete standIn.keeper
+  if (keeper && changed) guardFreeKick(keeper,r,s.attack[r.team],standIn)
+  const wall = r.wall ?? []
+  let repaired = false
+  for (let i=wall.length-1;i>=0;i--) {
+    const slot = wall[i]
+    if (defenders.some(p=>p.id===slot.id)) continue
+    const replacement = defenders.filter(p=>!wall.some(w=>w.id===p.id))
+      .sort((a,b)=>distance(a.pos,slot.pos)-distance(b.pos,slot.pos))[0]
+    if (replacement) {
+      slot.id = replacement.id
+      if (replacement !== standIn || distance(replacement.pos,slot.pos)>0) {
+        place(replacement,{...slot.pos},r.pos)
+      }
+    } else wall.splice(i,1)
+    repaired = true
+  }
+  return changed || repaired
 }
 
 /** A reserve may enter for an outfielder while the stand-in is still eligible. */
@@ -100,7 +165,10 @@ export function assign(s,r,sign) {
   const taker = choose(own,r,keeperDrop)
   if (!taker) return false
   r.takerId = taker.id
-  if (r.kind === 'direct' || r.kind === 'indirect') r.wall = wallFor(r,opponents,sign)
+  if (r.kind === 'direct' || r.kind === 'indirect') {
+    const keeper = effectiveKeeper(s,r.team === 0 ? 1 : 0)
+    r.wall = wallFor(r,opponents,sign,keeper?.id)
+  }
   return true
 }
 
@@ -108,6 +176,7 @@ export function assign(s,r,sign) {
 export function arrange(s,r,sign,players=s.players) {
   const {pos,kind,team} = r
   const free = kind === 'direct' || kind === 'indirect'
+  const defendingKeeper = free && r.wall?.length ? effectiveKeeper(s,team === 0 ? 1 : 0) : undefined
   const flag = {x:52.5*sign,z:side(pos.z)*34}
   const waitingKeeper = s.phase === 'shootout' ? effectiveKeeper(s,team)?.id : undefined
   let seat = 0
@@ -133,6 +202,10 @@ export function arrange(s,r,sign,players=s.players) {
         place(p,{x:7*Math.cos(angle),z:7*Math.sin(angle)},pos)
         seat++
       }
+      continue
+    }
+    if (p.id === defendingKeeper?.id) {
+      guardFreeKick(p,r,sign)
       continue
     }
     const wall = r.wall?.find(w => w.id === p.id)

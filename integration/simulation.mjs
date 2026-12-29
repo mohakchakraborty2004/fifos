@@ -1,10 +1,11 @@
 import { emitEvent } from './events.mjs'
 import { voteSkip } from '../replay/index.mjs'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { DT, TICK_HZ } from '../contracts/index.mjs'
 import { clubs } from '../roster/index.mjs'
 import { applyLineups, applyTactics } from '../lineup/index.mjs'
 import { createMatch, trackPenalty, stepMatch, substitute, endGoalHold } from '../match/index.mjs'
-import { prepareRestart, executeRestart, confirmRestart, refreshPenaltyKeeper } from '../restarts/index.mjs'
+import { prepareRestart, executeRestart, confirmRestart, refreshPenaltyKeeper, refreshFreeKickWall } from '../restarts/index.mjs'
 import { selectPlayers } from '../selection/index.mjs'
 import { planAI } from '../tactics/index.mjs'
 import { planKeepers, keeperContacts } from '../keeper/index.mjs'
@@ -166,9 +167,17 @@ export function lobbyMessage(room,seat,msg) {
 
 export function message(s,seat,msg) {
   if (msg.type === 'tactics') {
+    const r = s.restart
+    const defendingSub = msg.inId && r?.team === 1-seat
+    const freeKick = defendingSub && s.phase === 'restart' && r.preparedTick != null &&
+      !r.released && (r.kind === 'direct' || r.kind === 'indirect')
+    const previousKeeper = freeKick ? effectiveKeeper(s,seat)?.id : undefined
     const result = applyTactics(s,seat,msg,context(s))
     // A reconnect can publish the changed squad before the next simulation tick.
-    if (result.ok && msg.inId && s.restart?.team === 1-seat) refreshPenaltyKeeper(s)
+    if (result.ok && defendingSub) {
+      if (freeKick) refreshFreeKickWall(s,previousKeeper)
+      else if (r.kind === 'penalty') refreshPenaltyKeeper(s)
+    }
     return result
   }
   if (msg.type === 'skip' && voteSkip(s,seat)) return endGoalHold(s)

@@ -263,7 +263,7 @@ function playShot(team, {
   if (action === 'power' || action === 'placed') keys.key('KeyR')
   keys.key('KeyK')
 
-  const touches = []
+  const touches = [], dives = []
   const speed = () => Math.hypot(s.ball.vel.x,s.ball.vel.y,s.ball.vel.z)
   const planners = keeperFirst ? [keeperContacts,planStrikes] : [planStrikes,keeperContacts]
   let saved, released, crossed, prediction, beforeKick, heldTicks = 0
@@ -297,7 +297,11 @@ function playShot(team, {
     const previousHolder = s.ball.heldBy
     prepareRestart(s,ctx)
     const oldHand = keeper.keeper?.hand
+    const wasDiving = keeper.keeper?.dive
     planKeepers(s,ctx)
+    if (!wasDiving && keeper.keeper?.dive) {
+      dives.push({tick,side:keeper.keeper.side,t:keeper.keeper.target.t})
+    }
     if (!prediction && s.lastTouch?.playerId === striker.id && keeper.keeper?.target) {
       prediction = structuredClone({ball:s.ball,target:keeper.keeper.target})
     }
@@ -357,7 +361,7 @@ function playShot(team, {
     if (shootout && heldTicks >= 90) break
     if (saved && !s.ball.heldBy && tick === (released ?? saved)+20) break
   }
-  return {touches,heldTicks,crossed,prediction,beforeKick,lastRestart:s.lastRestart,events:s.events.map(e => e.type),ball:s.ball,tick:s.tick}
+  return {touches,dives,heldTicks,crossed,prediction,beforeKick,lastRestart:s.lastRestart,events:s.events.map(e => e.type),ball:s.ball,tick:s.tick}
 }
 
 for (const team of [0,1]) {
@@ -504,6 +508,14 @@ for (const team of [0,1]) {
       }
     })
   }
+
+  test(`team ${team} C12 post rebound cannot trigger a new dive after passing the keeper`, () => {
+    const r = playShot(team,{shootout:true,cornerZ:sign*pitch.goalWidth/2,charge:30})
+    assert.ok(r.events.includes('post'))
+    assert.deepEqual(r.touches.map(t => t.kind),['shot'])
+    assert.ok(sign*r.ball.pos.z < -2)
+    assert.deepEqual(r.dives.filter(d => d.t <= 0),[])
+  })
 
   test(`team ${team} open-play power tests reaction time and both corners`, () => {
     const opts = {action:'power',charge:33,x:43}

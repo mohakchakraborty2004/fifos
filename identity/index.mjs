@@ -2,6 +2,7 @@ import { selectKits } from '../roster/index.mjs'
 import { sewBadge } from './crests.mjs'
 
 export { badge } from './crests.mjs'
+export { kitSurface } from './surface.mjs'
 
 /** @typedef {import('../contracts/index.mjs').Kit & {pattern?:string}} Kit */
 /** @typedef {import('../contracts/index.mjs').Club} Club */

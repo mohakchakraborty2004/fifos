@@ -197,10 +197,12 @@ test('B11 near-side cutaway keeps a floor beneath the touchline view', t => {
 
 test('both tiers seed irregular supporter groups within the existing draw budget', t => {
   for (const quality of ['low', 'high']) {
-    const {root, draw} = fixture(t, quality)
+    const {root, draw, camera} = fixture(t, quality)
     const fans = root.getObjectsByProperty('name', 'Supporters')
     assert.ok(fans.length <= 16)
     assert.ok(fans.every(f => f.isInstancedMesh && f.material === fans[0].material))
+    const {geometry} = fans[0]
+    assert.ok(fans.every(f => f.geometry === geometry))
     const block = root.getObjectByName('North stand').getObjectByName('Supporters')
     const copy = fixture(t, quality).root.getObjectByName('North stand').getObjectByName('Supporters')
     assert.deepEqual(block.instanceMatrix.array, copy.instanceMatrix.array)
@@ -221,6 +223,21 @@ test('both tiers seed irregular supporter groups within the existing draw budget
     }
     assert.ok(spacing.filter(d => d < .65).length > .35 * block.count)
     assert.ok(spacing.filter(d => d > .78).length > .05 * block.count)
+    const triangles = () => Math.min(geometry.index.count, geometry.drawRange.count) / 3
+    camera.position.set(0,25,92)
+    camera.lookAt(0,0,0)
+    draw(state(0))
+    const far = triangles()
+    assert.ok(far <= (quality === 'low' ? 14 : 18))
+    camera.position.set(49,1.44,6)
+    camera.lookAt(53,1,1)
+    draw(state(1))
+    assert.ok(triangles() <= (quality === 'low' ? 14 : 26))
+    if (quality === 'high') assert.ok(triangles() > far)
+    camera.position.set(0,25,92)
+    camera.lookAt(0,0,0)
+    draw(state(0))
+    assert.equal(triangles(),far)
     draw(state(45, [{type: 'goal', tick: 0, id: 'cheer', team: 0}]))
     assert.equal(block.material.uniforms.goalAge.value, .75)
   }
@@ -368,7 +385,7 @@ test('one clipped HDR pass for visible windscreens restores renderer and scene, 
 
 // Run on the integration overlay with B08_CHROMIUM pointing to Chromium.
 // All imports are served from disk. No game server or network is required.
-test('WebGL shows HDR lamps, dugout reflections and cloth motion at both ends', {
+test('WebGL shows HDR lamps, dugout reflections, cloth motion and repeatable crowd reactions', {
   skip: !process.env.B08_CHROMIUM
 }, async t => {
   const {chromium} = await import('playwright')
@@ -385,7 +402,7 @@ test('WebGL shows HDR lamps, dugout reflections and cloth motion at both ends', 
   await page.route('http://harbour.test/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/') return route.fulfill({contentType:'text/html', body:'<!doctype html>'})
-    if (!/^\/(three\.(module|core)\.js|(stadium|ball|pitch|lighting)\/\w+\.mjs)$/.test(path)) {
+    if (!/^\/(three\.(module|core)\.js|(stadium|ball|pitch|lighting)\/[\w-]+\.mjs)$/.test(path)) {
       return route.abort()
     }
     const url = path.startsWith('/three.') ? new URL(path.slice(1), import.meta.resolve('three')) :
@@ -463,17 +480,46 @@ test('WebGL shows HDR lamps, dugout reflections and cloth motion at both ends', 
       }
       netPixels.push(pixels)
     }
+    // Look into the home end, pan to the opposite stand, then seek back.
+    // Repacking rows must not change any attendee's identity or pose.
+    const fans = scene.getObjectByName('Supporters')
+    let released = 0
+    fans.material.uniforms.atlas.value.addEventListener('dispose', () => released++)
+    function section(tick, end, team) {
+      state.matchId = 'crowd'
+      state.tick = tick
+      state.events = team == null ? [] : [{type:'goal', id:'cheer', tick:12, team}]
+      camera.position.set(end*47, 2, 0)
+      camera.lookAt(end*61, 4.2, 0)
+      camera.fov = 18
+      camera.updateProjectionMatrix()
+      return sample()
+    }
+    const idle = section(55,-1)
+    section(5,1)
+    const celebration = section(55,-1,0)
+    section(85,1,0)
+    section(5,-1)
+    const replay = section(55,-1,0)
+    let reaction = 0
+    for (let i=0;i<replay.length;i++) {
+      if (replay[i] !== celebration[i]) throw new Error('Divergent crowd replay')
+      if (i%4 === 1 && Math.abs(T.DataUtils.fromHalfFloat(idle[i]) -
+          T.DataUtils.fromHalfFloat(celebration[i])) > .02) reaction++
+    }
     renderer.setRenderTarget(null)
     target.dispose()
     stadium.dispose()
     lights.dispose()
     field.dispose()
     renderer.dispose()
-    return {bright, changed, netPixels}
+    return {bright, changed, netPixels, reaction, released}
   })
   assert.deepEqual(errors, [])
   t.diagnostic(JSON.stringify(result))
   assert.ok(result.bright > 100)
+  assert.ok(result.reaction > 8000)
+  assert.equal(result.released,1)
   assert.ok(result.changed > 5000)
   assert.ok(result.netPixels.every(n => n > 1000))
 })

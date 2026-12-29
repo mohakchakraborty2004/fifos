@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { evaluateFouls, finalizeSanctions } from '../discipline/index.mjs'
 import { decide } from '../referee/index.mjs'
+import { prepareRestart } from '../restarts/index.mjs'
 import { createMatch, stepMatch, trackPenalty, substitute, recordInjury, endGoalHold, PHASE_SECONDS } from '../match/index.mjs'
 
 const dt = 1 / 60
@@ -202,9 +203,14 @@ function knockout() {
   return s
 }
 
-function kick(s, type) {
+function kick(s, type, keeperId) {
   const { team, attempt, takerId } = s.shootout
   assert.deepEqual(s.restart, { kind: 'penalty', team, takerId, pos: { x: 41.5, z: 0 } })
+  if (keeperId) {
+    prepareRestart(s, { ...context(s), commands: {} })
+    assert.equal(s.restart.keeperId, keeperId)
+    assert.equal(s.restart.takerId, takerId)
+  }
   take(s)
   tick(s)
   const d = { type, team, shootout: true, attempt, reason: type === 'goal' ? 'crossed' : 'saved' }
@@ -248,6 +254,36 @@ test('eligible rotation, replay from JSON, sudden death only after equal kicks',
   assert.equal(s.phase, 'fulltime')
   assert.equal(s.winner, 1)
   assert.deepEqual(s.shootout.score, [10, 11])
+})
+
+test('after a keeper dismissal the stand-in defends every opposing kick and takes their turn', () => {
+  for (const team of [0, 1]) for (const first of [0, 1]) for (const injured of [false, true]) {
+    const s = nearWhistle(4, 1)
+    s.competition.shootoutKick = first
+    s.personnel[team].used = s.competition.subs
+    const opponent = s.players.find(p => p.team !== team && p.position === 'GK')
+    const [keeper, firstDF, nextDF] = s.players.filter(p => p.team === team)
+    firstDF.position = nextDF.position = 'DF'
+    if (injured) recordInjury(s, { playerId: firstDF.id, reason: 'unable to continue' })
+    recordInjury(s, { playerId: nextDF.id, reason: 'assessment' })
+    recordInjury(s, { playerId: nextDF.id, cleared: true })
+    tick(s, { type: 'card', team, reason: 'violent', cards: [{ color: 'red', playerId: keeper.id }] })
+    const { eligible } = s.shootout
+    const size = injured ? 9 : 10
+    const standIn = injured ? nextDF : firstDF
+    assert.deepEqual(eligible.map(side => side.length), [size, size])
+    assert.ok(!eligible[team].includes(keeper.id))
+    if (injured) assert.ok(!eligible[team].includes(firstDF.id))
+    const order = [[], []]
+    for (let i = 0; i < 2 * (size + 1); i++) {
+      const side = (first + i) % 2
+      assert.equal(s.shootout.team, side)
+      assert.equal(eligible[team][0], standIn.id)
+      assert.equal(standIn.position, 'DF')
+      order[side].push(kick(s, 'miss', side === team ? opponent.id : standIn.id))
+    }
+    for (const side of [0, 1]) assert.deepEqual(order[side], [...eligible[side], eligible[side][0]])
+  }
 })
 
 test('dismissals during shootout equalise both sides even below seven', () => {

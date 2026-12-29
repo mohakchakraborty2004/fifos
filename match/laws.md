@@ -115,7 +115,10 @@ special concussion substitutes require external decisions. Injuries alone do not
 After a tied fourth period `s.phase` stays `shootout` until decided. Both teams use the +X goal.
 `s.shootout` holds `team`, `takerId`, one-based `attempt`, `kicks`, `score`, `taken`, `eligible`,
 `excluded` and `used`. The match needs populated lineups. Order follows the lineup with keepers last.
-The larger side drops outfield players from the end of that order. Dismissals trigger re-equalisation.
+The larger side drops outfield players from the end of that order. Dismissals and unresolved
+injuries trigger re-equalisation. The simulation treats an open injury at an eligibility check as
+unable to continue. Exclusions persist for the shoot-out. A defender standing in for a dismissed
+keeper keeps their outfield position and their turn in the kicking order.
 Cautions reset for the shoot-out. The seven-player cutoff no longer applies.
 
 A pending penalty has `s.restart`. C12 clears it on the first legal contact. A null restart means the

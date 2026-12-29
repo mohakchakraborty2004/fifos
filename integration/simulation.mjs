@@ -22,7 +22,7 @@ const sides = [0,1]
 function context(s) {
   let n = (s.seed ^ Math.imul(s.tick, 0x9e3779b1)) >>> 0
   return {
-    dt: DT, clubs, substitute, disciplineEnabled:true, commands: Object.create(null),
+    tick:s.tick, dt: DT, clubs, substitute, disciplineEnabled:true, commands: Object.create(null),
     contacts: [], touches: [], evidence: [], path: [], prevBall: {...s.ball.pos},
     rng() {
       n = (Math.imul(n, 1664525) + 1013904223) >>> 0
@@ -122,6 +122,8 @@ export function step(s, inputs = [null,null], connected = [true,true]) {
   stepMatch(s,finalizeSanctions(s,ruling,ctx),ctx)
   if (s.period !== period) {
     for (const p of s.players) {
+      if (p.impact?.kind === 'fall' || p.impact?.kind === 'slide') p.recovery = 0
+      delete p.impact
       p.home = {x:-p.home.x,z:-p.home.z}
       p.pos = {...p.home}
       p.vel = {x:0,z:0}

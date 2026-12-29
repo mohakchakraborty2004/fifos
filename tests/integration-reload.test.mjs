@@ -60,12 +60,8 @@ test('resumed browser restores pitch controls after dialogs and a multi-second s
   await start(home,away)
   await until(() => matchId && ack >= 0)
   const id = matchId
-  await home.reload()
-  await home.locator('#tools').waitFor()
-  assert.equal(resumes,2)
-  assert.equal(matchId,id)
-  const prior = ack
-  await until(() => ack > prior)
+  // Check pass release at the human kickoff. During reload the AI takes
+  // over, so possession can change and correctly cancel a charged pass.
   await button(home,'Lineup')
   await home.getByRole('dialog').waitFor()
   await home.keyboard.press('KeyJ',{delay:120})
@@ -76,7 +72,13 @@ test('resumed browser restores pitch controls after dialogs and a multi-second s
   assert.equal(release,undefined)
   await home.keyboard.press('KeyJ',{delay:200})
   await until(() => release && ack >= release.seq)
-  assert.ok(['pass','contain'].includes(release.action))
+  assert.equal(release.action,'pass')
+  await home.reload()
+  await home.locator('#tools').waitFor()
+  assert.equal(resumes,2)
+  assert.equal(matchId,id)
+  const prior = ack
+  await until(() => ack > prior)
   await button(home,'Menu')
   await button(home,'Settings')
   await home.getByLabel('Zoom').focus()

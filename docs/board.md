@@ -8,7 +8,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | A02 | runtime | 0966062b | — | verified | a12d486 real 60 Hz host and browser D01 |
 | A03 | roster | 8c789e4e | — | verified | a6d9126 184 players, both opening XIs on D01 |
 | A04 | rooms | d825f04e | — | verified | 4da2112 D01 invalid and simultaneous join, resume |
-| B01 | pitch | 3834652f | — | verified | ff48bea ball and referee geometry D02 |
+| B01 | pitch | 3834652f | — | verified | aee4e96 ball and referee geometry D02 |
 | B02 | ball | 38c04db9 | B01 | verified | 39f50ab D02 travel, rebound and crossings |
 | B03 | movement | 0ed8e0aa | A02 | verified | c6f0359 D01 opposite movement and D02 |
 | B04 | input | d08ff89b | A02 | verified | 3b41230 11 rapid trials on 4b56b25, both J and K held times matched DOM timestamps |
@@ -31,9 +31,9 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
 | C10 | discipline | 8ec83ee6 | C05 B02 | verified | 82ba626 D02 retake and delay |
 | C11 | referee | 06f101cc | B01–02 C09–10 | verified | c64c329 D02 rulings |
-| C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | ad7d045 strict D02 including retake and delay, both keyboard kickoffs |
+| C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | 3f91554 strict D02 including retake and delay, both keyboard kickoffs |
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
-| C14 | hud | f63ae291 | A03 B11 | ready for integration | 9d9dc8a D03 replay and ping accepted, compact rematch hit test passed |
+| C14 | hud | f63ae291 | A03 B11 | ready for integration | f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
 | C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
 | C16 | replay | e6a84264 | B12 C01 | ready for integration | 11ba54e replay and mutual skip passed owner overlay |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | ready for integration | 639d1ae live substitution and reload at 0a6d17f, halftime follow-up pending |
@@ -50,3 +50,24 @@ On Node 22 run `npm ci`, then `npm start` and open http://127.0.0.1:8080 in two 
 Run `npm test` and `D02_STRICT=1 node --test tests/D02.test.mjs`. For D01 use `PORT=7315 FIFOS_TEST_MODE=1 npm start` on loopback. Run `env -u DISPLAY FIFOS_QA_URL=http://127.0.0.1:7315 FIFOS_QA_CHROMIUM=$(command -v chromium) node --test tests/D01.test.mjs` on headless Linux. The loopback test server accepts 15-second halves and exposes recent simulation durations in milliseconds at `/metrics`. See the QA directories for scenario limits.
 
 Use the same loopback environment with `node --test tests/integration-reload.test.mjs` to check focus, recovery after a stall, both kickoffs, compact full time and rematch. The compact test requests nine-second halves and delivers one late input per page to exercise the real host rejection.
+
+## Verified baseline and realism upgrade
+
+`4fb2fa4` is the pre-upgrade comparison point. D01 reported 11/11 plus four repeat matches, with nine 1–0 results, matching stats, clean rematches, Chromium rapid input and real 45 s grace. With simulated 50/100/180 ms latency, ±20% jitter and 2% loss, worst p95 acknowledgement was 111/196/354 ms, correction at most 0.445 m and no rate, queue or stale tick errors. WAN testing remains open. D05 passed 6/6 locally. The strict combined run passed 546 with 18 opt-in skips.
+
+| Owner / path | Dependencies | State | Upgrade acceptance |
+|---|---|---|---|
+| B01 pitch | B07 B11 | ready for integration | aee4e96 paint and lighting browser suites 14/14, film pending |
+| B02 ball | B01 | active | Ball visual and world transform pending |
+| B03 movement | C05 | active | Recovery and impact expiry pending |
+| B07 lighting | B01 B08 B11 | active | HDR, turf and shadow integration pending |
+| B08 stadium | B07 B11 | active | Reflection and 16 lamp directions pending |
+| B09 identity | B10 | active | Shared surface pending |
+| B10 athlete | B09 C06 | active | Body geometry, asset credits and materials pending |
+| B11 camera | B07 B08 | active | Film, resizing and high comparison pending |
+| C05 duels | B03 C04 | active | Contact onset and same-tick strike checks pending |
+| C06 motion | B10 C05 | active | Grounding and replay checks pending |
+| C07 tactics | B03 | active | Bounded off-ball steering pending |
+| C12 restarts | B03 C05 | ready for integration | 3f91554 placement reset integrated, new duels pending |
+| C14 hud | B12 | ready for integration | f093ce5 control share, combined summary check pending |
+| D01–D05 QA | Combined upgrades | queued | Repeat integrated checks before release |

@@ -51,3 +51,16 @@ C17 `applyTactics(roomOrState,seat,msg,ctx)` validates lobby {matchId:null,seq,x
 | C15, C16 | `createSound()` offers unlock, update(s,seat) and setVolume. `createReplay({send,seat})` offers record(s), sample(nowMs) and skip. Feed both confirmed frames only. Replay never feeds live audio or match logic. |
 
 Presentation is read-only. Dispose retired resources on replacement. `integration/main.mjs` owns the current transport and view instances. `integration/scene.mjs` owns Three.js and projections.
+
+## Contact and rendering additions to v1
+
+An optional player field `impact={tick,dx,dz,strength,kind,durationTicks}` describes the onset of a contact in world coordinates. The direction is unit length, strength is in [0,1] and kind is pressure, stumble, fall or slide. C05 applies the initial response once. B03 gets `ctx.tick` even with no command and handles subsequent recovery and expiry. Pressure alone does not disallow playing the ball. C12 handles dead-ball placement, integration clears impacts on period resets, and a fresh match or drill never reuses a player. C01, C16 and C06 keep the original impact and frame tick. Seat changes affect the camera only.
+
+The rendering contracts below describe the upgrade interfaces. [The board](../docs/board.md) tracks which revisions have landed.
+
+- `createScene(canvas,{quality='auto',onFrame}={})` accepts auto, high, low or overhead. Explicit high uses native sizing even on software. Optional `onFrame({renderer,scene,camera,models,ball})` observes a finished 3D frame. The ball is the world root. The model map is keyed by player ID. The callback is for local callers only.
+- B02 `ball/visual.mjs` exports `createBallVisual(THREE,{quality})` returning root, update(s,dt) and dispose. The visual owns the world transform.
+- B09 `kitSurface(THREE)` is shared by all B10 constructions via `{player,club,kit,texture,surface}`. Dispose individual atlases on retirement and the shared surface once after all athletes.
+- Build B08 with `{quality,renderer}` before B07 with `{renderer,grass,quality,floodlights}`. B08 exports 16 floodlights with position and normalized direction in world space. B07 owns the environment, direct renderer tone mapping and exposure. Dispose lighting before pitch.
+- B11 `camera/film.mjs` exports `createFilm(THREE,renderer,{quality,emitters:floodlights})` with render(scene,camera,dt) and dispose. High quality composites linear light and applies one output transform. Use the current drawing buffer dimensions on resize.
+- Update the broadcast camera and lighting before stadium reflections. Render through film or directly, then call onFrame. No view may alter the simulation.

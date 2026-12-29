@@ -95,3 +95,57 @@ test('a change to sprint alone changes the actual first touch and subsequent cha
   assert.equal(sprint.s.lastTouch.team,1)
   t.diagnostic(JSON.stringify({gapMetresAt60:[cushioned.gap,sprint.gap],opponent:sprint.s.lastTouch}))
 })
+
+test('impact metadata survives both seats, detached deltas, resume and a replay seek', async () => {
+  const {createSync,encodeSnapshot} = await import('../sync/index.mjs')
+  const {createReplay} = await import('../replay/index.mjs')
+  const drill = createPractice()
+  const s = drill.getState()
+  const before = structuredClone(s)
+  for (let i=0;i<3;i++) drill.step(null)
+  // Contract probe only. Real contact generation is exercised separately by C05.
+  const impact = {tick:s.tick,kind:'fall',dx:.6,dz:-.8,strength:.8,durationTicks:50}
+  const index = s.players.findIndex(p => p.id===s.selected[0])
+  s.players[index].impact = {...impact}
+  s.players[index].recovery = 50/60
+  const delta = encodeSnapshot(s,before,0,1050)
+  assert.equal(delta.type,'delta')
+  const resume = encodeSnapshot(s,null,0,1050)
+  const replay = createReplay({seat:0,send:assert.fail})
+  replay.record(before)
+  replay.record(s)
+  replay.record({...s,tick:6,phase:'goal'})
+  delete s.players[index].impact
+  for (const seat of [0,1]) {
+    const client = createSync({seat,send:assert.fail})
+    assert.ok(client.receive(encodeSnapshot(before,null,0,1000)))
+    assert.ok(client.receive(delta))
+    assert.deepEqual(client.sample().players[index].impact,impact)
+    assert.ok(client.receive({v:1,type:'welcome',seat,room:{matchId:s.matchId}}))
+    assert.ok(client.receive(resume))
+    assert.deepEqual(client.sample().players[index].impact,impact)
+    client.dispose()
+  }
+  assert.equal(replay.sample(0).tick,0)
+  assert.deepEqual(replay.sample(50).players[index].impact,impact)
+  assert.equal(replay.sample(0).players[index].impact,undefined)
+  replay.dispose()
+  s.players[index].impact = impact
+  assert.deepEqual(drill.reset(),before)
+  assert.ok(create({...options,matchId:'again'}).players.every(p=>!p.impact))
+})
+
+test('changing ends clears contact state from reused players', () => {
+  const s = create({...options,settings:{halfSeconds:1}})
+  const advance = () => step(s,[null,null],[false,false])
+  while (s.phase !== 'halftime' && s.tick < 600) advance()
+  assert.equal(s.phase,'halftime')
+  s.players[0].impact = {tick:s.tick,kind:'fall',dx:1,dz:0,strength:.8,durationTicks:35}
+  s.players[0].recovery = .5
+  const {x,z} = s.players[0].home
+  while (s.period === 1 && s.tick < 1000) advance()
+  assert.equal(s.period,2)
+  assert.ok(s.players.every(p=>!p.impact))
+  assert.equal(s.players[0].recovery,0)
+  assert.deepEqual(s.players[0].home,{x:-x,z:-z})
+})

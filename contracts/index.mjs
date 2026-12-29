@@ -61,6 +61,15 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {string} captain Player ID
  */
 /**
+ * @typedef {Object} Impact Authoritative contact onset. Direction is a world-space unit vector.
+ * @property {number} tick
+ * @property {number} dx
+ * @property {number} dz
+ * @property {number} strength 0..1
+ * @property {'pressure'|'stumble'|'fall'|'slide'} kind
+ * @property {number} durationTicks
+ */
+/**
  * @typedef {Object} Player
  * @property {string} id
  * @property {Team} team
@@ -76,6 +85,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {number} balance 0..1
  * @property {number} stride 0..1
  * @property {number} recovery Seconds
+ * @property {Impact} [impact]
  * @property {number} yellow
  * @property {boolean} red
  */
@@ -149,6 +159,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  */
 /**
  * @typedef {Object} Context Per tick. Only physics integrates ball and writes touches and lastTouch.
+ * @property {number} tick Authoritative simulation tick
  * @property {boolean} [disciplineEnabled]
  * @property {(s:State,seat:Team,outId:string,inId:string,ctx:Context)=>{ok:boolean,reason?:string}} [substitute]
  * @property {number} dt

@@ -63,6 +63,12 @@ export function createBlades(T, turf, low) {
         transformed.z = (transformed.z + position.y * 0.09 * breeze) * (1.0 - compression);
         vColor.rgb *= mix(0.56 + 0.98 * position.y, 0.58 + 0.79 * position.y, farStem);
         #ifdef GROUPED_BLADES
+          // At pitchside a whole group thins at once. Widen subpixel
+          // stems and ease coverage with 1 - (1 - fade)^3 until the
+          // broadcast silhouette takes over. Keep the roots fixed.
+          transformed.x *= 1.0 + distant * (1.0 - farStem);
+          float loss = 1.0 - bladeFade;
+          bladeAlpha *= 1.0 + (loss + loss * loss) * (1.0 - farStem);
           vColor.rgb *= 0.9 + 0.2 * fract(dot(base.xz, vec2(17.31, 31.7)));
         #endif
       `)

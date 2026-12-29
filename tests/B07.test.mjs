@@ -862,6 +862,83 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
     renderer.dispose()
     return result
   })
+  // Resolve a single tilted clump in profile at two magnifications.
+  // Read its first raster row, so the tip's intentional lean cannot mask
+  // a root drifting as the shader widens an individual stem.
+  const zoom = await page.evaluate(async () => {
+    const T = await import('three')
+    const { createBlades } = await import('/lighting/blades.mjs')
+    const renderer = new T.WebGLRenderer()
+    renderer.setSize(640, 300)
+    const gl = renderer.getContext()
+    const scene = new T.Scene()
+    const camera = new T.OrthographicCamera(-0.32, 0.32, 0.15, -0.15, 0.1, 25)
+    camera.position.z = 2
+    const turf = new T.MeshBasicMaterial()
+    const blades = createBlades(T, turf, true)
+    const points = new Float32Array(45 * 3)
+    blades.update(camera, 0, { count: 1, points })
+    const { mesh } = blades
+    scene.add(mesh)
+    mesh.visible = true
+    mesh.count = 1
+    mesh.setMatrixAt(0, new T.Matrix4().set(
+      0.0048, 0, 0, 0,
+      0, 0.04, 0, 0,
+      0.0064, 0, 0.04, 0,
+      0, 0, 0, 1))
+    mesh.setColorAt(0, new T.Color(1, 1, 1))
+    const { bladeOffset, bladeFade, farStem } = mesh.geometry.attributes
+    bladeFade.setX(0, 1)
+    let start = 0, expected = 0
+    for (let i = 0; i < (bladeOffset?.count ?? 0); i += 3) {
+      const x = 0.6 * bladeOffset.getX(i) - 0.8 * bladeOffset.getY(i)
+      if (Math.abs(x) > Math.abs(expected)) {
+        start = i
+        expected = x
+      }
+    }
+    mesh.geometry.setDrawRange(start, 3)
+    points[0] = expected
+    points[1] = bladeOffset ? 0.8 * bladeOffset.getX(start) + 0.6 * bladeOffset.getY(start) : 0
+    const roots = []
+    for (const [zoom, far] of [[1.5, 0], [1, 1], [1.5, 0]]) {
+      camera.zoom = zoom
+      camera.updateProjectionMatrix()
+      farStem.setX(0, far)
+      farStem.needsUpdate = true
+      renderer.render(scene, camera)
+      const row = new Uint8Array(640 * 4)
+      gl.readPixels(0, 150, 640, 1, gl.RGBA, gl.UNSIGNED_BYTE, row)
+      let total = 0, count = 0
+      for (let i = 0; i < 640; i++) {
+        if (row[4 * i + 1] < 5) continue
+        total += i + 0.5
+        count++
+      }
+      roots.push((total / count - 320) / (1000 * zoom))
+    }
+    function bladeHeight() {
+      const area = new Uint8Array(640 * 80 * 4)
+      gl.readPixels(0, 150, 640, 80, gl.RGBA, gl.UNSIGNED_BYTE, area)
+      for (let i = area.length - 3; i >= 0; i -= 4) {
+        if (area[i] > 5) return Math.floor(i / (640 * 4)) + 1
+      }
+      return 0
+    }
+    const standing = bladeHeight()
+    points[2] = 1
+    renderer.render(scene, camera)
+    const pressed = bladeHeight()
+    blades.dispose()
+    turf.dispose()
+    renderer.dispose()
+    return { expected, roots, standing, pressed }
+  })
+  t.diagnostic(JSON.stringify(zoom))
+  assert.ok(zoom.roots.every(x => Math.abs(x - zoom.expected) < 0.0015))
+  assert.equal(zoom.roots[0], zoom.roots[2])
+  assert.ok(zoom.standing > 30 && zoom.pressed > 0 && zoom.pressed < 0.25 * zoom.standing)
   t.diagnostic(JSON.stringify(body))
   assert.ok(body.arm > 40 && body.neck > 40 && body.extraCalls === 0)
   assert.ok(body.moved && body.replay && body.restored)

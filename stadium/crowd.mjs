@@ -16,8 +16,8 @@ export function supporters(T, compact, random) {
   }
   ring(0, .04, .13, .15, .12, 3)
   ring(0, .51, .04, .16, .15, 3, true)
-  ring(0, .55, 0, .16, .14, 0, true)
-  ring(0, 1.01, .04, .20, .11, 0, true)
+  ring(0, .55, 0, compact ? .18 : .16, .14, 0, true)
+  ring(0, .98, .04, compact ? .25 : .20, .11, 0, true)
   ring(0, 1.06, .04, .086, .08, 1, true)
   ring(0, 1.23, .05, .095, .1, 1, true)
   ring(0, 1.30, .04, .075, .08, 2, true)
@@ -60,6 +60,9 @@ export function supporters(T, compact, random) {
         float rise = max(energy * cheer, max(shock * .76, opening * (.26 + .45 * seed)));
         vec3 p = position;
         float torso = smoothstep(.08, .53, p.y);
+        float lean = fract(seed * 23.) - .5;
+        p.x += lean * .19 * p.y;
+        p.y += torso * (.24 * smoothstep(.76, 1., seed) * (1. - rise) - .07);
         p.y += torso * (.42 * rise + .031 * sin(.47 * beat) + .21 * cheer * abs(sin(beat * .55)));
         p.x += torso * (.026 + .045 * cheer) * sin(phase + seconds * 2.8);
         p.z += torso * (.12 * opening - .13 * shock);
@@ -77,7 +80,7 @@ export function supporters(T, compact, random) {
         if (part.x == 1. || part.x == -2.) tint = skin;
         if (part.x == 2.) tint = mix(vec3(.017,.011,.009), vec3(.34,.21,.08), pow(seed, 5.));
         if (part.x == 3.) tint = vec3(.023,.036,.055);
-        tint *= part.y * (.39 + .41 * seed) * (1. - .66 * smoothstep(3., 11., seat.y));
+        tint *= part.y * (.39 + .35 * seed) * (1. - .68 * smoothstep(1.5, 10.5, seat.y));
         tint *= .5 + .5 * smoothstep(.39, 1.3, position.y);
         gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(p,1.);
       }`,
@@ -88,22 +91,33 @@ export function supporters(T, compact, random) {
         #include <colorspace_fragment>
       }`
   })
-  const common = [0x273945, 0x182535, 0x706662, 0x645343, 0x98a9af, 0xd6d7ce, 0x304866]
-  const home = [0x125467, 0x187687, 0x083b4f, 0xe99355, 0xf0af6b]
+  const common = [0x273945, 0x182535, 0x706662, 0x645343, 0x83939b, 0xbfc4c0, 0x304866, 0x444555, 0x484035]
+  const home = [0x184b5a, 0x326875, 0x23505f, 0x105066, 0xc57d4a, 0xe5a16f]
   const away = [0xfff0d7, 0x902d5e, 0x761f4f, 0xe1d7bc]
+  // Neighbours share a lighting level, a tendency to wear club colours
+  // and a slight turn in the same direction. Motion still varies per fan.
+  function party() {
+    return {
+      size: 1 + Math.floor(5 * random()),
+      depth: .23 + .20 * random(),
+      turn: (random() - .5) * .55,
+      shade: .61 + .39 * random(),
+      colours: .12 + .74 * random()
+    }
+  }
   function fill(parent, seats) {
     const mesh = new T.InstancedMesh(geometry, material, seats.length)
     mesh.name = 'Supporters'
     const person = new T.Object3D()
-    seats.forEach(([x, y, z, angle], i) => {
-      const palette = random() < .46 ? common : x >= 59 ? away : home
-      const scale = random() * .15 + .89
+    seats.forEach(([x, y, z, angle, group], i) => {
+      const palette = random() > group.colours ? common : x >= 59 ? away : home
+      const scale = random() * .22 + .87
       person.position.set(x, y, z)
-      person.rotation.y = angle + (random() - .5) * .44
-      person.scale.set(scale, scale + .1 * random(), scale)
+      person.rotation.y = angle + group.turn + (random() - .5) * .71
+      person.scale.set(scale, .85 + .31 * random(), scale)
       person.updateMatrix()
       mesh.setMatrixAt(i, person.matrix)
-      mesh.setColorAt(i, new T.Color(palette[Math.floor(random() * palette.length)]))
+      mesh.setColorAt(i, new T.Color(palette[Math.floor(random() * palette.length)]).multiplyScalar(group.shade))
     })
     parent.add(mesh)
   }
@@ -116,5 +130,5 @@ export function supporters(T, compact, random) {
     const threat = 1 - Math.hypot(52.5 - Math.abs(x), z * .7) / 25
     uniforms.opening.value = s.phase === 'live' ? Math.max(0, threat) : 0
   }
-  return {fill, react}
+  return {party, fill, react}
 }

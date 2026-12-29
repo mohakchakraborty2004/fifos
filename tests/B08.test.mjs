@@ -194,3 +194,35 @@ test('B11 near-side cutaway keeps a floor beneath the touchline view', t => {
     assert.ok(hit && Math.abs(hit.point.y) < .05)
   }
 })
+
+test('both tiers seed irregular supporter groups within the existing draw budget', t => {
+  for (const quality of ['low', 'high']) {
+    const {root, draw} = fixture(t, quality)
+    const fans = root.getObjectsByProperty('name', 'Supporters')
+    assert.ok(fans.length <= 16)
+    assert.ok(fans.every(f => f.isInstancedMesh && f.material === fans[0].material))
+    const block = root.getObjectByName('North stand').getObjectByName('Supporters')
+    const copy = fixture(t, quality).root.getObjectByName('North stand').getObjectByName('Supporters')
+    assert.deepEqual(block.instanceMatrix.array, copy.instanceMatrix.array)
+    assert.deepEqual(block.instanceColor.array, copy.instanceColor.array)
+
+    // The north bank runs along X. Exclude aisle crossings and row changes
+    // when counting close neighbours and gaps between groups.
+    const spacing = []
+    const matrix = new T.Matrix4(), seat = new T.Vector3()
+    let lastX, lastY
+    for (let i = 0; i < block.count; i++) {
+      block.getMatrixAt(i, matrix)
+      seat.setFromMatrixPosition(matrix)
+      const gap = seat.x - lastX
+      if (seat.y === lastY && gap < 1.5) spacing.push(gap)
+      lastX = seat.x
+      lastY = seat.y
+    }
+    assert.ok(spacing.filter(d => d < .65).length > .35 * block.count)
+    assert.ok(spacing.filter(d => d > .78).length > .05 * block.count)
+    draw(state(45, [{type: 'goal', tick: 0, id: 'cheer', team: 0}]))
+    assert.equal(block.material.uniforms.goalAge.value, .75)
+    assert.deepEqual(block.instanceMatrix.array, copy.instanceMatrix.array)
+  }
+})

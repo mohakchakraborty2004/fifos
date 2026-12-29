@@ -1,6 +1,7 @@
 import test from 'node:test'
 import { testLobby, testRooms, testLoading, testQuit, testJourney, testTimeout, playwrightTransport } from '../online-qa/index.mjs'
 
+const power = process.env.FIFOS_QA_POWER === '1'
 const skipReplay = process.env.FIFOS_QA_SKIP_REPLAY === '1'
 const url = process.env.FIFOS_QA_URL
 const skip = !url && 'Set FIFOS_QA_URL to a running loopback FIFOS_TEST_MODE=1 server'
@@ -21,7 +22,7 @@ test('D01 quit • accept same-tick forfeit and reject duplicate and stale snaps
 })
 
 test('D01 journey • two sockets, recovery, full time, rematch', { skip }, async t => {
-  await testJourney({ url, skipReplay, log: result => log(t, result) })
+  await testJourney({ url, power, skipReplay, log: result => log(t, result) })
 })
 
 test('D01 timeout • real grace, expired resume and forfeit', { skip }, async t => {
@@ -31,7 +32,7 @@ test('D01 timeout • real grace, expired resume and forfeit', { skip }, async t
 for (const rtt of [50, 100, 180]) {
   test(`D01 network • simulated ${rtt} ms RTT, jitter and 2% loss model`, { skip }, async t => {
     const { createSync } = await import('../sync/index.mjs')
-    await testJourney({ url, skipReplay, createSync, rtt, log: result => log(t, result) })
+    await testJourney({ url, power, skipReplay, createSync, rtt, log: result => log(t, result) })
   })
 }
 
@@ -54,5 +55,5 @@ test('D01 Playwright • direct browser stalls and one J release per seat', { sk
 
 test('D01 Playwright • separate Chromium contexts over /ws', { skip }, async t => {
   const transport = playwrightTransport(await launch(t))
-  await testJourney({ url, skipReplay, transport, log: result => log(t, result) })
+  await testJourney({ url, power, skipReplay, transport, log: result => log(t, result) })
 })

@@ -33,19 +33,28 @@ Allow several minutes for full matches, the 45-second grace and browser starts.
 - `testTimeout({url})` keeps the standard six-minute halves so grace expires
   before full time. The survivor claims a forfeit after the server offers it.
   The winner comes from the full-time event, independent of goals scored.
-- `testJourney({url, log, transport, createSync, rtt, skipReplay})` uses
+- `testJourney({url, log, transport, createSync, rtt, skipReplay, power})` uses
   15-second halves. Only url is required. The driver sends real commands from
   both clients. At first load and rematch it compares 60 samples through tick
   180, checking the frozen match clock, player positions and kickoff restart.
   The home side charges a curling kickoff shot for 0.9 seconds. The away
   side covers the flank and calls its keeper out. A deflection can beat the
-  dive. Both sides then chase possession and aim open-play shots at the far
+  dive. To try the alternate power shot set `FIFOS_QA_POWER=1`. The home
+  side holds shield, moves toward +Z and charges for 0.85 seconds with
+  aim proportional to (1, 0.20800395216). Both sides then chase possession and aim open-play shots at the far
   post. A blocked or saved shot can produce a scoreless run on a healthy
   server. Inspect `shot.path` (ball XYZ and keeper XZ), `shot.contacts`,
   `openPlayAttempts` and `openPlayShots` to distinguish these outcomes.
   It cannot set scores or arrange player positions. A run missing
   a pair of tackle outcomes, a goal, or nonempty statistics for both sides
-  fails its coverage check even if rematch worked.
+  fails its coverage check even if rematch worked. Official goals must match
+  the final score. The team responsible for each observed shot, pass and
+  tackle must have a positive count for that action. Rematch must start with
+  zero statistics and no old events or bookings. For simultaneous tackles
+  the two drivers press on a common observed tick while both selected players
+  are close to the ball. Other controls continue between attempts. The report
+  gives both outcome ticks because the links can deliver presses at different
+  times. A null outcome means the original player's event was unconfirmed.
   Compare diagnostics by match ID, server seed, action sequence and event tick.
   These identify a run. Repeating the CLI can produce a different seed.
 - `testLobby({url,browser})` uses two independent app pages, forms and B04

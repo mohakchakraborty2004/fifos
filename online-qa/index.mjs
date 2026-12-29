@@ -9,6 +9,7 @@ export { measureSimulation, playwrightTransport } from './client.mjs'
  * @typedef {object} Options
  * @property {string} url Loopback HTTP origin of the integrated test server
  * @property {number} [rtt] Simulated round trip in ms
+ * @property {boolean} [power] Try a shielded power shot at kickoff
  * @property {boolean} [skipReplay] Vote to skip the first goal replay
  * @property {Function} [transport] Independent connection factory
  * @property {Function} [createSync] Real C01 prediction and reconciliation
@@ -332,6 +333,8 @@ async function rematch(peers, oldCommand) {
   await load(peers)
   const restarted = compare(peers)
   assert.equal(restarted.period, 1)
+  const cleared = stats.map(team => Object.fromEntries(Object.keys(team).map(key => [key, 0])))
+  assert.deepEqual(restarted.stats, cleared, 'rematch must reset every statistic')
   assert.ok(!restarted.events.some(e => oldEvents.has(e.id)), 'old event replayed')
   const stale = { ...oldCommand, seq: 10000, tick: a.state.tick }
   a.send('input', { command: stale })
@@ -345,7 +348,7 @@ async function rematch(peers, oldCommand) {
   await until(peers, 'fresh command after old match', () => a.ack >= valid.seq)
   assert.ok(a.ack < stale.seq, 'acknowledged input from prior match')
   compare(peers)
-  return { score, stats, rematch: a.state.matchId, codeRetained: true }
+  return { score, stats, rematch: a.state.matchId, codeRetained: true, statsReset: true }
 }
 
 /** Real server only. No local simulation or score injection.
@@ -356,7 +359,7 @@ export function testJourney(options) {
     const evidence = { rttMs: options.rtt ?? 0, matchId: peers[0].load.matchId, seed: peers[0].load.seed }
     try {
       const reconnect = options.rtt ? null : () => recover(open, peers)
-      const { oldCommand, verify } = await play(peers, compare, evidence, reconnect, options.skipReplay)
+      const { oldCommand, verify } = await play(peers, compare, evidence, reconnect, options.skipReplay, options.power)
       evidence.clients = peers.map(p => p.report())
       Object.assign(evidence, await rematch(peers, oldCommand))
       await leave(peers)

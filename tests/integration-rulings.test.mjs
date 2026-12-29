@@ -4,6 +4,7 @@ import {createMatch} from '../host/match.mjs'
 import {createLoop} from '../runtime/index.mjs'
 import {create,step,message} from '../integration/simulation.mjs'
 import {createSync,encodeSnapshot} from '../sync/index.mjs'
+import {emitEvent} from '../integration/events.mjs'
 import {createReplay} from '../replay/index.mjs'
 import {effectiveKeeper} from '../contracts/keeper.mjs'
 import {startShootout} from '../match/shootout.mjs'
@@ -527,7 +528,7 @@ for (const team of [0,1]) {
     assert.deepEqual(message(s,team,edit),{ok:false,reason:'invalid-pair'})
     assert.equal(effectiveKeeper(s,team),old)
     // The personnel API also serves callers outside the tactics editor.
-    assert.ok(substitute(s,team,old.id,defender,{dt:1/60,clubs,emit(){}}).ok)
+    assert.ok(substitute(s,team,old.id,defender,{dt:1/60,clubs,emit:emitEvent.bind(null,s)}).ok)
     const {host,views,advance} = paired(t,s)
     advance(3)
     assert.equal(s.restart.keeperId,defender)
@@ -538,8 +539,17 @@ for (const team of [0,1]) {
     assert.equal(continuing.restart,null)
     assert.equal(effectiveKeeper(continuing,team).id,defender)
     assert.equal(effectiveKeeper(continuing,team).position,'DF')
+    assert.ok(continuing.events.some(e=>e.type==='sub'))
+    for (let i=0;i<65;i++) emitEvent(continuing,'kick',{playerId:defender})
+    assert.equal(continuing.events.length,64)
+    assert.ok(!continuing.events.some(e=>e.type==='sub'))
+    assert.equal(effectiveKeeper(structuredClone(continuing),team).id,defender)
     const partial = structuredClone(continuing)
-    partial.players = partial.players.filter(p=>p.team!==team || p.id===defender)
+    const removed = partial.players.find(p=>p.team===team && p.id!==defender)
+    partial.players.splice(partial.players.indexOf(removed),1)
+    partial.personnel[team].replaced = [removed.id]
+    const duplicate = effectiveKeeper(continuing,team)
+    partial.personnel[team].waiting = [{player:duplicate}]
     assert.equal(effectiveKeeper(partial,team),undefined)
     assert.ok(host.message(team,{...edit,outId:defender,inId:reserve}).ok)
     for (const seat of [0,1]) host.restore(seat)

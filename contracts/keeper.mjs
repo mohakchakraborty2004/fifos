@@ -20,10 +20,8 @@ export function effectiveKeeper(s, team) {
   const eligible = s.phase === 'shootout' ? s.shootout?.eligible?.[team] : undefined
   let standIn
   let vacancy = false
-  let slots = 0
   for (const p of s.players) {
     if (p.team !== team) continue
-    slots++
     const natural = p.position === 'GK'
     if (p.red || (eligible && !eligible.includes(p.id)) ||
         squad?.injuries?.some(i => i.playerId === p.id && i.clearedTick == null)) {
@@ -35,5 +33,10 @@ export function effectiveKeeper(s, team) {
   }
   const waiting = squad?.waiting
   if (vacancy || waiting?.some(change => change.player.position === 'GK')) return standIn
-  if (squad?.replaced?.length && slots + (waiting?.length ?? 0) === 11) return standIn
+  if (!squad?.replaced?.length) return
+  // Only current players and pending entrants occupy slots. The outgoing
+  // IDs in replaced are evidence of a change, never extra players.
+  const slots = new Set(s.players.filter(p => p.team === team).map(p => p.id))
+  for (const change of waiting ?? []) slots.add(change.player.id)
+  if (slots.size === 11) return standIn
 }

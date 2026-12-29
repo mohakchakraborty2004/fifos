@@ -90,6 +90,7 @@ test('loopback match and rematch at 15s per half, one goal per ruling, no leaked
     assert.equal(s.events.filter(e => e.type === 'goal').length, 1)
     assert.equal(s.events.filter(e => e.type === 'fulltime').length, 1)
     assert.deepEqual(s.score, team ? [0, 1] : [1, 0])
+    assert.deepEqual(s.stats.map(side => side.goals), s.score)
     assert.deepEqual(JSON.parse(JSON.stringify(s)), s)
   }
   play(first, 0)
@@ -438,4 +439,113 @@ test('extended penalty stays active on a rebound and ends with a secure catch', 
   assert.equal(s.phase, 'halftime')
   assert.equal(s.penaltyExtended, false)
   assert.deepEqual(s.score, [0, 0])
+})
+
+// Simulate B02's touch and matching event plus C05's event-only attempts.
+function actionTick(s, actions, possession, decision = null) {
+  s.tick++
+  s.possession = possession
+  const ctx = { ...context(s), touches: [], contacts: [{ team: 0, kind: 'shot' }] }
+  for (const [team, kind, t, type = 'kick', outcome] of actions) {
+    const play = { team, playerId: ids[team] + 1, kind, tick: s.tick, t, save: type === 'save' }
+    if (!outcome) ctx.touches.push(play)
+    const event = ctx.emit(type, outcome ? { ...play, outcome } : play)
+    s.events.push({ ...event })
+  }
+  stepMatch(s, decision, ctx)
+  stepMatch(s, decision, ctx)
+}
+
+test('official statistics count each confirmed action once through JSON replay and reset on rematch', () => {
+  const s = fixture()
+  const fresh = structuredClone(s.stats)
+  take(s)
+  actionTick(s, [[0, 'through', 0.1], [1, 'slide', 0.3, 'tackle']], 1)
+  actionTick(s, [[0, 'tackle', 0.1, 'tackle', 'miss'], [1, 'dribble', 0.4]], 1)
+  actionTick(s, [[1, 'power', 0.1]], null)
+  const replay = JSON.parse(JSON.stringify(s))
+  for (const state of [s, replay]) {
+    actionTick(state, [[0, 'catch', 0.4, 'save']], 0)
+    actionTick(state, [[0, 'pass', 0.2], [0, 'shot', 0.6], [1, 'catch', 0.9, 'save']],
+      null, { ...goal(0), t: 0.8 })
+    assert.deepEqual(state.stats, [
+      { goals: 1, shots: 1, shotsOnTarget: 1, saves: 1, passes: 2, tackles: 1,
+        corners: 0, fouls: 0, yellowCards: 0, redCards: 0, possessionTicks: 1, possession: 33 },
+      { goals: 0, shots: 1, shotsOnTarget: 1, saves: 0, passes: 0, tackles: 1,
+        corners: 0, fouls: 0, yellowCards: 0, redCards: 0, possessionTicks: 2, possession: 67 }
+    ])
+    const frozen = structuredClone(state.stats)
+    actionTick(state, [[0, 'shot', 0.1]], 1, goal(0))
+    wait(state, 179)
+    assert.deepEqual(state.stats, frozen)
+  }
+  assert.deepEqual(s.stats, replay.stats)
+  const rematch = fixture({ halfSeconds: 15 }, 'second')
+  assert.deepEqual(rematch.stats, fresh)
+  assert.ok(rematch.stats.every(side => Object.values(side).every(v => v === 0)))
+})
+
+test('current-tick events survive rolling log eviction, stale touches and unconfirmed inputs do not count', () => {
+  const s = fixture()
+  take(s)
+  for (let i = 1; i <= 75; i++) {
+    s.tick++
+    const ctx = context(s)
+    const e = ctx.emit('kick', { team: 0, playerId: 'CBA1', kind: 'cross', t: 0.1 })
+    s.events.push({ ...e })
+    s.events = s.events.slice(-64)
+    stepMatch(s, null, ctx)
+  }
+  s.tick++
+  stepMatch(s, null, { ...context(s), touches: [{ team: 0, kind: 'shot', tick: 1, t: 0 }],
+    contacts: [{ kind: 'shot', team: 0 }] })
+  assert.equal(s.stats[0].passes, 75)
+  assert.equal(s.stats[0].shots, 0)
+  assert.equal(s.stats[0].possession, 0)
+  assert.equal(s.stats[1].possession, 0)
+})
+
+test('C14 counters use the ruling once for advantage, recall, cards and corners', () => {
+  const s = fixture()
+  take(s)
+  tick(s, { ...foul(), type: 'advantage' })
+  const card = { playerId: 'CBA1', color: 'yellow', reason: 'reckless' }
+  tick(s, { ...foul(), reason: 'advantage recalled', offenceTick: 1, cards: [card] })
+  wait(s, 30)
+  take(s)
+  tick(s, { ...foul(), cards: [card, { ...card, color: 'red', reason: 'second caution' }] })
+  wait(s, 30)
+  take(s)
+  actionTick(s, [[1, 'placed', 0.1], [0, 'tip', 0.3, 'save']], null, { ...foul('corner'), reason: 'goalLine' })
+  wait(s, 30)
+  assert.equal(s.stats[0].fouls, 2)
+  assert.equal(s.stats[0].yellowCards, 2)
+  assert.equal(s.stats[0].redCards, 1)
+  assert.equal(s.stats[1].corners, 1)
+  assert.equal(s.stats[1].shotsOnTarget, 1)
+  take(s)
+  tick(s, { ...foul('indirect'), reason: 'offside' })
+  assert.equal(s.stats[0].fouls, 2)
+})
+
+test('shootout contacts, goals and retakes leave match statistics unchanged', () => {
+  const s = knockout()
+  const before = structuredClone(s.stats)
+  take(s)
+  actionTick(s, [[0, 'shot', 0.1], [1, 'tip', 0.2, 'save']], 1, foul('penalty'))
+  kick(s, 'goal')
+  assert.deepEqual(s.stats, before)
+})
+
+test('touch-only physics, separate actions in one tick and a parry into goal count once', () => {
+  const s = fixture()
+  take(s)
+  s.tick++
+  const shot = { tick: s.tick, t: 0.1, team: 0, playerId: 'CBA1', kind: 'chip' }
+  const save = { tick: s.tick, t: 0.6, team: 1, playerId: 'VGR0', kind: 'parry', save: true }
+  stepMatch(s, { ...goal(0), t: 0.9 }, { ...context(s), touches: [shot, { ...shot }, save] })
+  assert.equal(s.stats[0].shots, 1)
+  assert.equal(s.stats[0].shotsOnTarget, 1)
+  assert.equal(s.stats[0].goals, 1)
+  assert.equal(s.stats[1].saves, 1)
 })

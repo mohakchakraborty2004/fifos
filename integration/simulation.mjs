@@ -18,7 +18,7 @@ import { evaluateOffside } from '../offside/index.mjs'
 import { evaluateFouls, finalizeSanctions } from '../discipline/index.mjs'
 import { decide } from '../referee/index.mjs'
 
-const sides = [0,1]
+const sides = /** @type {const} */ ([0,1])
 
 // Each tick has a private random stream, independent of other matches and rendering.
 function context(s) {

@@ -1,0 +1,386 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { samples } from '../contracts/samples.mjs'
+import { createInput } from '../input/index.mjs'
+import { createDirectory } from '../rooms/index.mjs'
+import { createLoop } from '../runtime/index.mjs'
+import { movePlayer } from '../movement/index.mjs'
+import { createSync, encodeSnapshot } from '../sync/index.mjs'
+
+const epoch = 1800000000000
+const local = (s, seat = 0) => s.players.find(p => p.id === s.selected[seat])
+const full = (s, ack = 0) => encodeSnapshot(s, null, ack, epoch)
+const advance = (s, ticks = 3) => ({ ...structuredClone(s), tick: s.tick + ticks, clock: s.clock + ticks / 60 })
+const event = e => ({ v: 1, type: 'event', event: e })
+
+test('codec detaches plain JSON, replaces whole arrays, omits unchanged data and credentials', () => {
+  const { live } = samples()
+  const before = structuredClone(live)
+  const base = full(live)
+  const next = advance(live)
+  local(next).stamina = 0.9
+  next.advantage = { team: 0 }
+  next.offside = { playerId: next.selected[1] }
+  const expected = structuredClone(next)
+  const delta = encodeSnapshot(next, live, 2, epoch + 50)
+  assert.deepEqual(next, expected)
+  assert.deepEqual(live, before)
+  assert.equal(delta.type, 'delta')
+  assert.equal(delta.baseTick, live.tick)
+  assert.deepEqual(Object.keys(delta.patch).sort(), ['advantage', 'clock', 'offside', 'players', 'tick'])
+  local(live).yellow++
+  local(next).stamina = 0
+  assert.deepEqual(base.state, before)
+  assert.deepEqual({ ...base.state, ...delta.patch }, expected)
+  next.token = 'private'
+  next.players[0].resumeToken = 'private'
+  for (const prior of [null, before]) {
+    assert.doesNotMatch(JSON.stringify(encodeSnapshot(next, prior, 2, epoch)), /private/)
+  }
+})
+
+test('independent baselines for match, phase, score, bookings, lineup, period and periodic recovery', () => {
+  const { live } = samples()
+  for (const change of [
+    s => { s.matchId = 'new' }, s => { s.phase = 'goal' }, s => { s.score[1]++ },
+    s => { local(s).yellow++ }, s => { local(s).id = 'sub' }, s => { s.period++ },
+    s => { s.tick += 30 }, s => { delete s.offside }
+  ]) {
+    const next = advance(live)
+    change(next)
+    assert.equal(encodeSnapshot(next, live, 10, epoch).type, 'snapshot')
+  }
+})
+
+test('predict with B03 immediately, replay only unacked input, ease small errors and respect selection', () => {
+  const { live, command } = samples()
+  const sent = []
+  let time = 0
+  const client = createSync({ send: m => sent.push(m), seat: 0, now: () => time })
+  assert.equal(client.sample(), null)
+  assert.equal(client.input(command), false)
+  const snap = full(live, 3)
+  client.receive(snap)
+  assert.equal(client.input(command), true)
+  assert.equal(client.input(command), false)
+  assert.equal(client.input({ ...command, seq: 5, matchId: 'stale' }), false)
+  assert.deepEqual(sent, [{ v: 1, type: 'input', command }])
+  const first = client.sample()
+  assert.ok(local(first).pos.x > local(live).pos.x)
+  assert.equal(local(first).predictedKick.action, 'through')
+  assert.deepEqual(first.ball, live.ball)
+  assert.deepEqual(first.events, [])
+  const c2 = { ...command, action: 'none', tick: 602, seq: 5 }
+  client.input(c2)
+  const old = local(client.sample()).pos
+  c2.move.x = -1
+  const next = advance(live)
+  local(next).pos.x += 0.2
+  time = 50
+  client.receive(encodeSnapshot(next, live, 4, epoch + time))
+  assert.deepEqual(local(client.sample()).pos, old)
+  assert.ok(!local(client.sample()).predictedKick)
+  const expected = structuredClone(local(next))
+  movePlayer(expected, { ...c2, move: { x: 1, z: 0 } }, { dt: 1 / 60 })
+  assert.deepEqual(local(client.sample(150)).pos, expected.pos)
+  const switched = advance(next)
+  switched.selected[0] = next.nextSelected[0]
+  time = 160
+  client.receive(full(switched, 4))
+  assert.deepEqual(local(client.sample()), local(switched))
+  assert.deepEqual(snap.state, live)
+  client.dispose()
+  assert.equal(client.input({ ...command, seq: 6 }), false)
+  assert.equal(client.receive(snap), false)
+  assert.equal(client.sample(), null)
+})
+
+test('remote playout uses monotonic ms, adapts to jitter and never delays contact or score', () => {
+  const { live, goal } = samples()
+  let time = 100
+  const client = createSync({ send() {}, seat: 0, now: () => time })
+  client.receive(full(live))
+  const next = advance(live)
+  const remoteX = local(live, 1).pos.x
+  local(next, 1).pos.x += 0.4
+  next.ball.pos.x += 1
+  time += 50
+  client.receive(encodeSnapshot(next, live, 0, epoch + 50))
+  const middle = client.sample(175)
+  assert.equal(local(middle, 1).pos.x, remoteX + 0.2)
+  assert.equal(middle.ball.pos.x, live.ball.pos.x + 0.5)
+  middle.ball.pos.x = 200
+  assert.deepEqual(client.sample(200), next)
+  let prev = next
+  for (let i = 2; i < 10; i++) {
+    const state = advance(prev)
+    local(state, 1).pos.x += 0.4
+    time = 100 + i * 50 + (i % 2 ? 0 : 35)
+    client.receive(encodeSnapshot(state, prev, 0, epoch + i * 50))
+    prev = state
+  }
+  assert.ok(local(client.sample(time + 50), 1).pos.x < local(prev, 1).pos.x)
+  const contact = advance(prev)
+  contact.lastTouch = { playerId: live.selected[1], tick: contact.tick, kind: 'tackle' }
+  contact.ball.vel.x = -8
+  time += 50
+  client.receive(full(contact))
+  assert.deepEqual(client.sample().ball, contact.ball)
+  client.receive(full(goal))
+  assert.deepEqual(client.sample(), goal)
+})
+
+test('playout re-anchors after a pause and holds the last known position during starvation', () => {
+  const { live } = samples()
+  let now = 0
+  const client = createSync({ send() {}, seat: 0, now: () => now })
+  client.receive(full(live))
+  now = 30_000
+  assert.deepEqual(client.sample(), live)
+  const resume = advance(live)
+  local(resume, 1).pos.x = 2
+  client.receive(encodeSnapshot(resume, live, 0, epoch + now))
+  const next = advance(resume)
+  local(next, 1).pos.x = 2.4
+  now += 50
+  client.receive(encodeSnapshot(next, resume, 0, epoch + now))
+  assert.equal(local(client.sample(now + 25), 1).pos.x, 2.2)
+  assert.deepEqual(client.sample(now + 5000), next)
+})
+
+test('missing delta requests one resync, recovers on keyframe, ignores stale tick/ack and rematch traffic', () => {
+  const { live, command, load, goal } = samples()
+  const resyncs = []
+  const client = createSync({ seat: 0, send() {}, onResync: id => resyncs.push(id) })
+  client.receive(load)
+  client.receive(full(live, 3))
+  const missed = advance(live)
+  const gap = encodeSnapshot(advance(missed), missed, 4, epoch + 100)
+  assert.equal(client.receive(gap), false)
+  assert.equal(client.receive(gap), false)
+  assert.deepEqual(resyncs, [live.matchId])
+  assert.deepEqual(client.sample(), live)
+  client.input(command)
+  const key = advance(live, 30)
+  assert.equal(client.receive(full(key, 3)), true)
+  assert.ok(local(client.sample()).pos.x > local(key).pos.x)
+  assert.equal(client.receive(full(missed, 5)), false)
+  assert.equal(client.receive(full(advance(key), 2)), false)
+  const oldGoal = event(goal.events[0])
+  assert.equal(client.receive(oldGoal), true)
+  assert.equal(client.receive(oldGoal), false)
+  assert.deepEqual(client.sample().score, [0, 0])
+  client.receive(full(goal, 4))
+  assert.deepEqual(client.sample(), goal)
+  const newId = 'sample'
+  client.receive({ ...load, matchId: newId })
+  assert.equal(client.sample(), null)
+  client.receive(full({ ...live, matchId: newId }))
+  for (const m of [load, full(goal, 4), oldGoal, gap]) assert.equal(client.receive(m), false)
+  assert.deepEqual(client.sample().events, [])
+  assert.equal(client.input({ ...command, matchId: newId, seq: 1 }), true)
+})
+
+test('A04 seat recovery discards speculative input and resumes at a fresh authoritative frame', () => {
+  const { live, command } = samples()
+  const directory = createDirectory()
+  const home = directory.create('Ada')
+  const away = directory.join(home.room.code, 'Paz')
+  const client = createSync({ send() {}, seat: away.seat })
+  client.receive(full(live, 3))
+  client.input(command)
+  assert.ok(local(client.sample(), 1).predictedKick)
+  directory.disconnect(away.token)
+  const session = directory.resume(away.token)
+  client.receive({ v: 1, type: 'welcome', ...session, room: { ...session.room, matchId: live.matchId } })
+  assert.equal(client.sample(), null)
+  assert.equal(client.receive(full({ ...live, tick: live.tick - 1 }, 3)), false)
+  client.receive(full(live, 3))
+  assert.deepEqual(client.sample(), live)
+  assert.equal(client.input(command), false)
+})
+
+// Isolated §8 harness. Real B04, B03 and A02, scripted B05/rules fixture.
+// Seeded uniform [-12,12) ms one-way jitter. In the loss runs, drop one in
+// each complete block of 50 ordinary inputs per seat, and one of the first
+// 50 replication frames per seat. Discard these at the application boundary
+// to force missing commands and broken delta chains. Action edges travel
+// reliably. Delay the away goal event by an extra RTT to model retransmit.
+// Also deliver every event twice and replay old release packets out of order.
+function latency(rtt, loss) {
+  let seed = 0xc01
+  function random() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 2 ** 32
+  }
+  const { live: state } = samples()
+  const originTick = state.tick
+  const queue = []
+  const corrections = []
+  const tickTimes = []
+  const bytes = [0, 0]
+  const ack = [0, 0]
+  const seats = [0, 1]
+  const inbox = [new Map(), new Map()]
+  const frameDrop = seats.map(() => 1 + Math.floor(50 * random()))
+  const inputDrop = seats.map(() => [0, 50, 100].map(n => n + 1 + Math.floor(50 * random())))
+  let time = 0
+  const response = []
+  let resyncs = 0
+  let dismissed = 0
+  let previous = null
+  let goalDue = Infinity
+  let contests = 0
+
+  function transmit(msg, direction, deliver, drop = false, extra = 0) {
+    const json = JSON.stringify(msg)
+    bytes[direction] += Buffer.byteLength(json)
+    if (!drop) queue.push({ at: time + rtt / 2 + 24 * random() - 12 + extra,
+      run: () => deliver(JSON.parse(json)) })
+  }
+  function deliverDue() {
+    queue.sort((a, b) => a.at - b.at)
+    while (queue.length && queue[0].at <= time) queue.shift().run()
+  }
+
+  const clients = seats.map(seat => createSync({
+    seat, now: () => time, onCorrection: metres => corrections.push(metres),
+    onResync: () => resyncs++,
+    send(msg) {
+      function process({ command: c }) {
+        if (c.seq <= ack[seat] || inbox[seat].has(c.tick)) {
+          dismissed++
+          return
+        }
+        inbox[seat].set(c.tick, c)
+      }
+      transmit(msg, 0, process, loss && inputDrop[seat].includes(msg.command.seq))
+      if (msg.command.edge === 'release') transmit(msg, 0, process, false, 500)
+    }
+  }))
+  const controls = seats.map(() => {
+    const target = new EventTarget()
+    const input = createInput({ target })
+    function key(code, down) {
+      target.dispatchEvent(Object.assign(new Event(down ? 'keydown' : 'keyup'), { code }))
+    }
+    key('KeyW', true)
+    return { input, key }
+  })
+  for (const client of clients) client.receive(full(state))
+
+  function emit(type, team) {
+    const e = { id: state.matchId + ':' + state.events.length, type, team,
+      tick: state.tick, playerId: state.selected[team] }
+    state.events.push(e)
+    for (const seat of seats) {
+      const retry = loss && seat === 1 && type === 'goal'
+      transmit(event(e), 1, clients[seat].receive, false, retry ? rtt : 0)
+      transmit(event(e), 1, clients[seat].receive, false, rtt + 200)
+    }
+  }
+
+  // The host fixture bins the two commands by their authored tick with a
+  // fixed delivery allowance. One server decision gives the shot priority.
+  const allowance = Math.ceil((rtt / 2 + 12) * 60 / 1000)
+  function step(dt, tick) {
+    const start = performance.now()
+    state.tick++
+    state.clock += dt
+    const requested = state.tick - allowance
+    const commands = seats.map(seat => {
+      const c = inbox[seat].get(requested)
+      if (c) ack[seat] = c.seq
+      inbox[seat].delete(requested)
+      return c
+    })
+    for (const p of state.players) {
+      if (p.id === state.selected[p.team]) movePlayer(p, commands[p.team], { dt })
+    }
+    if (commands[0]?.action === 'shot' && commands[0].edge === 'release' &&
+        commands[1]?.action === 'tackle' && commands[1].edge === 'press') {
+      contests++
+      emit('tackle', 1)
+      emit('kick', 0)
+      state.lastTouch = { playerId: state.selected[0], tick: state.tick,
+        kind: 'shot', team: 0, t: 0.4, pos: { ...state.ball.pos }, deliberate: true, save: false }
+      state.ball.vel.x = 24
+      goalDue = tick + 12
+    }
+    if (tick === goalDue) {
+      state.phase = 'goal'
+      state.score[0]++
+      state.stats[0].goals = state.score[0]
+      emit('goal', 0)
+    }
+    if (tick === 240) state.phase = 'fulltime'
+    if (tick % 3 === 0) {
+      for (const seat of seats) {
+        const msg = encodeSnapshot(state, previous, ack[seat], epoch + time)
+        transmit(msg, 1, clients[seat].receive, loss && tick / 3 === frameDrop[seat])
+      }
+      previous = structuredClone(state)
+    }
+    tickTimes.push(performance.now() - start)
+  }
+
+  const loop = createLoop({ step })
+  for (let tick = 1; tick <= 240; tick++) {
+    time = tick * 1000 / 60
+    deliverDue()
+    if (tick <= 181) {
+      for (const seat of seats) {
+        const { input, key } = controls[seat]
+        if (tick === 179 + seat) key('KeyK', true)
+        if (tick === 180 + seat) key('KeyK', false)
+        const command = input.sample({ tick: originTick + tick, matchId: state.matchId,
+          dt: 1 / 60, attacking: !seat, forward: { x: seat ? -1 : 1, z: 0 } })
+        const client = clients[seat]
+        const start = performance.now()
+        assert.ok(client.input(command))
+        const shown = client.sample()
+        const elapsed = performance.now() - start
+        if (tick === 1) {
+          assert.notEqual(local(shown, seat).pos.x, local(state, seat).pos.x)
+          response.push(elapsed)
+        }
+        if (!seat && tick === 180) {
+          assert.equal(local(shown).predictedKick.action, 'shot')
+          assert.equal(shown.lastTouch, null)
+        }
+      }
+    }
+    loop.advance(1 / 60)
+  }
+  time += 1000
+  deliverDue()
+  assert.equal(queue.length, 0)
+  assert.equal(response.length, 2)
+  assert.equal(dismissed, 2)
+  assert.equal(contests, 1)
+  assert.ok(corrections.length)
+  if (loss) assert.ok(resyncs >= 2)
+  for (const seat of seats) {
+    const final = clients[seat].sample()
+    assert.deepEqual(final.score, [1, 0])
+    assert.deepEqual(final.events.map(e => e.type), ['tackle', 'kick', 'goal'])
+    assert.deepEqual(final, state)
+    controls[seat].input.dispose()
+    clients[seat].dispose()
+  }
+  const p95 = values => values.sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1]
+  return { responseFrames: 0, maxInputToSampleMs: +Math.max(...response).toFixed(3),
+    correctionP95m: +p95(corrections).toFixed(4),
+    correctionMaxM: +Math.max(...corrections).toFixed(4), resyncs,
+    // Mean JSON payload per client over four simulated seconds, no WS overhead.
+    upKBps: +(bytes[0] / 8000).toFixed(1), downKBps: +(bytes[1] / 8000).toFixed(1),
+    fixtureTickP95ms: +p95(tickTimes).toFixed(3) }
+}
+
+for (const rtt of [50, 100, 180]) {
+  for (const loss of [false, true]) {
+    test(`simulated ${rtt} ms RTT, jitter, ${loss ? 'up to 2%' : 'zero'} loss: one tackle, shot and goal`, t => {
+      t.diagnostic(JSON.stringify(latency(rtt, loss)))
+    })
+  }
+}

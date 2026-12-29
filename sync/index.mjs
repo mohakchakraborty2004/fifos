@@ -223,7 +223,7 @@ export function createSync({
     lastSeq = Math.max(lastSeq, ack)
     events.confirm(tick, state.events !== latest?.events ? state.events : undefined)
     latest = state
-    buffer.push(state, msg.serverTime, time)
+    buffer.push(state, msg.serverTime, time, seat)
     reconcile(state, time)
     return true
   }
@@ -255,24 +255,30 @@ export function createSync({
    * predictedKick {seq,action,edge,age} is a local animation
    * cue in seconds, never an Event. Acknowledgement or expiry removes it.
    * @param {number} [nowMs] performance.now() or requestAnimationFrame time
-   * @param {{ballTick?:number}} [timing] Optional caller-owned output. For this
-   * sample only, ballTick is the displayed ball's simulation tick (possibly
-   * fractional), or undefined when unavailable. The state tick remains official.
+   * @param {{ballTick?:number,playerTicks?:Record<string,number>}} [timing]
+   * Optional caller-owned output. ballTick and playerTicks[id] describe the
+   * displayed motion in simulation ticks, including interpolation or replay
+   * of unacknowledged movement. The state tick remains the event clock.
    * @returns {State|null}
    */
   function sample(nowMs = now(), timing) {
     if (disposed || !latest) {
-      if (timing) delete timing.ballTick
+      if (timing) {
+        delete timing.ballTick
+        delete timing.playerTicks
+      }
       return null
     }
     const out = structuredClone({ ...latest, events: events.sample() })
-    const ballTick = buffer.apply(out, seat, nowMs)
+    if (timing) timing.playerTicks = Object.fromEntries(out.players.map(p => [p.id, out.tick]))
+    const ballTick = buffer.apply(out, seat, nowMs, timing?.playerTicks)
     if (timing) timing.ballTick = Number.isFinite(ballTick) ? ballTick : undefined
     if (prediction) {
       // Only overlay motion. Even if B03 expired the private impact, C06
       // needs the authoritative impact and presentation tick together.
       const player = out.players.find(p => p.id === out.selected[seat])
       if (!player) return out
+      if (timing?.playerTicks) timing.playerTicks[player.id] = out.tick + pending.length
       player.pos = displayedPosition(prediction, nowMs)
       player.vel = { ...prediction.vel }
       player.facing = { ...prediction.facing }

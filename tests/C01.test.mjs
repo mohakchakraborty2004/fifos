@@ -514,6 +514,7 @@ for (const seat of [0, 1]) {
     for (let frame = 0; frame < 3; frame++) {
       const shown = client.sample(now + frame * 1000 / 60, timing)
       assert.equal(timing.ballTick, prepared.tick)
+      assert.ok(shown.players.every(p => timing.playerTicks[p.id] === prepared.tick))
       assert.deepEqual(shown.ball, prepared.ball)
       assert.deepEqual(shown.players, prepared.players)
       assert.deepEqual(shown.events, prepared.events)
@@ -571,6 +572,94 @@ for (const seat of [0, 1]) {
     client.dispose()
   })
 }
+
+test('remote heading and stride cross their seams on the same timeline as translation', () => {
+  for (const seat of [0, 1]) for (const fps of [30, 60, 120]) for (const paired of [false, true]) {
+    const { live } = samples()
+    let now = 0, prior = null
+    const client = createSync({ seat, now: () => now, send: assert.fail })
+    const packets = []
+    const angle = t => (seat ? -1 : 1) * (170 + t * 3) * Math.PI / 180
+    for (let t = 0; t <= 30; t += 3) {
+      const state = advance(live, t)
+      const p = local(state, 1 - seat)
+      p.pos.x = t / 10
+      p.facing = { x: Math.sin(angle(t)), z: Math.cos(angle(t)) }
+      p.stride = (0.94 + t / 30) % 1
+      const delay = t && paired ? (t % 6 ? 4.5 : 1.5) : 0
+      packets.push({ at: t + delay, msg: encodeSnapshot(state, prior, 0, epoch + t * 1000 / 60) })
+      prior = state
+    }
+    const timing = {}
+    let last = 0
+    for (let half = 0; half <= 90; half++) {
+      now = half * 1000 / 120
+      while (packets[0]?.at <= half / 2) assert.ok(client.receive(packets.shift().msg))
+      if (half % (120 / fps)) continue
+      const shown = client.sample(now, timing)
+      const p = local(shown, 1 - seat)
+      const t = timing.playerTicks[p.id] - live.tick
+      assert.ok(t >= last && t <= 30)
+      last = t
+      assert.ok(Math.abs(p.pos.x - t / 10) < 1e-8)
+      assert.ok(Math.hypot(p.facing.x - Math.sin(angle(t)), p.facing.z - Math.cos(angle(t))) < 1e-8)
+      assert.ok(Math.abs(p.stride - (0.94 + t / 30) % 1) < 1e-8)
+      assert.equal(timing.playerTicks[shown.selected[seat]], shown.tick)
+      assert.deepEqual(client.sample(now), shown)
+    }
+    assert.equal(last, 30)
+    client.dispose()
+  }
+})
+
+test('one draw distinguishes prediction, held cuts, fresh roles and delayed opponents', () => {
+  const { live, command, load } = samples()
+  let now = 0
+  const client = createSync({ seat: 0, send() {}, now: () => now })
+  const timing = {}
+  assert.ok(client.receive(full(live, 3)))
+  const former = live.selected[0], remote = live.selected[1]
+  const swap = advance(live)
+  swap.selected[0] = live.nextSelected[0]
+  const selected = swap.selected[0]
+  const player = s => s.players.find(p => p.id === former)
+  player(swap).pos.x += 0.3
+  now = 50
+  assert.ok(client.receive(encodeSnapshot(swap, live, 3, epoch + now)))
+  assert.ok(client.input(command))
+  assert.ok(client.input({ ...command, seq: 5 }))
+  assert.ok(!client.input(command))
+  assert.deepEqual(player(client.sample(now, timing)), player(swap))
+  const first = timing.playerTicks
+  assert.deepEqual([first[selected], first[former], first[remote]], [605, 603, 600])
+  const next = advance(swap)
+  player(next).pos.x += 0.3
+  next.players[0].role = 'changed'
+  next.players[0].pos.x += 0.2
+  next.players[1].id = 'replacement'
+  now = 60 // arrive early enough to keep the pre-switch interval in view
+  assert.ok(client.receive(encodeSnapshot(next, swap, 4, epoch + 100)))
+  const shown = client.sample(now, timing)
+  assert.deepEqual(player(shown), player(swap))
+  assert.deepEqual(shown.players[0], next.players[0])
+  assert.equal(first[selected], 605)
+  const ticks = timing.playerTicks
+  assert.equal(ticks[selected], 607)
+  assert.equal(ticks[former], 603)
+  assert.ok(ticks[remote] < 603)
+  assert.equal(ticks[next.players[0].id], 606)
+  assert.equal(ticks.replacement, 606)
+  assert.equal(ticks[live.players[1].id], undefined)
+  assert.equal(Object.keys(ticks).length, shown.players.length)
+  assert.deepEqual(client.sample(now, timing), shown)
+  assert.deepEqual(timing.playerTicks, ticks)
+  client.sample(now + 500, timing)
+  assert.equal(timing.playerTicks[former], 606)
+  assert.ok(client.receive({ ...load, matchId: 'again' }))
+  assert.equal(client.sample(now, timing), null)
+  assert.equal(timing.playerTicks, undefined)
+  client.dispose()
+})
 
 test('ballTick tracks the displayed ball at 60 Hz across 20 Hz updates, early arrival and contact holds', () => {
   const { live } = samples()

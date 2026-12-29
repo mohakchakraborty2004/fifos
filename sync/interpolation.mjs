@@ -1,4 +1,5 @@
 /** @typedef {import('../contracts/index.mjs').State} State */
+/** @typedef {import('../contracts/index.mjs').Player} Player */
 /** @typedef {{pos:Vector, vel:Vector}} Body */
 /** @typedef {{x:number,y?:number,z:number}} Vector */
 const FRAME_MS = 1000 / 20
@@ -20,6 +21,25 @@ function interpolateBody(out, a, b, weight) {
   }
 }
 
+/** @param {Player} out @param {Player} a @param {Player} b @param {number} weight */
+function interpolatePlayer(out, a, b, weight) {
+  interpolateBody(out, a, b, weight)
+  const start = a.facing
+  const end = b.facing
+  if (weight === 0 || weight === 1 || (start.x === end.x && start.z === end.z)) {
+    Object.assign(out.facing, weight === 1 ? end : start)
+  } else {
+    // Signed shorter arc, including turns across the atan2 seam.
+    const angle = Math.atan2(start.x * end.z - start.z * end.x, start.x * end.x + start.z * end.z)
+    const heading = Math.atan2(start.z, start.x) + weight * angle
+    out.facing.x = Math.cos(heading)
+    out.facing.z = Math.sin(heading)
+  }
+  // B03 accumulates forward distance even while backpedalling.
+  const cycle = b.stride - a.stride + Number(b.stride < a.stride)
+  out.stride = weight === 0 ? a.stride : weight === 1 ? b.stride : (a.stride + cycle * weight) % 1
+}
+
 /**
  * Track playout on the simulation timeline in ms. Epoch time is useful for
  * measuring packet spacing, but can't be subtracted from performance.now().
@@ -28,21 +48,33 @@ function interpolateBody(out, a, b, weight) {
 export function createBuffer() {
   /** @type {{state:Pick<State,'tick'|'players'|'ball'|'lastTouch'>,time:number,serverTime:number,arrival:number}[]} */
   const frames = []
+  /** @type {Map<string,number>} First usable pose after a per-player cut. */
+  const starts = new Map()
+  let selected = ''
   let offset = Infinity
   let jitter = 0
   let cursor = -Infinity
   let ballStart = -Infinity
 
-  /** @param {State} state @param {number} serverTime @param {number} arrival */
-  function push(state, serverTime, arrival) {
+  /** @param {State} state @param {number} serverTime @param {number} arrival @param {0|1} [seat] */
+  function push(state, serverTime, arrival, seat = 0) {
     const time = state.tick * TICK_MS
     const prev = frames.at(-1)
     if (prev && arrival - prev.arrival > 500) {
       // A shared pause or suspended tab breaks the previous clock mapping.
       frames.length = 0
+      starts.clear()
       offset = Infinity
       jitter = 0
     } else if (prev) {
+      // A former local player must not rewind to a pre-switch position.
+      // Match C06's 1.8 m placement cut without disturbing unrelated tracks.
+      for (const p of state.players) {
+        const old = prev.state.players.find(q => q.id === p.id)
+        if (!old || old.team !== p.team || old.position !== p.position || old.role !== p.role ||
+            old.red !== p.red || (selected === p.id && state.selected[seat] !== p.id) ||
+            Math.hypot(p.pos.x - old.pos.x, p.pos.z - old.pos.z) > 1.8) starts.set(p.id, time)
+      }
       const travelChange = (arrival - prev.arrival) - (serverTime - prev.serverTime)
       jitter += (Math.min(100, Math.abs(travelChange)) - jitter) / 8
       const touch = state.lastTouch
@@ -55,14 +87,17 @@ export function createBuffer() {
     // Follow the earliest arrival, drifting slowly towards a higher latency.
     offset = Math.min(offset + 1, arrival - time)
     const { tick, players, ball, lastTouch } = state
+    selected = state.selected[seat]
     frames.push({ state: { tick, players, ball, lastTouch }, time, serverTime, arrival })
     if (frames.length > MAX_FRAMES) frames.shift()
+    for (const [id, start] of starts) if (start <= frames[0].time) starts.delete(id)
   }
 
   /** @param {State} out @param {0|1} seat @param {number} now
+   * @param {Record<string,number>} [playerTicks]
    * @returns {number|undefined} Simulation tick of the ball actually displayed.
    */
-  function apply(out, seat, now) {
+  function apply(out, seat, now, playerTicks) {
     if (frames.length < 2) return out.tick
     const delay = FRAME_MS + Math.min(100, 2 * jitter)
     cursor = Math.max(cursor, Math.min(frames[frames.length - 1].time, now - offset - delay))
@@ -71,18 +106,32 @@ export function createBuffer() {
     const a = frames[i - 1]
     const b = frames[i]
     const weight = Math.max(0, (cursor - a.time) / (b.time - a.time))
+    const poseTick = a.state.tick + (b.state.tick - a.state.tick) * weight
     for (const player of out.players) {
       if (player.id === out.selected[seat] || player.red) continue
+      const since = starts.get(player.id)
+      if (since !== undefined && a.time < since) {
+        const source = frames.find(f => f.time === since)?.state
+        const held = source?.players.find(p => p.id === player.id)
+        if (held && source) {
+          interpolatePlayer(player, held, held, 0)
+          if (playerTicks) playerTicks[player.id] = source.tick
+        }
+        continue
+      }
       const start = a.state.players.find(p => p.id === player.id)
       const end = b.state.players.find(p => p.id === player.id)
-      if (start && end) interpolateBody(player, start, end, weight)
+      if (start && end) {
+        interpolatePlayer(player, start, end, weight)
+        if (playerTicks) playerTicks[player.id] = poseTick
+      }
     }
 
     // Show an official contact immediately. Do not rewind the ball across it
     // when the rest of the delayed scene catches up.
     if (a.time >= ballStart) {
       interpolateBody(out.ball, a.state.ball, b.state.ball, weight)
-      return a.state.tick + (b.state.tick - a.state.tick) * weight
+      return poseTick
     }
     const contact = frames.find(f => f.time === ballStart)
     if (contact) {

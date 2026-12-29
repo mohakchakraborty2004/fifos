@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, once } from 'node:events'
+import { WebSocket, WebSocketServer } from 'ws'
+import { createInput } from '../input/index.mjs'
 import { createHost } from '../host/index.mjs'
 import { createDirectory } from '../rooms/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
@@ -13,8 +15,7 @@ import { applyTactics } from '../lineup/index.mjs'
 
 // In-process WebSocket boundary. Exercise A02 via advance() and A04 with real
 // credentials and C01. Tests can substitute the full integrated simulation.
-function setup(t, options = {}) {
-  const wss = new EventEmitter()
+function setup(t, options = {}, wss = new EventEmitter()) {
   const loops = [], steps = [], messages = [], configs = []
   const simulation = {
     create(config) {
@@ -557,6 +558,77 @@ function controls(matchId) {
     command: { matchId, seq: ++seq, tick: 1, action, edge, held,
       move: { x: 0, z: 0 }, aim: { x: -1, z: 0 }, assist: 0.5,
       sprint: false, shield: false, ...fields }
+  })
+}
+
+// Use a pong as a barrier so every frame in the burst reaches B05 before
+// advancing the clock, independent of how TCP splits the writes.
+async function wirePeer(t, port) {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`)
+  t.after(() => socket.terminate())
+  await once(socket, 'open')
+  const frames = []
+  let time = 0
+  socket.on('message', data => frames.push(JSON.parse(data)))
+  return {
+    frames,
+    last: type => frames.findLast(m => m.type === type),
+    async send(...messages) {
+      for (const msg of messages) socket.send(JSON.stringify({ v: 1, ...msg }))
+      socket.send(JSON.stringify({ v: 1, type: 'ping', time: ++time }))
+      while (frames.at(-1)?.time !== time) await once(socket, 'message')
+    }
+  }
+}
+
+for (const size of [21, 26]) {
+  test(`WS: through release and tackle press survive ${size}-frame bursts once per seat`, { timeout: 5000 }, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/ws' })
+    t.after(() => { wss.close() })
+    const { loops, simulation } = setup(t, {}, wss)
+    Object.assign(simulation, integrated)
+    await once(wss, 'listening')
+    const a = await wirePeer(t, wss.address().port)
+    const b = await wirePeer(t, wss.address().port)
+    await a.send({ type: 'create', nickname: 'Ada' })
+    await b.send({ type: 'join', nickname: 'Bea', code: a.last('welcome').room.code })
+    await a.send({ type: 'ready', ready: true })
+    await b.send({ type: 'ready', ready: true })
+    const { matchId } = b.last('load')
+    for (const peer of [a, b]) await peer.send({ type: 'loaded', matchId })
+    loops[0].advance(3)
+
+    for (const peer of [a, b]) {
+      const attacking = peer === a
+      const target = new EventTarget()
+      const device = createInput({ target })
+      const burst = []
+      for (let i = 1; i <= size; i++) {
+        if (i === 1) target.dispatchEvent(Object.assign(new Event('keydown'), { code: attacking ? 'KeyI' : 'KeyW' }))
+        if (i === size) target.dispatchEvent(Object.assign(new Event(attacking ? 'keyup' : 'keydown'),
+          { code: attacking ? 'KeyI' : 'KeyK' }))
+        const command = device.sample({ matchId, tick: 180 - size + i, attacking, dt: 1 / 60 })
+        burst.push({ type: 'input', command })
+      }
+      device.dispose()
+      const edge = burst.at(-1)
+      assert.deepEqual([edge.command.action, edge.command.edge], attacking ? ['through', 'release'] : ['tackle', 'press'])
+      await peer.send(...burst)
+      loops[0].advance(3 / 60)
+      await peer.send(edge)
+    }
+    loops[0].advance(6 / 60)
+    await Promise.all([a.send(), b.send()])
+    const acks = [a, b].map(peer => peer.frames.findLast(m => m.type === 'snapshot' || m.type === 'delta').ack)
+    assert.deepEqual(acks, [size, size])
+    for (const peer of [a, b]) {
+      assert.equal(peer.frames.filter(m => m.code === 'RATE_LIMITED').length, size - 19)
+      assert.equal(peer.last('error').code, 'STALE_SEQ')
+      const events = peer.frames.filter(m => m.type === 'event').map(m => m.event)
+      assert.equal(events.filter(e => e.team === 0 && e.type === 'kick' && e.kind === 'through').length, 1)
+      assert.equal(events.filter(e => e.team === 1 && e.type === 'tackle').length, 1)
+    }
   })
 }
 

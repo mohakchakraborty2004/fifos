@@ -40,10 +40,10 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C16 | replay | e6a84264 | B12 C01 | verified | 44571e5 confirmed poses through missed frames, 22 rigs and ball matched |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | verified | 639d1ae live substitution and reload at 0a6d17f, HT Escape and kickoff checked at 628540b |
 | D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 93114b9 evidence, all five open-play profiles passed at 4cb5116 |
-| D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | da25801 includes both opt-in scans, 102 strict cases including goals at 189 and 415 |
+| D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 4bd04cd adds the 60 Hz support diagnostic, verified on both seeds and detail levels |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | ready for integration | 0d44373 matched capture driver, comparison pending |
 | D04 | perf | cbdc3a77 | A02 B05 D01 | verified | 3cf6c51 profiling harness, paired High and Auto on software, hardware unverified |
-| D05 | distribution | 49601609 | D01–04 | verified | d4d9939 documents High fallback and missed releases. 16331b1 packages evidence and provenance |
+| D05 | distribution | 49601609 | D01–04 | verified | e453fab adds D04 results for fa4ade2 and retains the d4d9939 High fallback and missed releases |
 
 ## Reproduce
 
@@ -222,3 +222,9 @@ The serial strict run on f2af6d0 passed 782 checks with 26 opt-ins. These compri
 The deferred replay check passed separately on the bd1ba45 runtime. Both browser seek cases reported zero measured limb and panel rotation error. No full browser rerun was made for this motion-only follow-up.
 
 **Packaging rehearsal.** Two local f2af6d0 ZIPs were byte-identical with 219 files, including `athlete/jersey.mjs`, MakeHuman source notes, `motion/carry.mjs`, the online evidence, reference notes and laws 1–17. The offline production install and both Python packaging tests passed. D05 passed five tests on the first run. Its byte comparison caught the newer `motion/ground.mjs` in the working tree against the older f2af6d0 ZIP. Repeating the comparison and two-profile join from the matching Git archive passed. The two WebGL processes, rapid and spaced keys and WebGL-disabled fallback all passed on this pin. This was a temporary local check. Release remains on hold.
+
+### Support diagnostic before the correction
+
+Run `node sim-qa/boot-report.mjs --carry --json` with D02 4bd04cd. The scan records the lowest boot vertices at 60 Hz for 171 consecutive ticks. On bd1ba45 motion, seeds 42 and 20260054 both reproduced 350 ms with both boots above 20 mm. At tick 255 the lower boot reached 95.66 mm on Close and 95.73 mm on Broadcast. Across the scan the left boot came within 1 mm of the turf for three ticks and the right for 38. The original contact report remained byte-identical, including 13 contacts and a goal at 415 for each seed. The scan measures geometry. The separate D03 30 fps Pitchside comparison and final build remain on hold for the C06 support correction.
+
+D05 e453fab adds [D04 paired and matched timings](../distribution/TESTS.md#performance-comparison-on-fa4ade2) for fa4ade2. These are historical SwiftShader measurements. Automatic rendered two live seats at 13.34 and 13.50 fps in the pooled runs. High showed different results for the corner and counterattack. The local D02 strict, D04 and D05 test run passed 109 checks with five production-host opt-ins skipped. Both Python packaging tests passed. This intake changed only QA tools and documentation.

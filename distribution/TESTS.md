@@ -52,6 +52,48 @@ The server rejected 24 inputs for exceeding its rate limit, including
 two action transitions after the last shot. The data do not establish
 why the match ended scoreless.
 
+## Performance comparison on fa4ade2
+
+**Use Automatic for normal play.** D04 compared clean builds of `8dca87c`
+and `fa4ade2` on four AMD EPYC cores using Chrome 159 and SwiftShader
+at 1920 × 1080 with a device pixel ratio of 1. Both builds missed the
+60 fps rendering target. No physical GPU was tested.
+
+### Two clients in live play
+
+Automatic selected Low at 960 × 540. D04 reversed the build order for
+the second 30-second run and pooled the samples after warm-up.
+
+| Build and seat | Frames/s | Median frame interval (ms) | 95th percentile (ms) |
+| --- | ---: | ---: | ---: |
+| `8dca87c` home | 12.32 | 66.7 | 200 |
+| `fa4ade2` home | 13.34 | 66.6 | 183.4 |
+| `fa4ade2` away | 13.50 | 66.6 | 183.3 |
+
+Home frame rates on `fa4ade2` ranged from 9.63 to 17.09 fps across runs.
+That variation limits confidence in the pooled increase. Live play
+recorded no input rejections or stale-state probes.
+
+**Server simulation** on `fa4ade2` stayed within the 16.67 ms budget
+for all 3,785 steps. The 95th percentile step time was 5.474 ms.
+
+### Matched scenes
+
+Both builds rendered identical 22-player states from seed 42. Each cell
+shows the median / 95th percentile frame interval in milliseconds.
+Lower values are faster. Automatic used three runs of 40 frames per
+scene. Isolated High used 40 frames per scene at native 1920 × 1080.
+
+| Quality and scene | `8dca87c` (ms) | `fa4ade2` (ms) |
+| --- | ---: | ---: |
+| Automatic, counterattack | 50 / 83.4 | 50 / 83.3 |
+| Automatic, corner | 49.9 / 50.1 | 50 / 50.1 |
+| High, counterattack | 858.3 / 966.6 | 891.65 / 1049.9 |
+| High, corner | 774.95 / 866.6 | 700 / 766.6 |
+
+Automatic timings were nearly unchanged. On High, `fa4ade2` rendered
+the counterattack more slowly and the corner faster.
+
 ## Performance on ba1e068
 
 D04 reported two separate measurements for `ba1e068`. These results

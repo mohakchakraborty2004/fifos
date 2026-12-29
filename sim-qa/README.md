@@ -331,6 +331,29 @@ and goal at tick 415. Selected Orlen observations in mm follow.
 These measurements are diagnostic. The regular regression suite does
 not load the scan or apply a new tolerance.
 
+### Optional Orlen ground clearance scan
+
+```sh
+node sim-qa/boot-report.mjs --carry
+node sim-qa/boot-report.mjs --carry --json
+```
+
+The same cutback run measures both of Orlen's skinned boots at 60 Hz
+from tick 135 through 305 inclusive. Use `inspectBootContacts(seed,{carry:true})`
+to obtain the contact report plus `carry.frames` with each boot's lowest
+world Y in mm. Each detail level reports every interval where both boots
+are strictly above 20 mm. Duration counts consecutive samples divided by
+60. Support means a boot reaches within 1 mm of the turf or below it.
+This measures geometry only. It cannot determine weight on the foot.
+
+On `f2af6d0` with motion `51baf52`, seeds 42 and 20260054 both had
+21 consecutive samples (350 ms) above 20 mm on ticks 175–195 and
+206–226. The broadcast mesh also reached 21 on 271–291. The lower boot
+peaked at 95.66 mm close and 95.73 mm broadcast on tick 255.
+Both meshes showed left support for three ticks (147–149) and right
+support for 38 ticks (135–138, 164–170, 198–203, 229–235, 263–268,
+294–299 and 304–305). These are diagnostic observations only.
+
 ### Diagnostic comparison
 
 The original `4fb2fa4` baseline passed 69/76 with the expanded harness.

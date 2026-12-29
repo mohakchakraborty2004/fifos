@@ -49,12 +49,32 @@ accumulator is needed. The lifecycle guard ignores repeated ticks, including aft
 | `corners` | Awarded by a ruling, including delay turnovers. Preparation and delivery do not add another. |
 | `fouls` | Direct free kicks, penalties, obstruction, dangerous play and advantage, charged to the offending side. Recall does not add another. |
 | `yellowCards`, `redCards` | Cautions and dismissals in the personnel record. |
-| `possessionTicks`, `possession` | Live ticks of confirmed team control and rounded percentage of both teams' controlled ticks. Loose balls are excluded. Both percentages start at zero. |
+| `possessionTicks` | Number of live 60 Hz samples for which this team controlled the ball. Divide by 60 for gameplay seconds. |
+| `possession` | Control share as a whole percentage of both teams’ combined controlled ticks. Both shares stay zero until either team controls the ball. |
 
 Only live actions up to the ruling's tick fraction count. Physics reports the same play as a
 touch and an event. Match uses the player, team, kind and fraction to count it once. It ignores
-planned contacts, older event history, celebrations and shoot-out kicks. C14 currently shows
-the first four paired fields in its own display order (shots, on target, saves and corners).
+planned contacts, older event history, celebrations and shoot-out kicks.
+
+### Auditing control share
+
+After physics and restart confirmation, C03 sets `s.possession` to the controlling team or
+`null`. It checks whether the keeper holds the ball or the last player to touch it can play
+it again. A first-time shot can leave the ball out of reach immediately. The shot counts
+even if neither team controls the ball at the sampling point.
+
+Sample once on each tick that enters `stepMatch` in `live`, before a ruling or period end
+can clear possession. Include the tick that puts a restart in play. Exclude preparation,
+intervals, celebrations and shoot-outs. A restart taker assigned before release has no
+claim on those dead ticks.
+
+For an independent audit, count live samples by value (`0`, `1`, `null`) at that point.
+The two official tick counts plus the single unclaimed count must equal all live samples.
+Unclaimed ticks are a test measurement. They are excluded from the share denominator.
+If there is any control, the home share is the nearest integer to
+`100 * homeTicks / (homeTicks + awayTicks)` and the away share is its complement.
+For example, 60 home ticks and zero away ticks in 1,800 live samples give 100% and
+0% of one second of control, with 29 seconds unclaimed. A rematch starts at zero.
 
 ## Competition and personnel
 

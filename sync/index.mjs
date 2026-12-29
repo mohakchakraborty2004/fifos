@@ -6,7 +6,7 @@ export { encodeSnapshot } from './codec.mjs'
 
 /** @typedef {import('../contracts/index.mjs').Command} Command */
 /** @typedef {import('../contracts/index.mjs').State} State */
-/** @typedef {import('../contracts/index.mjs').Restart & {preparedTick?:number,keeperId?:string}} Restart */
+/** @typedef {import('../contracts/index.mjs').Restart & {preparedTick?:number,keeperId?:string,released?:boolean}} Restart */
 /** @typedef {import('../contracts/index.mjs').Player} Player */
 /** @typedef {import('../contracts/index.mjs').Event} MatchEvent */
 /** @typedef {{seq:number,action:Command['action'],edge:Command['edge'],age:number}} KickCue */
@@ -44,13 +44,16 @@ function newlyPlaced(previous, next) {
   const before = previous.restart
   /** @type {Restart|null} */
   const after = next.restart
-  if (after?.preparedTick == null) return false
-  if (after.preparedTick !== before?.preparedTick) return true
-  if (after.kind === 'penalty') return after.keeperId !== before.keeperId
+  if (!after) return false
+  if (after.preparedTick != null) {
+    if (after.preparedTick !== before?.preparedTick) return true
+    if (after.kind === 'penalty') return after.keeperId !== before.keeperId
+    // A released throw or drop can still be in flight under this restart.
+    if (after.released || (next.phase !== 'restart' && next.phase !== 'kickoff')) return false
+  } else if (next.phase !== 'stoppage') return false
 
-  // Free kicks name no keeper. A reserve can displace the stand-in
-  // without changing the wall, the original whistle or the taker's charge.
-  if (next.phase !== 'restart' || (after.kind !== 'direct' && after.kind !== 'indirect')) return false
+  // A reserve can displace the stand-in either at the whistle or after
+  // preparation, without a new restart or a change to the taker's charge.
   const defending = after.team === 0 ? 1 : 0
   return effectiveKeeper(previous, defending)?.id !== effectiveKeeper(next, defending)?.id
 }

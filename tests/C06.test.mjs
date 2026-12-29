@@ -509,3 +509,62 @@ test('B03 and C05 drive pressure, stumble, fall, and paired slide recovery', {
     assert.ok(home.at('hips').y > .79)
   }
 })
+
+test('B02 moving reception on either anatomical side, in both attack directions', async t => {
+  const { matchFactory } = await import('../sim-qa/match.mjs')
+  const { place, launch, xyz, xy } = await import('../sim-qa/support.mjs')
+  const make = await matchFactory(42)
+  let error = 0, slip = 0, step = 0, angle = 0
+  for (const dir of [-1,1]) for (const side of [-1,1]) {
+    const { s, runner:p, tick } = make()
+    place(p,0,0)
+    p.facing.x = dir
+    launch(s, xyz(3.468*dir,.11,-.13*side*dir), xyz(-8*dir))
+    const club = clubs[0]
+    const player = club.players.find(q => q.id === p.id)
+    const athlete = createAthlete(THREE, {player, club, kit:club.home})
+    const {root, joints} = athlete
+    const motion = createMotion(THREE, athlete)
+    t.after(() => { motion.dispose(); athlete.dispose() })
+    const free = joints[side === 1 ? 'leftFoot' : 'rightFoot']
+    const standing = joints[side === 1 ? 'rightFoot' : 'leftFoot']
+    let anchor, old
+    for (let i = 0; i <= 42; i++) {
+      if (i) tick({move:xy(dir*.36), aim:xy(dir),
+        ...(i === 21 ? {action:'pass',edge:'release',held:.4} : {})})
+      const copy = structuredClone(s)
+      motion.update(p,s,DT)
+      assert.deepEqual(s,copy)
+      root.updateMatrixWorld()
+      const pose = anglesOf(joints)
+      const feet = [free,standing].map(b => b.getWorldPosition(vector()))
+      if (old) {
+        step = Math.max(step, ...feet.map((v,k) => v.distanceTo(old.feet[k])))
+        angle = Math.max(angle, angularStep(pose,old.pose))
+      }
+      old = { pose, feet }
+      if (i === 20) {
+        assert.equal(s.lastTouch,null)
+        anchor = feet[1]
+      }
+      if (i >= 21 && i <= 26) slip = Math.max(slip, anchor.distanceTo(feet[1]))
+      if (i !== 21) continue
+      assert.equal(s.lastTouch.kind,'pass')
+      close(s.lastTouch.t,.35846,.0001)
+      const ball = s.lastTouch.pos
+      close((ball.x - p.pos.x)*dir,.6103,.001)
+      assert.ok(feet[0].z*dir*side < -.07)
+      for (const mesh of surfaces(root)) {
+        const v = vector()
+        let min = Infinity
+        for (let k = 0; k < mesh.geometry.attributes.position.count; k++) {
+          mesh.getVertexPosition(k,v).applyMatrix4(mesh.matrixWorld)
+          min = Math.min(min,v.distanceTo(ball))
+        }
+        error = Math.max(error,Math.abs(min - .11))
+      }
+    }
+  }
+  t.diagnostic(`moving L/R ±X, surface error ${(error*1000).toFixed(2)} mm, support drift ${(slip*1000).toFixed(3)} mm, peak step ${step.toFixed(3)} m / ${angle.toFixed(3)} rad`)
+  assert.ok(error < .005 && slip < .001 && step < .25 && angle < .56)
+})

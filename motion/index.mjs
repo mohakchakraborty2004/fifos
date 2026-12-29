@@ -54,12 +54,16 @@ export function createMotion(THREE, { root, joints }) {
     point.set(pos.x, pos.y ?? .11, pos.z)
     origin.copy(root.position)
     const side = (point.x - origin.x) * cos(yaw) - (point.z - origin.z) * sin(yaw)
-    kicking = Math.abs(side) > .05 ? legs[Number(side < 0)] :
+    // Anatomical L is local +X in B10, irrespective of the attack half.
+    // Avoid crossing the standing leg for an incompatible far-side label.
+    const named = event.foot === 'L' ? legs[0] : event.foot === 'R' ? legs[1] : null
+    kicking = named && named.sign * side >= -.1 ? named :
+      Math.abs(side) > .05 ? legs[Number(side < 0)] :
       legs[Number(legs[0].target.y <= legs[1].target.y)]
     const standing = kicking === legs[0] ? legs[1] : legs[0]
-    support.copy(standing.target)
+    support.copy(prepared === kicking ? bracePoint : standing.target)
     support.y = standing.sole
-    supportYaw = standing.yaw
+    supportYaw = prepared === kicking ? braceYaw : standing.yaw
     const fore = (point.x - origin.x) * sin(yaw) + (point.z - origin.z) * cos(yaw)
     kickYaw = yaw + clamp(atan2(side - kicking.sign * .095, Math.max(.22, fore)), -.94, .94)
     const power = shots.has(kind) ? 1 : passes.has(kind) || kind === 'kick' ? .74 :
@@ -72,9 +76,13 @@ export function createMotion(THREE, { root, joints }) {
     }
   }
 
+  const reception = new THREE.Vector3()
+  const bracePoint = new THREE.Vector3()
+  let prepared, braceYaw
   const previous = {}
   const between = {pos:{}, vel:{}, facing:{}}
   const frame = {}
+  const incoming = { pos:{}, vel:{} }
   /** @param {import('../contracts/index.mjs').Player & {impact?:import('./dynamics.mjs').Impact,keeper?:{mode:string,hand:import('../contracts/index.mjs').V3}}} p
    * @param {import('../contracts/index.mjs').State} s
    * @param {number} dt Rendered seconds since last update.
@@ -114,6 +122,14 @@ export function createMotion(THREE, { root, joints }) {
       for (let i = 1; i < gap; i++) {
         const f = i / gap
         frame.tick = first + i
+        // At low refresh rates the next snapshot can already contain the
+        // rebound. Keep the prior approach up to the accepted collision.
+        if (s.lastTouch?.tick > frame.tick && s.lastTouch.tick <= s.tick) {
+          frame.ball = incoming
+          for (const axis of ['x','y','z']) {
+            incoming.pos[axis] = previous.ball[axis] + incoming.vel[axis] * i / HZ
+          }
+        } else frame.ball = s.ball
         const heading = startYaw + f * wrap(yawGoal - startYaw)
         between.facing.x = sin(heading)
         between.facing.z = cos(heading)
@@ -128,6 +144,9 @@ export function createMotion(THREE, { root, joints }) {
         sample(between, frame, heading, false)
       }
     }
+    previous.ball ??= {}
+    Object.assign(previous.ball, s.ball.pos)
+    Object.assign(incoming.vel, s.ball.vel)
     previous.phase = s.phase
     previous.impact = p.impact
     previous.x = p.pos.x
@@ -201,7 +220,7 @@ export function createMotion(THREE, { root, joints }) {
       leg.pose(target, yaw + leg.sign * .085, 0, 1 - activity)
     }
 
-    if (reset) contact = null
+    if (reset) contact = prepared = null
     const event = latestContact(p, s)
     if (event && event.tick >= contactFloor && s.tick - event.tick < 25 && (!contact || event.tick > contact.tick)) {
       startContact(event, s, lateral, yaw)
@@ -238,7 +257,8 @@ export function createMotion(THREE, { root, joints }) {
         point.z - cos(kickYaw) * setback)
       target.sub(origin).clampLength(0, kicking.reach * 1.03).add(origin)
       kicking.pose(target, kickYaw, -.24 * sweep, envelope * (1 - smooth((travel - .26) / .72)))
-    } else if (anticipate > .01 && !held && hands < .01) {
+      prepared = null
+    } else if (!held && hands < .01) {
       // Anticipate a possible reception without playing a kick on proximity.
       const leg = legs[Number(sideBall <= .025)]
       const lead = clamp(ahead - .49, -.09, .4)
@@ -246,8 +266,43 @@ export function createMotion(THREE, { root, joints }) {
       target.x += sin(yaw) * lead
       target.z += cos(yaw) * lead
       target.y += .044 + clamp(ball.y - .2, 0, .35) * .68
-      leg.pose(target, yaw + leg.sign * .18, .1, anticipate * (1 - guard))
-    }
+      if (anticipate > .01) leg.pose(target, yaw + leg.sign * .18, .1, anticipate * (1 - guard))
+
+      // An incoming ground ball can arrive on the trailing foot. Prepare
+      // both feet before it enters reach, without guessing a kick or using
+      // its outgoing velocity on the frame of contact.
+      const closing = -(s.ball.vel.x * sin(yaw) + s.ball.vel.z * cos(yaw))
+      const eta = (ahead - .61) / Math.max(1, closing + forward)
+      const cross = sideBall + eta * (s.ball.vel.x * cos(yaw) - s.ball.vel.z * sin(yaw) - lateral)
+      const prepare = smooth((closing - .5) / 3) * smooth((.14 - eta) / .12) *
+        smooth((ahead - .15) / .38) * smooth((.58 - Math.abs(cross)) / .28) *
+        smooth((.52 - ball.y) / .32)
+      if (prepare) {
+        const receiving = legs[Number(cross < 0)]
+        if (prepared !== receiving) {
+          const time = clamp(eta, 0, .13)
+          const wide = -.135 * receiving.sign
+          braceYaw = yaw - receiving.sign * .12
+          bracePoint.set(p.pos.x + vx*time + cos(yaw)*wide + sin(yaw)*.045, receiving.sole,
+            p.pos.z + vz*time - sin(yaw)*wide + cos(yaw)*.045)
+        }
+        prepared = receiving
+        const rise = .048 * sin(PI * prepare)
+        for (const foot of legs) {
+          const free = foot === receiving
+          if (!free) {
+            foot.pose(bracePoint, braceYaw, 0, prepare)
+            foot.target.y += rise
+            continue
+          }
+          const wide = foot.sign * .145
+          const lead = .155
+          reception.set(p.pos.x + cos(yaw)*wide + sin(yaw)*lead,
+            foot.sole + .055, p.pos.z - sin(yaw)*wide + cos(yaw)*lead)
+          foot.pose(reception, yaw + foot.sign * .12, 0, prepare)
+        }
+      } else prepared = null
+    } else prepared = null
 
     for (const leg of legs) leg.constrain(dt, strike && kicking === leg, reset)
 

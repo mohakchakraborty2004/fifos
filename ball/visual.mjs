@@ -1,4 +1,5 @@
 import { DT } from '../contracts/index.mjs'
+import { pitch } from '../pitch/index.mjs'
 import { shell, finish } from './panels.mjs'
 
 const frozen = new Set(['setup', 'countdown', 'stoppage', 'halftime', 'fulltime'])
@@ -25,6 +26,20 @@ function preceding(history, tick, nearest) {
     if (sample.tick < tick && (!nearest || sample.tick > nearest.tick)) nearest = sample
   }
   return nearest
+}
+
+// Snapshots omit turf events. For a short interval containing a vertical
+// reversal, infer where to switch spin from the endpoint velocities and
+// displacement under gravity. Never move the rendered centre off its sample.
+function bounceTime(last, ball, seconds) {
+  const vy = ball.vel?.y
+  if (!(last.vy < 0 && vy >= 0) || seconds > 0.1) return
+  const g = pitch.gravity
+  const rise = ball.pos.y - last.position.y
+  const time = ((vy + g * seconds / 2) * seconds - rise) / (vy - last.vy + g * seconds)
+  if (time < 0 || time > seconds) return
+  const height = last.position.y + (last.vy - g * time / 2) * time
+  if (Math.abs(height - pitch.ballRadius) < 0.01) return time
 }
 
 /**
@@ -60,15 +75,16 @@ export function createBallVisual(THREE, { quality = 'high' } = {}) {
   /**
    * @param {import('../contracts/index.mjs').State} s
    * @param {number} dt Render seconds, used only for unticked previews.
-   * @param {{replay?:boolean}} [options] Set replay for frames from C16.
+   * @param {{replay?:boolean, ballTick?:number}} [options] C16 uses confirmed
+   * ticks. Live C01 samples can carry an earlier fractional display tick.
    */
-  function update(s, dt, { replay = false } = {}) {
+  function update(s, dt, { replay = false, ballTick } = {}) {
     if (disposed) return
     const { pos, spin = still, heldBy } = s.ball
     const stopped = !!heldBy || frozen.has(s.phase)
     root.position.copy(pos)
     const track = replay ? playback : live
-    const tick = s.tick
+    const tick = !replay && Number.isFinite(ballTick) ? Math.min(ballTick, s.tick) : s.tick
     if (!matches(track, s) || (!replay && tick === 0 && track.last?.tick > 0)) {
       reset(track, s)
       if (!replay) reset(playback)
@@ -82,7 +98,7 @@ export function createBallVisual(THREE, { quality = 'high' } = {}) {
     }
     const { history } = track
     const source = replay && matches(live, s) ? live.history : undefined
-    const saved = history.get(tick) ?? source?.get(tick)
+    const saved = track.last?.tick === tick ? track.last : history.get(tick) ?? source?.get(tick)
     if (saved) {
       root.quaternion.copy(saved.rotation)
       track.last = saved
@@ -96,21 +112,27 @@ export function createBallVisual(THREE, { quality = 'high' } = {}) {
       last = preceding(history, tick)
       if (source) last = preceding(source, tick, last)
     }
+    const touch = s.lastTouch
+    const impact = touch && Number.isFinite(touch.t) ? touch.tick - 1 + touch.t : -Infinity
+    // A newer authoritative frame may already describe a strike that the
+    // delayed ball has yet to reach. Keep the pre-contact spin until then.
+    const shownSpin = impact > tick ? last?.spin ?? still : stopped ? still : spin
     if (!last || tick - last.tick > capacity || last.position.distanceTo(pos) > 18) {
       root.quaternion.identity()
     } else {
       root.quaternion.copy(last.rotation)
-      const touch = s.lastTouch
-      if (touch && touch.tick > last.tick && touch.tick <= tick) {
-        const impact = touch.tick - 1 + touch.t
-        rotate(last.spin, (impact - last.tick) * DT)
-        if (!stopped) rotate(spin, (tick - impact) * DT)
-      } else if (!stopped) {
-        rotate(spin, (tick - last.tick) * DT)
-      }
+      const seconds = (tick - last.tick) * DT
+      const split = impact > last.tick && impact <= tick
+        ? (impact - last.tick) * DT
+        : !stopped && impact <= tick ? bounceTime(last, s.ball, seconds) : undefined
+      if (split !== undefined) rotate(last.spin, split)
+      rotate(shownSpin, seconds - (split ?? 0))
     }
     track.last = { tick, rotation: root.quaternion.clone(), position: root.position.clone(),
-      spin: new THREE.Vector3().copy(stopped ? still : spin) }
+      vy: s.ball.vel?.y, spin: new THREE.Vector3().copy(shownSpin) }
+    // A delayed sample is only a live cursor. Do not let it replace a
+    // confirmed replay pose or shorten the history on high-refresh screens.
+    if (tick !== s.tick) return
     history.set(tick, track.last)
     if (history.size > capacity) history.delete(history.keys().next().value)
   }

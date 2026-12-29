@@ -284,3 +284,63 @@ test('replay history evicts old poses independently and resets across periods an
     sameOrientation(q, live)
   }
 })
+
+test('C01 fractional time advances once and waits for the displayed strike', t => {
+  const visual = createBallVisual(T, { quality: 'low' })
+  t.after(visual.dispose)
+  const q = visual.root.quaternion
+  visual.update(frame(10, vec(0, 0, -12)), DT)
+  const newer = frame(15, vec(20))
+  newer.lastTouch = { tick: 12, t: 0.5 }
+  const expected = new T.Quaternion()
+  const z = new T.Vector3(0, 0, 1)
+  const x = new T.Vector3(1, 0, 0)
+  for (const ballTick of [10.25, 10.25, 11.25, 11.5, 11.75, 12, 12]) {
+    visual.update(newer, 0.1, { ballTick })
+    expected.setFromAxisAngle(z, -12 * DT * (Math.min(11.5, ballTick) - 10))
+    expected.premultiply(new T.Quaternion().setFromAxisAngle(x, 20 * DT * Math.max(0, ballTick - 11.5)))
+    sameOrientation(q, expected)
+  }
+  // Even the integer 12 above is a delayed sample, not a confirmed C16 frame.
+  visual.update(frame(12, vec(0, 3)), DT, { replay: true, ballTick: 12 })
+  sameOrientation(q, new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), 6 * DT))
+  visual.update(newer, 0.2, { ballTick: 12 })
+  sameOrientation(q, expected)
+  visual.update(newer, 0, { ballTick: 15 })
+  expected.premultiply(new T.Quaternion().setFromAxisAngle(x, 60 * DT))
+  sameOrientation(q, expected)
+})
+
+test('panels switch from incoming backspin to forward rotation at the swept turf impact', async t => {
+  const { stepBall, predictFlight } = await import('../ball/index.mjs')
+  const s = frame(0, vec(0, 0, 20), vec(0, 0.21))
+  s.ball.vel = vec(12, -4)
+  const initial = structuredClone(s.ball)
+  const visual = createBallVisual(T, { quality: 'low' })
+  t.after(visual.dispose)
+  visual.update(s, DT)
+  const axis = new T.Vector3(0, 0, 1)
+  let impact
+  for (let tick = 1; tick <= 3; tick++) {
+    const ctx = { dt: DT, contacts: [] }
+    s.tick = tick
+    stepBall(s, ctx)
+    const hit = ctx.path.find(p => p.pos.y === pitch.ballRadius)
+    if (hit) impact = (tick - 1 + hit.t) * DT
+  }
+  assert.ok(impact > DT && impact < 2 * DT && s.ball.spin.z < 0)
+  const angle = 20 * impact + s.ball.spin.z * (3 * DT - impact)
+  const expected = new T.Quaternion().setFromAxisAngle(axis, angle)
+  visual.update(s, 0.1, { ballTick: 3 })
+  assert.ok(visual.root.quaternion.angleTo(expected) < 0.005)
+  for (const fps of [30, 60, 120]) {
+    visual.update({ ...frame(0), ball: initial }, 0)
+    for (let tick = 60 / fps; tick < 3; tick += 60 / fps) {
+      const ball = predictFlight(initial, tick * DT)
+      visual.update({ ...s, ball }, 1 / fps, { ballTick: tick })
+      assert.equal(visual.root.position.y, ball.pos.y)
+    }
+    visual.update(s, 1 / fps, { ballTick: 3 })
+    assert.ok(visual.root.quaternion.angleTo(expected) < 0.005)
+  }
+})

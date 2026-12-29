@@ -1,3 +1,59 @@
+/**
+ * Keep a complete seating plan and pack just the visible runs into the same
+ * instanced draw. Reject a run only when its whole animated envelope is
+ * outside the camera frustum. The static seat data also restores panned rows.
+ */
+function rowCuller(T, mesh, seats) {
+  const matrices = mesh.instanceMatrix.array.slice()
+  const colours = mesh.instanceColor.array.slice()
+  const runs = []
+  const point = new T.Vector3()
+  const padding = new T.Vector3(.65, 0, .65)
+  for (let start = 0; start < seats.length;) {
+    const bounds = new T.Box3()
+    let end = start
+    while (end < seats.length && end - start < 6 && seats[end][1] === seats[start][1]) {
+      bounds.expandByPoint(point.fromArray(seats[end++]))
+    }
+    // Local to the bank. Include shoulder width, sway, scale and jump height.
+    bounds.expandByVector(padding)
+    bounds.max.y += 2.3
+    runs.push({
+      bounds, visible: true, count: end - start,
+      matrices: matrices.subarray(start * 16, end * 16),
+      colours: colours.subarray(start * 3, end * 3)
+    })
+    start = end
+  }
+  // Automatic bounds must cover the entire bank even on the first frame.
+  mesh.computeBoundingSphere()
+  mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
+  mesh.instanceColor.setUsage(T.DynamicDrawUsage)
+
+  return frustum => {
+    if (!mesh.parent.visible) return
+    let changed = false
+    for (const run of runs) {
+      const visible = frustum.intersectsBox(run.bounds)
+      if (visible !== run.visible) changed = true
+      run.visible = visible
+    }
+    if (!changed) return
+
+    let count = 0
+    for (const run of runs) {
+      if (!run.visible) continue
+      mesh.instanceMatrix.array.set(run.matrices, count * 16)
+      mesh.instanceColor.array.set(run.colours, count * 3)
+      count += run.count
+    }
+    mesh.visible = count > 0
+    mesh.count = count
+    mesh.instanceMatrix.needsUpdate = true
+    mesh.instanceColor.needsUpdate = true
+  }
+}
+
 /** A shared articulated supporter model. +Z faces the field. */
 export function supporters(T, compact, random) {
   const pos = [], parts = [], indices = []
@@ -105,6 +161,15 @@ export function supporters(T, compact, random) {
       colours: .12 + .74 * random()
     }
   }
+  const cullers = []
+  const frustum = new T.Frustum()
+  const projection = new T.Matrix4()
+  function cull(camera) {
+    if (!compact || !camera) return
+    projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    frustum.setFromProjectionMatrix(projection)
+    for (const update of cullers) update(frustum)
+  }
   function fill(parent, seats) {
     const mesh = new T.InstancedMesh(geometry, material, seats.length)
     mesh.name = 'Supporters'
@@ -120,6 +185,7 @@ export function supporters(T, compact, random) {
       mesh.setColorAt(i, new T.Color(palette[Math.floor(random() * palette.length)]).multiplyScalar(group.shade))
     })
     parent.add(mesh)
+    if (compact) cullers.push(rowCuller(T, mesh, seats))
   }
   function react(s, goal, gasp) {
     uniforms.seconds.value = s.tick / 60
@@ -130,5 +196,5 @@ export function supporters(T, compact, random) {
     const threat = 1 - Math.hypot(52.5 - Math.abs(x), z * .7) / 25
     uniforms.opening.value = s.phase === 'live' ? Math.max(0, threat) : 0
   }
-  return {party, fill, react}
+  return {party, fill, cull, react}
 }

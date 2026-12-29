@@ -26,10 +26,10 @@ function player(ratings = {}) {
 const norm = v => Math.hypot(v.x, v.z)
 const dot = (a, b) => a.x * b.x + a.z * b.z
 
-function advance(p, c, ticks) {
+function advance(p, c, ticks, context = ctx) {
   for (let i = 0; i < ticks; i++) {
     const before = { ...p.vel }
-    movePlayer(p, c, ctx)
+    movePlayer(p, c, context)
     assert.ok(norm({ x: p.vel.x - before.x, z: p.vel.z - before.z }) <= 11 * dt + 1e-10)
     assert.ok(dot(before, p.vel) >= 0, 'velocity reversed in a single tick')
     assert.ok(Math.abs(norm(p.facing) - 1) < 1e-10)
@@ -161,4 +161,144 @@ test('a JSON snapshot mid-turn replays exactly with no hidden player state', () 
   advance(p, reverse, 60)
   advance(restored, reverse, 60)
   assert.deepEqual(restored, p)
+})
+
+// Post-duel states. C05 has already applied the impulse and assigned the lock.
+function challenged(kind, lock, durationTicks, speed = 0) {
+  return {
+    ...player(), vel: { x: speed, z: 0 }, balance: 0.35, stride: 0.3, recovery: lock * dt,
+    impact: { tick: 100, kind, durationTicks, strength: 0.8, dx: -1, dz: 0 }
+  }
+}
+
+function stepAfter(p, age, c = null) {
+  return advance(p, c, 1, { dt, tick: 100 + age })
+}
+
+test('pressure limits drive directionally and rewards bracing without injecting a push', () => {
+  const p = challenged('pressure', 0, 24)
+  const unopposed = structuredClone(p)
+  delete unopposed.impact
+  const braced = structuredClone(p)
+  const withPush = structuredClone(p)
+  withPush.impact.dx = 1
+  const stronger = structuredClone(p)
+  stronger.attributes.strength = 99
+  const still = structuredClone(p)
+  for (let age = 1; age <= 10; age++) {
+    stepAfter(p, age, sprint)
+    stepAfter(unopposed, age, sprint)
+    stepAfter(braced, age, { ...sprint, shield: true })
+    stepAfter(withPush, age, sprint)
+    stepAfter(stronger, age, sprint)
+    stepAfter(still, age)
+  }
+  assert.equal(norm(still.vel), 0)
+  assert.ok(p.vel.x > 0 && p.vel.x < withPush.vel.x && withPush.vel.x < unopposed.vel.x)
+  assert.ok(braced.vel.x > p.vel.x && braced.balance > p.balance)
+  assert.ok(stronger.vel.x > p.vel.x)
+  assert.equal(p.recovery, 0)
+  const running = challenged('pressure', 0, 24, 9)
+  for (let age = 1; age <= 12; age++) stepAfter(running, age, sprint)
+  assert.ok(running.vel.x > 7 && running.vel.x < 9)
+})
+
+test('slide and fall dissipate momentum along travel, stop without drift and suppress running stride', () => {
+  for (const [kind, lock, duration, min, max] of [
+    ['slide', 57, 78, 3.1, 3.5], ['fall', 45, 72, 2.4, 2.7]
+  ]) {
+    const p = challenged(kind, lock, duration)
+    p.vel = { x: 3.6, z: -4.8 }
+    const direction = { x: 0.6, z: -0.8 }
+    if (kind === 'slide') Object.assign(p.impact, { dx: direction.x, dz: direction.z })
+    for (let age = 1; age <= duration; age++) {
+      const speed = norm(p.vel)
+      stepAfter(p, age, age <= lock ? sprint : null)
+      assert.ok(speed === 0 ? norm(p.vel) === 0 : norm(p.vel) < speed)
+      assert.ok(Math.abs(dot(p.vel, direction) - norm(p.vel)) < 1e-10)
+      if (age <= lock) {
+        assert.equal(p.stride, 0.3)
+        assert.deepEqual(p.facing, forward)
+      }
+    }
+    assert.ok(!Object.hasOwn(p, 'impact'))
+    assert.equal(norm(p.vel), 0)
+    assert.ok(norm(p.pos) > min && norm(p.pos) < max)
+    const stop = { ...p.pos }
+    advance(p, null, 60)
+    assert.deepEqual(p.pos, stop)
+  }
+})
+
+test('stumble and get-up keep the exact lock, then restore steering and drive gradually', () => {
+  for (const [kind, lock, duration] of [['stumble', 12, 30], ['fall', 45, 72], ['slide', 57, 78]]) {
+    const p = challenged(kind, lock, duration, 0.5)
+    const c = { ...sprint, move: lateral }
+    for (let age = 1; age <= lock; age++) {
+      stepAfter(p, age, c)
+      assert.equal(p.vel.z, 0)
+      assert.deepEqual(p.facing, forward)
+      assert.ok(Math.abs(p.recovery - (lock - age) * dt) < 1e-12)
+    }
+    assert.equal(p.recovery, 0)
+    assert.equal(norm(p.vel), 0)
+    stepAfter(p, lock + 1, c)
+    const initial = p.vel.z
+    assert.ok(initial > 0 && initial < 0.07)
+    assert.ok(p.facing.z > 0 && p.facing.z < 0.1)
+    for (let age = lock + 2; age < duration; age++) stepAfter(p, age, c)
+    const before = p.vel.z
+    assert.ok(p.impact)
+    stepAfter(p, duration, c)
+    assert.ok(p.vel.z - before > initial)
+    assert.ok(!Object.hasOwn(p, 'impact'))
+    advance(p, c, 120)
+    assert.deepEqual(p.facing, lateral)
+    assert.ok(p.vel.z > 8 && p.balance === 1)
+  }
+})
+
+test('absolute tick wins over stale input and expiry preserves independent recovery', () => {
+  const early = challenged('fall', 1, 60)
+  stepAfter(early, 1, sprint)
+  assert.equal(early.vel.x, 0)
+  stepAfter(early, 2, sprint)
+  assert.ok(early.vel.x > 0 && early.vel.x < 0.04)
+
+  const p = challenged('fall', 45, 72, 4)
+  const baseline = structuredClone(p)
+  delete baseline.impact
+  stepAfter(p, 90, sprint)
+  advance(baseline, sprint, 1)
+  assert.deepEqual(p, baseline)
+  for (const age of [-1, 0]) {
+    const future = challenged('fall', 45, 72, 4)
+    stepAfter(future, age)
+    assert.ok(future.impact)
+    delete future.impact
+    assert.deepEqual(future, baseline)
+  }
+})
+
+test('fixed steps replay identically at 30/60/120 Hz with JSON restore and command tick fallback', () => {
+  function replay(hz, predict) {
+    let p = challenged('slide', 57, 78, 8)
+    const trace = []
+    for (let frame = 1; frame <= 3 * hz; frame++) {
+      while (trace.length < Math.floor(frame * 60 / hz)) {
+        const age = trace.length + 1
+        const c = { ...sprint, tick: 100 + age, move: { x: -1, z: 0 } }
+        if (predict && age % 17 === 0) p = JSON.parse(JSON.stringify(p))
+        if (predict) advance(p, c, 1)
+        else stepAfter(p, age, c)
+        trace.push(JSON.stringify(p))
+      }
+    }
+    assert.equal(trace.length, 180)
+    assert.ok(p.vel.x < -7)
+    return trace
+  }
+  const expected = replay(60, false)
+  assert.deepEqual(replay(30, true), expected)
+  assert.deepEqual(replay(120, true), expected)
 })

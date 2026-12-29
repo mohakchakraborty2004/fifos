@@ -1,0 +1,315 @@
+/**
+ * @typedef {import('../contracts/index.mjs').State & {shootout?:{attempt:number}}} State
+ * @typedef {import('../contracts/index.mjs').Context} Context
+ * @typedef {import('../contracts/index.mjs').Player & {keeper?:ReturnType<typeof ready>}} Keeper
+ */
+
+// FIFOS pitch fixture, metres. The post centres include the tube radius.
+const LINE = 52.5, POST = 3.72, BOX = 16.5, HALF_BOX = 20.16
+const BALL = 0.11, MASS = 0.43, GRAVITY = 9.81, GLOVE = 0.125
+const clamp = (n, lo, hi) => Math.max(lo, Math.min(n, hi))
+const length = v => Math.hypot(v.x, v.y, v.z)
+const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
+const unit = (x, z) => {
+  const scale = Math.hypot(x, z) || 1
+  return {x:x / scale, z:z / scale}
+}
+const inside = (b, sign) => {
+  const depth = LINE + sign * b.x
+  return depth >= 0 && depth <= BOX && Math.abs(b.z) <= HALF_BOX
+}
+const playing = s => ['live', 'extra', 'shootout'].includes(s.phase)
+const handling = p => p.attributes.handling / 100
+const saves = ['catch', 'parry', 'punch', 'tip']
+
+// Team 0 kicks first. Both teams take shootout penalties towards +X.
+function defendingEnd(s, p) {
+  if (s.phase !== 'shootout') return s.attack[p.team]
+  const attempt = s.shootout?.attempt ?? 1
+  return p.team === attempt % 2 ? -1 : 0
+}
+
+// All memory, including the last glove offset from the feet, survives a snapshot.
+function ready(p, sign, attempt) {
+  return {
+    sign, attempt, feet:{...p.pos}, hand:{x:sign * 0.42,y:1.04,z:0}, mode:'set',
+    delay:0, tracking:false, recovery:0, dive:0, side:0, held:0, touched:-1,
+    lastVelocity:{x:0,z:0}
+  }
+}
+
+function lane(s, p) {
+  const b = s.ball.pos
+  const dx = b.x - p.pos.x, dz = b.z - p.pos.z
+  const d2 = dx * dx + dz * dz
+  let screened = false, covered = false
+  for (const q of s.players) {
+    if (q === p || q.red || d2 < 1) continue
+    const t = ((q.pos.x - p.pos.x) * dx + (q.pos.z - p.pos.z) * dz) / d2
+    if (t <= 0 || t >= 1) continue
+    const gap = Math.hypot(q.pos.x - p.pos.x - t * dx, q.pos.z - p.pos.z - t * dz)
+    if (gap < 0.45 && b.y * t + 1.6 * (1 - t) < 1.9) screened = true
+    if (gap < 2 && q.team === p.team) covered = true
+  }
+  return {screened, covered}
+}
+
+function position(b, sign, covered, rush) {
+  const range = Math.max(0.1, LINE + sign * b.x)
+  // The angle bisector divides the goal in the ratio of distances to each post.
+  const left = Math.hypot(range, b.z + POST), right = Math.hypot(range, b.z - POST)
+  const base = POST * (left - right) / (left + right)
+  const step = covered ? 0.1 : 0.17
+  const depth = rush ? clamp(range, 0.4, BOX - 1)
+    : clamp(step * range + 0.6, 0.45, Math.max(0.45, Math.min(7, range * 0.55)))
+  const z = base + (b.z - base) * Math.min(1, depth / range)
+  return {x:sign * (depth - LINE), z:clamp(z, -POST + 0.32, POST - 0.32)}
+}
+
+// Closest approach to the ready gloves. Re-estimate from visible velocity each
+// tick so a deflection or curving shot can still beat a committed keeper.
+function intercept(ball, p, sign) {
+  const {pos:b, vel:v} = ball
+  const x = b.x - p.pos.x - sign * 0.42, z = b.z - p.pos.z
+  const t = clamp(-(x * v.x + z * v.z) / Math.max(1, v.x ** 2 + v.z ** 2), 0, 1)
+  return {x:b.x + v.x*t, z:b.z + v.z*t, y:Math.max(BALL, b.y + v.y*t - GRAVITY*t*t/2), t}
+}
+
+function readPlay(s, p, g, dt) {
+  const {pos:b, vel:v} = s.ball
+  const {sign} = g
+  const target = intercept(s.ball, p, sign)
+  const {screened, covered} = lane(s, p)
+  const close = distance(b, p.pos) < 2
+  const threat = !s.ball.heldBy && (close || (target.t > 0 && distance(target,p.pos) < 6))
+  const changed = Math.hypot(v.x - g.lastVelocity.x, v.z - g.lastVelocity.z) > 6
+  g.lastVelocity = {x:v.x, z:v.z}
+  g.recovery = Math.max(0, g.recovery - dt)
+  const touch = s.lastTouch
+  if (touch?.playerId === p.id && saves.includes(touch.kind) && touch.tick > g.touched) {
+    g.touched = touch.tick
+    g.recovery = g.dive ? 0.38 : 0.14
+    g.dive = 0
+  }
+  if (threat && (!g.tracking || changed)) {
+    const wrongFoot = (target.z - p.pos.z) * p.vel.z < -0.5
+    const plant = Math.abs(Math.sin(2 * Math.PI * p.stride)) * Math.min(1, Math.hypot(p.vel.x,p.vel.z) / 3)
+    g.delay = 0.25 - 0.12 * handling(p) + 0.1 * (1 - p.balance) + 0.05 * plant
+      + (screened ? 0.12 : 0) + (wrongFoot ? 0.15 : 0)
+  }
+  g.tracking = threat
+  g.delay = Math.max(0, g.delay - dt)
+  if (g.dive > 0) {
+    g.dive = Math.max(0, g.dive - dt)
+    if (!g.dive) g.recovery = 0.42
+  }
+  const active = threat && !g.delay && !g.recovery && p.recovery <= 0
+  const lateral = target.z - p.pos.z
+  if (active && !g.dive && target.t < 0.31 && Math.abs(lateral) > 0.85 && target.y < 2.8) {
+    g.dive = 0.48
+    g.side = Math.sign(lateral)
+  }
+  g.mode = g.recovery ? 'recover' : g.dive ? 'dive' : active ? 'reach' : 'set'
+  return {target, covered, active}
+}
+
+function outlet(s, p, sign) {
+  let best = 0, aim = {x:sign,z:0}
+  for (const q of s.players) {
+    if (q.red || q.team !== p.team || q === p) continue
+    const dx = q.pos.x - p.pos.x, dz = q.pos.z - p.pos.z
+    const range = Math.hypot(dx,dz)
+    if (dx * sign < 3 || range > 32) continue
+    let space = 8
+    for (const rival of s.players) {
+      if (!rival.red && rival.team !== p.team) space = Math.min(space, distance(q.pos,rival.pos))
+    }
+    const score = space - Math.abs(16 - range) * 0.2
+    if (score > best) {
+      best = score
+      aim = unit(dx,dz)
+    }
+  }
+  return aim
+}
+
+/**
+ * Run before movement. Existing inputs and restart takers retain control.
+ * @param {State} s
+ * @param {Context} ctx
+ */
+export function planKeepers(s, ctx) {
+  for (const player of s.players) {
+    if (player.position !== 'GK' || player.red) continue
+    const p = /** @type {Keeper} */ (player)
+    const sign = defendingEnd(s,p)
+    const shootout = s.phase === 'shootout'
+    const attempt = shootout ? s.shootout?.attempt ?? 1 : 0
+    if (!sign || !playing(s)) {
+      delete p.keeper
+      continue
+    }
+    if (p.keeper?.sign !== sign || p.keeper.attempt !== attempt) p.keeper = ready(p,sign,attempt)
+    const g = p.keeper
+    g.feet = {...p.pos}
+    const held = s.ball.heldBy === p.id
+    g.held = held ? g.held + ctx.dt : 0
+    const {target, covered, active} = readPlay(s,p,g,ctx.dt)
+    if (ctx.commands[p.id] || s.restart?.takerId === p.id) continue
+    const b = s.ball.pos
+    const call = ctx.commands[s.selected[p.team]]
+    const rush = !shootout && call?.action === 'rush' && call.edge !== 'release' && !s.ball.heldBy
+    let dest = position(b, sign, covered, rush)
+    if (rush) dest.z = clamp(b.z, -HALF_BOX + 1, HALF_BOX - 1)
+    if (held || g.recovery || (g.tracking && !active && !rush)) dest = p.pos
+    else if (shootout && !g.tracking) dest = {x:LINE, z:0}
+    else if (active) {
+      // Drop under a lob. Set the feet for a shot, shuffle across its line.
+      const back = target.y > 2.55 ? sign * (0.25 - LINE) : p.pos.x
+      dest = {x:back, z:target.z}
+      if (target.y < 0.55 && length(s.ball.vel) < 4 && inside(b,sign)) {
+        dest.x = sign * Math.max(-LINE + 0.2, sign * target.x - 0.65)
+      }
+      if (g.dive) dest.z = p.pos.z + g.side
+    }
+    const dx = dest.x - p.pos.x, dz = dest.z - p.pos.z
+    const gap = Math.hypot(dx,dz)
+    const scale = gap < 0.09 ? 0 : 1 / Math.max(1.3, gap)
+    const release = !shootout && held && g.held >= 1.4
+    ctx.commands[p.id] = {
+      matchId:s.matchId, tick:s.tick, seq:s.tick, move:{x:dx*scale,z:dz*scale},
+      aim:held ? outlet(s,p,sign) : unit(b.x - p.pos.x,b.z - p.pos.z),
+      action:release ? 'pass' : rush ? 'rush' : gap < 3 ? 'contain' : 'none',
+      edge:release ? 'release' : 'hold', held:g.held, sprint:gap > 3 || rush || !!g.dive,
+      shield:false, assist:0
+    }
+  }
+}
+
+// Limit the paired gloves both by extension from the feet and by travel per
+// tick. An outstretched dive trades height for lateral reach.
+function reach(p, g, ball, height, dt) {
+  const h = g.hand
+  const diving = g.mode === 'dive'
+  let x = 0.42 * g.sign, y = 1.04, z = 0
+  if (diving || g.mode === 'reach') {
+    const target = intercept(ball, p, g.sign)
+    const extent = diving ? 2.05 : 0.82
+    z = diving ? g.side * clamp((target.z - p.pos.z) * g.side, 0.8, extent)
+      : clamp(target.z - p.pos.z, -extent, extent)
+    const maxY = height + 0.66 - 0.22 * z*z
+    y = clamp(target.y, GLOVE, maxY)
+    if (y < 0.55 && length(ball.vel) < 10) x = 0.72 * g.sign
+  }
+  const step = (diving ? 7.5 : 6) * (0.75 + 0.25*p.balance) * dt
+  const scale = step / Math.max(step, Math.hypot(x-h.x, y-h.y, z-h.z))
+  return {x:h.x + (x-h.x)*scale, y:h.y + (y-h.y)*scale, z:h.z + (z-h.z)*scale}
+}
+
+// First intersection of two moving spheres over the tick. B02 rechecks
+// against the actual flight, including intervening touches, before any save.
+function sweep(ball, start, vel, dt) {
+  const x = ball.pos.x - start.x, y = ball.pos.y - start.y, z = ball.pos.z - start.z
+  const dx = (ball.vel.x - vel.x)*dt, dy = (ball.vel.y - vel.y)*dt, dz = (ball.vel.z - vel.z)*dt
+  const c = x*x + y*y + z*z - (BALL + GLOVE)**2
+  if (c <= 0) return 0
+  const a = dx*dx + dy*dy + dz*dz
+  const b = x*dx + y*dy + z*dz
+  const discriminant = b*b - a*c
+  if (b >= 0 || discriminant < 0) return Infinity
+  return c / (-b + Math.sqrt(discriminant))
+}
+
+function response(s, p, g, pos) {
+  const {vel:v, spin} = s.ball
+  const pace = length(v)
+  const stretch = distance(pos,p.pos)
+  const grip = 8 + 11 * handling(p) + 2 * p.balance - length(spin)*0.065
+    - Math.max(0, stretch - 0.65)*5 - (s.settings.weather === 'dry' ? 0 : 2)
+  const tip = pos.y > 2.1 && (pace > 10 || stretch > 1)
+  const punch = pos.y > 1.55 && Math.abs(v.z) > Math.abs(v.x) && pace > 9
+  const secure = g.mode !== 'set' && pace <= grip && stretch < 1.6
+  const kind = tip ? 'tip' : punch ? 'punch' : secure ? 'catch' : 'parry'
+  const side = Math.sign(pos.z) || Math.sign(v.z) || 1
+  // A cushioning catch arrests the ball. A deflection sheds speed, retaining
+  // a lateral component to keep rebounds live and away from the middle.
+  const speed = kind === 'catch' ? 0 : punch ? 12 : Math.min(13, pace*0.42)
+  const out = tip ? {x:g.sign*0.2, y:0.93, z:side*0.28}
+    : punch ? {x:g.sign*0.84, y:0.38, z:side*0.38} : {x:g.sign*0.57,y:0.22,z:side*0.78}
+  const impulse = {x:(out.x*speed-v.x)*MASS, y:(out.y*speed-v.y)*MASS, z:(out.z*speed-v.z)*MASS}
+  return {kind, impulse}
+}
+
+function distribute(s, ctx, p, g) {
+  const cmd = ctx.commands[p.id]
+  const requested = cmd?.edge === 'release' && ['pass','through','driven','loft','cross','shot'].includes(cmd.action)
+  if (!requested && g.held < 5) return
+  const aim = requested && Math.hypot(cmd.aim.x,cmd.aim.z) > 0.1
+    ? unit(cmd.aim.x,cmd.aim.z) : outlet(s,p,g.sign)
+  const long = requested && ['loft','cross','shot','driven'].includes(cmd.action)
+  const speed = long ? 18 : 13
+  const {pos,vel:v} = s.ball
+  s.ball.heldBy = null
+  g.recovery = 0.4
+  ctx.contacts.push({
+    playerId:p.id, team:p.team, id:`${p.id}:throw:${s.tick}`, kind:'throw',
+    deliberate:true, save:false, t:0, pos:{...pos}, radius:GLOVE, vel:{x:aim.x*speed,y:0,z:aim.z*speed},
+    impulse:{x:(aim.x*speed-v.x)*MASS,y:((long ? 7 : 4)-v.y)*MASS,z:(aim.z*speed-v.z)*MASS},
+    spin:{x:0,y:0,z:0}
+  })
+}
+
+/**
+ * Run after movement, before stepBall. Only ball physics may confirm a save,
+ * attach a catch, advance the ball or record a touch.
+ * @param {State} s
+ * @param {Context} ctx
+ */
+export function keeperContacts(s, ctx) {
+  if (!playing(s)) return
+  for (const player of s.players) {
+    const p = /** @type {Keeper} */ (player)
+    if (p.position !== 'GK' || p.red || !p.keeper) continue
+    const g = p.keeper
+    if (s.ball.heldBy) {
+      if (s.ball.heldBy === p.id) {
+        if (s.phase !== 'shootout') distribute(s,ctx,p,g)
+        return
+      }
+      continue
+    }
+    const club = ctx.clubs.find(c => c.id === s.clubs[p.team])
+    const height = club?.players.find(q => q.id === p.id)?.height ?? 1.88
+    const old = g.hand
+    g.hand = reach(p,g,s.ball,height,ctx.dt)
+    if (g.recovery || p.recovery > 0) continue
+    const last = s.lastTouch
+    // Keep feet available for a teammate's deliberate kick or throw-in.
+    if (last?.team === p.team && last.deliberate && !last.save && last.kind !== 'header') continue
+    const start = {x:g.feet.x + old.x, y:old.y, z:g.feet.z + old.z}
+    const vel = {
+      x:(p.pos.x + g.hand.x - start.x) / ctx.dt, y:(g.hand.y - old.y) / ctx.dt,
+      z:(p.pos.z + g.hand.z - start.z) / ctx.dt
+    }
+    // A single ball cannot trigger two impulses from the paired hands.
+    let first = Infinity, side = 0
+    for (const offset of [-0.11, 0.11]) {
+      const t = sweep(s.ball,{...start,z:start.z + offset},vel,ctx.dt)
+      if (t < first) {
+        first = t
+        side = offset
+      }
+    }
+    if (first > 1) continue
+    const time = first * ctx.dt
+    const b = s.ball.pos, v = s.ball.vel
+    if (!inside({x:b.x + v.x*time, z:b.z + v.z*time}, g.sign)) continue
+    const pos = {x:start.x + vel.x*time, y:start.y + vel.y*time, z:start.z + side + vel.z*time}
+    const {kind, impulse} = response(s,p,g,pos)
+    const contact = {
+      playerId:p.id, team:p.team, id:`${p.id}:glove:${s.tick}`, kind, t:first,
+      pos, radius:GLOVE, vel, impulse, spin:{x:0,y:0,z:0}, save:true, deliberate:false
+    }
+    ctx.contacts.push(contact)
+  }
+}

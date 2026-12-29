@@ -205,6 +205,7 @@ function canContinue(s, m, foul, shot) {
  */
 export function evaluateFouls(state, ctx) {
   const s = /** @type {Match} */ (state)
+  delete ctx.advantageFoulTeam
   /** @type {Memory} */
   const m = s.discipline ??= { cards: [] }
   m.countdown = null
@@ -292,6 +293,11 @@ export function settlePeriodSanctions(state, ruling, ctx) {
   if (pending) {
     const inPlay = pending.tick < s.tick || pending.t <= until + 1e-12
     const scored = ruling?.type === 'goal' && ruling.team === pending.team
+    // A standing goal replaces this tick's advantage decision before B12
+    // counts fouls. A second settlement at period end must retain the team.
+    if (inPlay && pending.tick === s.tick && s.phase === 'live' && ruling?.type === 'goal' && !ruling.shootout) {
+      ctx.advantageFoulTeam = pending.team === 0 ? 1 : 0
+    }
     if (inPlay && pending.delayed && !(scored && pending.delayed.reason === 'DOGSO')) {
       m.cards.push(pending.delayed)
     }

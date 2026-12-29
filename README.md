@@ -1,11 +1,14 @@
 # How to play with a friend
 
 FIFOS puts two friends in a private football match. One computer runs the
-game server. Both players use a browser with WebGL 2 and a keyboard.
+game server. Both players need a browser and keyboard. WebGL 2 enables
+the 3D stadium. If the browser cannot start WebGL 2, the game automatically
+switches to an overhead pitch with numbered players. The same room,
+keyboard controls, score and radar work in either view. Camera adjustments
+apply only to the 3D view.
 
-**Release check pending** · On the tested build, both players could join
-and play, but repeated “Slow down and retry” messages indicated dropped
-inputs. See [test results](distribution/TESTS.md).
+**Release check pending** · On slow 3D renderers, a quick second action
+can be missed and charged passes or shots can be weaker than intended. See [test results](distribution/TESTS.md).
 
 ## 1. Host the game
 
@@ -74,6 +77,10 @@ memory and disappear when the server stops. A disconnected seat has a
 
 ## Controls
 
+During a match, choose **Menu** to see **Controls**, open **Settings** or
+leave the match. For an online pause, both players must vote. Choose
+**Lineup** to manage your team.
+
 | Key | In possession | Defending |
 | --- | --- | --- |
 | W A S D | Move | Move |
@@ -86,7 +93,8 @@ memory and disappear when the server stops. A disconnected seat has a
 | Q | Call for a run | Switch player |
 | Space | Cancel action | Cancel action |
 
-Hold to charge and release to pass or shoot. Hold a modifier before pressing an action. Try R + J for a driven pass,
+Hold to charge and release to pass or shoot. Hold a modifier before
+pressing an action. Try R + J for a driven pass,
 R + K for a placed shot, E + K for a chip or F + K for a volley.
 The standard gamepad mapping uses the sticks for movement and aim,
 the triggers for sprint and shield, and the bottom, right, left and top

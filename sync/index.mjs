@@ -11,6 +11,8 @@ export { encodeSnapshot } from './codec.mjs'
 const KICKS = new Set(['pass', 'driven', 'through', 'loft', 'cross', 'cutback',
   'oneTwo', 'shot', 'placed', 'power', 'chip', 'volley', 'header'])
 const MAX_PENDING = 60
+// Leave room for 180 ms RTT, jitter, host queueing and the next 20 Hz frame.
+const MAX_REPLAY_MS = 500
 const SMOOTH_MS = 100
 /** @param {number} tick */
 const validTick = tick => Number.isSafeInteger(tick) && tick >= 0
@@ -49,7 +51,7 @@ export function createSync({
   const retired = new Set()
   /** @type {Map<string,MatchEvent>} */
   const events = new Map()
-  /** @type {Command[]} */
+  /** @type {{command:Command,sentAt:number}[]} */
   const pending = []
   let disposed = false
   /** @type {string|null} */
@@ -124,10 +126,14 @@ export function createSync({
     if (prediction?.id !== player.id) clearPrediction()
 
     const before = prediction && pending.length ? displayedPosition(prediction, time) : null
-    while (pending.length && pending[0].seq <= ack) pending.shift()
+    // A rejected or lost trailing input may never get a cumulative ACK.
+    // Retire only old visual predictions on accepted authoritative frames.
+    // Neither timeout nor an uncorrelated error advances the ACK.
+    while (pending.length && (pending[0].command.seq <= ack ||
+        time - pending[0].sentAt >= MAX_REPLAY_MS)) pending.shift()
     if (kick && kick.seq <= ack) kick = null
     prediction = structuredClone(player)
-    for (const command of pending) advance(prediction, command)
+    for (const { command } of pending) advance(prediction, command)
     if (before) {
       const x = before.x - prediction.pos.x
       const z = before.z - prediction.pos.z
@@ -226,10 +232,11 @@ export function createSync({
 
     lastSeq = command.seq
     if (prediction && pending.length < MAX_PENDING) {
-      pending.push(structuredClone(command))
+      const sentAt = now()
+      pending.push({ command: structuredClone(command), sentAt })
       advance(prediction, command)
       if (KICKS.has(command.action) && command.edge !== 'hold') {
-        kick = { seq: command.seq, action: command.action, edge: command.edge, start: now() }
+        kick = { seq: command.seq, action: command.action, edge: command.edge, start: sentAt }
       } else if (command.action === 'cancel') kick = null
     }
     send({ v: 1, type: 'input', command: structuredClone(command) })

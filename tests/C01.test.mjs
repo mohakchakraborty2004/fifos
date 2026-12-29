@@ -218,6 +218,77 @@ test('predict with B03 immediately, replay only unacked input, ease small errors
   assert.equal(client.sample(), null)
 })
 
+test('a rejected pass burst settles on fresh stationary frames without a new ACK or retry', () => {
+  const { live, command } = samples()
+  const sent = []
+  let time = 0
+  const client = createSync({ seat: 0, send: msg => sent.push(msg), now: () => time })
+  client.receive(published(full(live, -1), 1))
+  for (let seq = 1; seq <= 18; seq++) {
+    time = (seq - 1) * 1000 / 60
+    const neutral = seq === 18
+    assert.ok(client.input({ ...command, seq, action: neutral ? 'none' : 'pass',
+      edge: seq === 1 ? 'press' : seq === 17 ? 'release' : 'hold',
+      held: neutral ? 0 : time / 1000, move: neutral ? { x: 0, z: 0 } : command.move }))
+  }
+  const speculative = client.sample()
+  for (let i = 0; i < 10; i++) {
+    const message = i < 2 ? 'Too many queued actions.' : 'Slow down and retry.'
+    assert.equal(client.receive({ v: 1, type: 'error', code: 'RATE_LIMITED', message }), false)
+  }
+  assert.deepEqual(client.sample(), speculative)
+  // B05 consumed 1..8, then the selected player braked to a stop. Neither
+  // the rejected release nor the rejected neutral will advance the ACK.
+  time = 500
+  const stopped = advance(live, 30)
+  const first = published(full(stopped, 8), 2)
+  assert.ok(client.receive(first))
+  assert.ok(local(client.sample()).vel.x > 0)
+  time = 1000
+  assert.equal(client.receive(first), false)
+  assert.equal(client.receive(published(full(advance(stopped), 7), 3)), false)
+  assert.ok(local(client.sample()).vel.x > 0)
+  const idle = advance(stopped, 30)
+  assert.ok(client.receive(published(full(idle, 8), 3)))
+  assert.deepEqual(local(client.sample()).vel, local(idle).vel)
+  assert.deepEqual(client.sample(time + 100), idle)
+  assert.equal(sent.length, 18)
+  assert.equal(client.input({ ...command, seq: 17 }), false)
+  assert.ok(client.input({ ...command, seq: 19, tick: idle.tick + 1, action: 'none' }))
+  assert.equal(sent.length, 19)
+  assert.ok(local(client.sample(time + 100)).vel.x > 0)
+})
+
+test('a lost release ages out independently of newer ordered inputs and a late real ACK', () => {
+  const { live, command } = samples()
+  let time = 0
+  const client = createSync({ seat: 0, send() {}, now: () => time })
+  client.receive(full(live, 3))
+  assert.ok(client.input(command))
+  time = 400
+  const newer = [{ x: 0, z: 1 }, { x: 0, z: -1 }, { x: -1, z: 0 }].map((move, i) =>
+    ({ ...command, move, seq: 5 + i, tick: live.tick + 25 + i, action: 'none', edge: 'hold' }))
+  for (const c of newer) assert.ok(client.input(c))
+  time = 550
+  const state = advance(live, 33)
+  assert.ok(client.receive(full(state, 3)))
+  const expected = structuredClone(local(state))
+  for (const c of newer) movePlayer(expected, c, { dt: 1 / 60 })
+  const shown = local(client.sample(time + 100))
+  assert.deepEqual(shown.pos, expected.pos)
+  assert.deepEqual(shown.vel, expected.vel)
+  assert.deepEqual(shown.facing, expected.facing)
+  assert.equal(shown.predictedKick, undefined)
+  time = 700
+  const late = advance(state, 9)
+  movePlayer(local(late), command, { dt: 1 / 60 })
+  assert.ok(client.receive(full(late, 4)))
+  const replay = structuredClone(local(late))
+  for (const c of newer) movePlayer(replay, c, { dt: 1 / 60 })
+  assert.deepEqual(local(client.sample(time + 100)).pos, replay.pos)
+  assert.deepEqual(client.sample().events, [])
+})
+
 test('remote playout uses monotonic ms, adapts to jitter and never delays contact or score', () => {
   const { live, goal } = samples()
   let time = 100

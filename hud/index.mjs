@@ -25,6 +25,7 @@ const template = `
     <span id="score" aria-live="polite"></span>
     <span class="team"><span id="away"></span><i class="mark away"></i></span>
   </div>
+  <div id="penalties" aria-live="polite" aria-atomic="true" hidden></div>
   <div id="calls" role="status" aria-atomic="true"><div id="first"></div><div id="second"></div></div>
 </div>
 <div id="signals">
@@ -48,7 +49,10 @@ const template = `
 <div id="cursor" hidden></div>
 <div id="summary" role="region" aria-label="Match summary" hidden>
   <div class="heading" role="status"><span id="result"></span><span id="endTime"></span></div>
-  <div class="result"><i class="mark home"></i><span id="left"></span><span id="finalScore"></span><span id="right"></span><i class="mark away"></i></div>
+  <div class="result">
+    <i class="mark home"></i><span id="left"></span><span id="finalScore"></span><span id="right"></span><i class="mark away"></i>
+    <span id="finalPenalties" aria-live="polite" aria-atomic="true" hidden></span>
+  </div>
   <div id="details">
     <div id="numbers">
       <div id="statsTitle" class="label">
@@ -125,10 +129,10 @@ export function createHUD({ root, clubs, seat }) {
   }
 
   /** @param {View['broadcast']} broadcast @param {string} score */
-  function renderSummary({ summary, teams, clock }, score) {
+  function renderSummary({ summary, teams, clock, period, penalties }, score) {
     if (!summary) return
     write(ui.result, mount === root ? summary.result : summary.result.replace(/^Full-time · /, ''))
-    write(ui.endTime, clock)
+    write(ui.endTime, penalties ? period : clock)
     write(ui.left, teams[0])
     write(ui.right, teams[1])
     write(ui.finalScore, score)
@@ -225,12 +229,16 @@ export function createHUD({ root, clubs, seat }) {
     lastTick = s.tick
     seat = feedback.seat ?? seat
     const view = present(s, roster, seat, feedback)
-    const { teams, score, period, clock, added, lines, summary } = view.broadcast
+    const { teams, score, period, clock, added, lines, summary, penalties } = view.broadcast
     const tally = score.join(' – ')
     host.hidden = false
     ui.network.hidden = !view.warning || mount !== root
     ui.replay.hidden = !feedback.replayActive
     write(ui.network, view.warning)
+    ui.penalties.hidden = !!summary || !penalties
+    ui.finalPenalties.hidden = !summary || !penalties
+    write(ui.penalties, summary ? '' : penalties)
+    write(ui.finalPenalties, summary ? penalties : '')
     ui.board.hidden = !!summary
     ui.radar.hidden = !!summary || !!feedback.replayActive
     ui.summary.hidden = !summary
@@ -239,7 +247,10 @@ export function createHUD({ root, clubs, seat }) {
       renderSummary(view.broadcast, tally)
       return
     }
-    if (lastDetails) clearDetails()
+    if (lastDetails) {
+      clearDetails()
+      write(ui.endTime, '')
+    }
     write(ui.period, period)
     write(ui.clock, clock)
     ui.added.hidden = !added

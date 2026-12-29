@@ -18,7 +18,7 @@ const restartNames = {
 const phaseNames = {
   setup: 'Warm-up', countdown: 'Starting soon', kickoff: 'Kick-off', stoppage: 'Stoppage',
   restart: 'Restart', goal: 'Goal', halftime: 'Half-time', extra: 'Extra time',
-  shootout: 'Shootout', fulltime: 'Full-time'
+  fulltime: 'Full-time'
 }
 
 /** B12 supplies game seconds within a period. No client wall clock or speed multiplier.
@@ -88,11 +88,12 @@ function callouts(s, roster) {
   } else if (s.restart && ['kickoff', 'stoppage', 'restart'].includes(s.phase)) {
     const { kind, team, takerId } = s.restart
     lines.push([restartNames[kind], s.clubs[team], nameOf(roster, takerId)].filter(Boolean).join(' · '))
-  } else if (s.phase !== 'live' && (s.phase !== 'goal' || ordered[0]?.type !== 'goal')) {
+  } else if (s.phase !== 'live' && s.phase !== 'shootout' && (s.phase !== 'goal' || ordered[0]?.type !== 'goal')) {
     lines.push(phaseNames[s.phase])
   }
   if (s.phase === 'live' && s.advantage) lines.push('Advantage')
-  for (const event of ordered.slice(0, 2 - lines.length)) lines.push(eventText(event, s.clubs, roster))
+  const limit = s.phase === 'shootout' ? 1 : 2
+  for (const event of ordered.slice(0, limit - lines.length)) lines.push(eventText(event, s.clubs, roster))
   return lines
 }
 
@@ -110,12 +111,10 @@ function resultText(s) {
   if (s.endReason === 'forfeit') {
     return s.winner == null ? 'Forfeit' : `${s.clubs[s.winner]} win by forfeit`
   }
-  const penalties = s.shootout?.score
-  const [a, b] = penalties ?? s.score
+  const [a, b] = s.shootout?.score ?? s.score
   const winner = s.winner ?? (a === b ? null : a > b ? 0 : 1)
   if (winner == null) return 'Full-time · Level'
-  const win = s.clubs[winner] + ' win'
-  return penalties ? `${win} · Penalties ${a} – ${b}` : 'Full-time · ' + win
+  return 'Full-time · ' + s.clubs[winner] + ' win'
 }
 
 /**
@@ -183,10 +182,16 @@ function summary(s, roster) {
  */
 export function present(s, roster, seat, { ping = 0, status, power = 0, replayActive = false }) {
   const finished = s.phase === 'halftime' || s.phase === 'fulltime'
+  // A kick in flight has no restart. Both tallies come from the snapshot,
+  // including on reload, before the first kick and after the last one.
+  const shootout = s.phase === 'shootout' || (s.phase === 'fulltime' && !!s.shootout)
+  const penalties = shootout ? s.shootout?.score : null
   const broadcast = {
-    teams: [...s.clubs], score: [...s.score], attack: [...s.attack], period: periodNames[s.period - 1],
+    teams: [...s.clubs], score: [...s.score], attack: [...s.attack],
+    period: shootout ? 'Shootout' : periodNames[s.period - 1],
+    penalties: penalties ? 'Penalties ' + penalties.join(' – ') : '',
     clock: clockText(s.period, s.clock),
-    added: s.added > 0 ? '+' + Math.ceil(s.added / 60) : '',
+    added: !shootout && s.added > 0 ? '+' + Math.ceil(s.added / 60) : '',
     countingDown: !finished && !!s.discipline?.countdown,
     lines: finished ? [] : callouts(s, roster),
     summary: finished ? summary(s, roster) : null

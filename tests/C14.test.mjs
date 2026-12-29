@@ -265,11 +265,71 @@ test('control share excludes loose time and distinguishes no control from one-si
   }
 })
 
+test('shootout keeps match goals separate from official penalties on both seats, even after reload', () => {
+  // Seed 42, one-second knockout halves. At tick 1828 the eighth taker
+  // is ready, then restart clears while the ball is in flight.
+  const kick = (tick, attempt, score, restart = null) => frame({
+    seed: 42, tick, period: 4, phase: 'shootout', clock: 900, restart,
+    shootout: { attempt, score }, events: []
+  })
+  const ready = { kind: 'penalty', team: 1, takerId: 'c' }
+  const eighth = kick(1828, 8, [4, 2], ready)
+  for (const seat of [0, 1]) {
+    const root = new Element()
+    const hud = createHUD({ root, clubs, seat })
+    const { ui } = root.children[0]
+    hud.update(frame({ period: 4, phase: 'restart', restart: ready }))
+    assert.equal(ui.period.textContent, 'ET2')
+    assert.equal(ui.penalties.hidden, true)
+    for (const state of [kick(1240, 1, [0, 0]), eighth, kick(1829, 8, [4, 2]),
+      kick(2110, 12, [6, 5], ready)]) {
+      const before = structuredClone(state)
+      hud.update(state)
+      assert.equal(ui.period.textContent, 'Shootout')
+      assert.equal(ui.score.textContent, '0 – 0')
+      assert.equal(ui.penalties.hidden, false)
+      assert.equal(ui.penalties.textContent, 'Penalties ' + state.shootout.score.join(' – '))
+      assert.equal(ui.finalPenalties.hidden, true)
+      assert.deepEqual(state, before)
+    }
+    hud.update(eighth)
+    assert.equal(ui.penalties.textContent, 'Penalties 6 – 5')
+    hud.dispose()
+
+    const resumed = createHUD({ root, clubs, seat })
+    const fresh = root.children[0].ui
+    resumed.update(eighth)
+    assert.equal(fresh.penalties.textContent, 'Penalties 4 – 2')
+    const slot = new Element()
+    const final = frame({ phase: 'fulltime', period: 4, tick: 1882, score: [0, 0],
+      shootout: { score: [5, 3] }, winner: 0, endReason: 'shootout' })
+    resumed.update(final)
+    assert.equal(fresh.result.textContent, 'Full-time · CBA win')
+    resumed.update(final, { summaryRoot: slot })
+    assert.equal(fresh.result.textContent, 'CBA win')
+    assert.equal(fresh.endTime.textContent, 'Shootout')
+    assert.equal(fresh.finalScore.textContent, '0 – 0')
+    assert.equal(fresh.finalPenalties.textContent, 'Penalties 5 – 3')
+    assert.equal(fresh.finalPenalties.hidden, false)
+    assert.equal(fresh.penalties.hidden, true)
+    resumed.update(frame({ matchId: 'next', tick: 0 }))
+    resumed.update(final)
+    assert.equal(fresh.period.textContent, '1H')
+    assert.equal(fresh.endTime.textContent, '')
+    for (const tally of [fresh.penalties, fresh.finalPenalties]) {
+      assert.equal(tally.hidden, true)
+      assert.equal(tally.textContent, '')
+    }
+    resumed.dispose()
+  }
+})
+
 test('shootout and forfeit outcomes use the official winner and retain the match score', () => {
   for (const seat of [0, 1]) {
     const s = { ...finalFrame(), score: [2, 2], winner: 1, endReason: 'shootout', shootout: { score: [3, 4] } }
     const { broadcast } = view(s, seat)
-    assert.equal(broadcast.summary.result, 'VGR win · Penalties 3 – 4')
+    assert.equal(broadcast.summary.result, 'Full-time · VGR win')
+    assert.equal(broadcast.penalties, 'Penalties 3 – 4')
     assert.deepEqual(broadcast.score, [2, 2])
     s.endReason = 'forfeit'
     s.score = [3, 0]

@@ -154,22 +154,23 @@ test('skinned boot meets ball during travel and support holds through impact', t
   const { frame, at, s, p, root, height } = scene(t)
   const c = { move: { x: .36, z: 0 } }
   for (let i = 0; i < 20; i++) frame(c)
-  const mesh = root.children.find(child => child.isSkinnedMesh)
   const ball = new THREE.Vector3(p.pos.x + p.vel.x * DT + .61, .11, .13)
   s.lastTouch = { playerId: p.id, team: p.team, tick: s.tick + 1,
     t: .25, pos: { ...ball }, kind: 'pass', deliberate: true, save: false }
   frame(c)
   const anchor = at('leftFoot')
   close(anchor.y, .045 * height)
-  const v = vector()
-  let gap = Infinity
-  for (let i = 0; i < mesh.geometry.attributes.position.count; i++) {
-    mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld)
-    gap = Math.min(gap, v.distanceTo(ball) - .11)
-    assert.ok(v.y > -.001, 'boot penetrates turf')
+  for (const mesh of surfaces(root)) {
+    const v = vector()
+    let gap = Infinity
+    for (let i = 0; i < mesh.geometry.attributes.position.count; i++) {
+      mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld)
+      gap = Math.min(gap, v.distanceTo(ball) - .11)
+      assert.ok(v.y > -.001, 'boot penetrates turf')
+    }
+    t.diagnostic(`${mesh.name} moving pass boot clearance ${(gap * 1000).toFixed(2)} mm`)
+    close(gap, 0, .005)
   }
-  t.diagnostic(`moving pass boot clearance ${(gap * 1000).toFixed(2)} mm`)
-  close(gap, 0, .005)
   const start = p.pos.x
   for (let i = 0; i < 5; i++) {
     frame(c)
@@ -275,8 +276,13 @@ test('read-only input, seek reset and idempotent disposal without destroying B10
   for (const name of JOINTS) close(joints[name].quaternion.w, 1)
 })
 
-function surfaceHeight(root) {
-  const mesh = root.children.find(child => child.isSkinnedMesh)
+function surfaces(root) {
+  const meshes = root.children.filter(child => child.isSkinnedMesh)
+  assert.equal(meshes.length, root.isLOD ? 2 : 1)
+  return meshes
+}
+
+function surfaceHeight(mesh) {
   const v = vector()
   let low = Infinity
   for (let i = 0; i < mesh.geometry.attributes.position.count; i++) {
@@ -318,11 +324,13 @@ test('C05 pushes load the planted leg and accelerate the free arms, then expire'
 })
 
 test('fall, slide and get-up stay on the skinned surface without knee or hip pops', t => {
-  let peak = 0, rotation = 0, clearance = 0
+  let peak = 0, rotation = 0, clearance = 0, separation = 0
   for (const [kind, dx, dz] of [['fall',1,0], ['fall',0,1], ['fall',-1,0], ['slide',1,0]]) {
     const { frame, at, s, p, root, joints, height } = scene(t)
     frame()
     const stand = at('hips').y
+    const levels = surfaces(root)
+    const camera = new THREE.PerspectiveCamera()
     const durationTicks = kind === 'slide' ? 57 : 48
     p.impact = { tick:s.tick + 1, dx, dz, kind, strength:.95, durationTicks }
     p.balance = .46
@@ -332,8 +340,16 @@ test('fall, slide and get-up stay on the skinned surface without knee or hip pop
       const old = anglesOf(joints)
       const y = at('hips').y
       frame({ move:{x:0,z:0} })
-      const low = surfaceHeight(root)
+      if (root.isLOD) {
+        camera.position.z = i % 2 ? 80 : 6
+        camera.updateMatrixWorld()
+        root.update(camera)
+        assert.ok(levels[i % 2].visible)
+      }
+      const heights = levels.map(surfaceHeight)
+      const low = Math.min(...heights)
       clearance = Math.max(clearance, Math.abs(low))
+      separation = Math.max(separation, Math.max(...heights) - low)
       peak = Math.max(peak, Math.abs(y - at('hips').y))
       rotation = Math.max(rotation, angularStep(old, anglesOf(joints)))
       for (const side of ['left','right']) {
@@ -358,6 +374,8 @@ test('fall, slide and get-up stay on the skinned surface without knee or hip pop
   }
   t.diagnostic(`max turf error ${clearance.toFixed(6)} m, hip step ${peak.toFixed(3)} m, joint step ${rotation.toFixed(3)} rad`)
   assert.ok(clearance < .001)
+  t.diagnostic(`max difference between level surfaces ${(separation * 1000).toFixed(2)} mm`)
+  assert.ok(separation < .008)
   assert.ok(peak < .125 && rotation < .55)
 })
 

@@ -26,7 +26,7 @@ function latestContact(p, s) {
  * simulation state, including its tick (also during replays). No ball prediction
  * or visual joint position is ever sent back to simulation.
  * @param {typeof import('three')} THREE
- * @param {{root:import('three').Group,joints:Record<string,import('three').Bone>}} athlete
+ * @param {{root:import('three').Object3D,joints:Record<string,import('three').Bone>}} athlete
  */
 export function createMotion(THREE, { root, joints }) {
   const { hips, spine, chest, neck, head } = joints
@@ -231,8 +231,8 @@ export function createMotion(THREE, { root, joints }) {
       // along the direction recorded at impact, even if the ball moves away.
       const sweep = follow * contact.power * (tackle ? .29 : 1)
       // B10's upper toe box extends .027 body heights beyond its pivot.
-      // At .04 m below centre, the ball surface is .102 m behind centre.
-      const setback = kicking.toeLength * (1 + .027 / .09) + .102 - sweep * .39
+      // At .032 m below centre, the ball surface is .105 m behind centre.
+      const setback = kicking.toeLength * (1 + .027 / .09) + .105 - sweep * .39
       target.set(point.x - sin(kickYaw) * setback,
         Math.max(kicking.sole, point.y - kicking.toeHeight - .05) + sweep * .28,
         point.z - cos(kickYaw) * setback)

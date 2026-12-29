@@ -72,6 +72,7 @@ function createSolver(THREE, { root, joints }) {
   const initialRotation = root.quaternion.clone()
   let match, player, tick, contact, supportYaw, kickYaw, kicking, facing
   let height = 0, stride = 0, phase = 0, speed = 0, turn = 0, load = 0, brake = 0
+  let cursor, selected
   let contactFloor = -Infinity, goalTick
   let leanIn = 0, guard = 0, anticipate = 0, activity = 0, gaze = 0, disposed = false
 
@@ -160,8 +161,9 @@ function createSolver(THREE, { root, joints }) {
    * @param {import('../contracts/index.mjs').State} s
    * @param {number} dt Rendered seconds since last update.
    * @param {number} [tickFraction] Ball time within this tick, 1 for the endpoint.
+   * @param {number} [poseTick] Live movement cursor, in simulation ticks.
    */
-  function update(p, s, dt, tickFraction) {
+  function update(p, s, dt, tickFraction, poseTick) {
     if (disposed) return
     const distance = hypot(p.pos.x - root.position.x, p.pos.z - root.position.z)
     // A restart is awarded before C12 places its taker. Discard old
@@ -175,14 +177,27 @@ function createSolver(THREE, { root, joints }) {
       ['restart', 'kickoff', 'setup', 'countdown', 'halftime'].includes(s.phase)) ||
       (s.phase==='restart' && distance>.2 && s.events.some(e=>e.type==='restart' &&
         e.playerId===p.id && e.reason==='ready' && e.tick>tick && e.tick<=s.tick))
-    const reset = placed || match !== s.matchId || player !== p.id || tick === undefined ||
+    // Selected prediction can run ahead of the packet, while another
+    // athlete on the same draw can be held or between two samples.
+    // Only positive movement deltas drive the continuous pose graph.
+    const live = Number.isFinite(poseTick)
+    const own = s.selected?.[p.team]===p.id
+    const yawGoal = atan2(p.facing.x, p.facing.z)
+    const elapsed = live ? poseTick-(cursor ?? poseTick) : s.tick-(tick ?? s.tick)
+    const corrected = elapsed===0 && (yawGoal!==facing || p.stride!==stride)
+    const rebase = live !== (cursor!==undefined) || (live &&
+      (own!==selected || corrected || elapsed<0 || elapsed>12))
+    cursor = live ? poseTick : undefined
+    selected = own
+    const reset = rebase || placed || match !== s.matchId || player !== p.id || tick === undefined ||
       s.tick < tick || s.tick - tick > 12 || distance > 1.8
     if (reset) contactFloor = placed ? s.tick : -Infinity
-    const yawGoal = atan2(p.facing.x, p.facing.z)
     const gap = s.tick - tick
+    const count = live ? Math.max(1,Math.ceil(elapsed-1e-8)) : Math.max(1,gap)
+    const advance = elapsed/count
     // Reconstruct intermediate presentation samples for skipped ticks. Use
     // only observed endpoints. Never advance the simulation or invent hits.
-    if (!reset && gap > 1 && Number.isInteger(gap)) {
+    if (!reset && count > 1 && Number.isInteger(count)) {
       const first = tick
       const startYaw = facing
       const startStride = stride
@@ -200,21 +215,21 @@ function createSolver(THREE, { root, joints }) {
       between.number = p.number
       between.team = p.team
       between.position = p.position
-      const impulsive = hypot(p.vel.x - previous.vx, p.vel.z - previous.vz) > 11 * gap / HZ
+      const impulsive = hypot(p.vel.x - previous.vx, p.vel.z - previous.vz) > 11 * elapsed / HZ
       const onset = impulsive && p.impact?.tick > first && p.impact.tick <= s.tick ? p.impact.tick : null
       // An expired impact can still cover an intermediate missing tick.
       // Keep C05's velocity discontinuity at its actual time.
       between.impact = p.impact ?? previous.impact
       between.keeper = p.keeper
-      for (let i = 1; i < gap; i++) {
-        const f = i / gap
-        frame.tick = first + i
+      for (let i = 1; i < count; i++) {
+        const f = i / count
+        frame.tick = first + (live ? Math.floor(f*gap) : i)
         // At low refresh rates the next snapshot can already contain the
         // rebound. Keep the prior approach up to the accepted collision.
         if (s.lastTouch?.tick > frame.tick && s.lastTouch.tick <= s.tick) {
           frame.ball = incoming
           for (const axis of ['x','y','z']) {
-            incoming.pos[axis] = previous.ball[axis] + incoming.vel[axis] * i / HZ
+            incoming.pos[axis] = previous.ball[axis] + incoming.vel[axis] * (frame.tick-first) / HZ
           }
         } else frame.ball = s.ball
         const heading = startYaw + f * wrap(yawGoal - startYaw)
@@ -228,7 +243,7 @@ function createSolver(THREE, { root, joints }) {
         between.vel.z = previous.vz + (p.vel.z - previous.vz) * weight
         between.balance = previous.balance + (p.balance - previous.balance) * weight
         between.recovery = previous.recovery + (p.recovery - previous.recovery) * weight
-        sample(between, frame, heading, false)
+        sample(between, frame, heading, false, undefined, advance)
       }
     }
     previous.ball ??= {}
@@ -243,7 +258,7 @@ function createSolver(THREE, { root, joints }) {
     previous.vz = p.vel.z
     previous.balance = p.balance
     previous.recovery = p.recovery
-    sample(p, s, yawGoal, reset, tickFraction)
+    sample(p, s, yawGoal, reset, tickFraction, advance)
   }
 
   function displayOffset(s,fraction) {
@@ -252,10 +267,10 @@ function createSolver(THREE, { root, joints }) {
     boot.withdraw(sampled,point,s.ball.pos,elapsed)
   }
 
-  function sample(p, s, yawGoal, reset, tickFraction) {
+  function sample(p, s, yawGoal, reset, tickFraction, advance) {
     // Simulation time, never the number of redraws, drives damping and strikes.
     // Repeated snapshots can still carry interpolated world positions.
-    if (!reset && tick === s.tick && p.pos.x === root.position.x &&
+    if (!reset && !advance && tick === s.tick && p.pos.x === root.position.x &&
       p.pos.z === root.position.z && facing === yawGoal && stride === p.stride) {
       // A retry can move the presentation cursor without advancing gait.
       // Reuse the immutable socket and target from the original solve.
@@ -265,7 +280,7 @@ function createSolver(THREE, { root, joints }) {
       }
       return
     }
-    const dt = reset ? 0 : (s.tick - tick) / HZ
+    const dt = reset ? 0 : advance / HZ
     const blend = rate => reset ? 1 : 1 - exp(-rate * dt)
     facing = yawGoal
     const delta = reset ? 0 : clamp(wrap(yawGoal - root.rotation.y), -10 * dt, 10 * dt)

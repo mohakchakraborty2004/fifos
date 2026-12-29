@@ -1988,3 +1988,55 @@ test('shootout push-off and mirrored retake release the set foot without crossin
     for (const i of [151,32,28,40,70,90,152,164]) assert.deepEqual(draw(held[i]),poses[i])
   }
 })
+
+test('live player clocks turn prediction and fractional interpolation independently of packet cadence',t=>{
+  const s=samples().live
+  const tracks=s.players.slice(7,10).map(p=>{
+    const m=modelFor(p)
+    t.after(()=>m.dispose())
+    return {p,m}
+  })
+  s.selected[0]=tracks[0].p.id
+  const matrices=m=>JOINTS.map(k=>m.joints[k].matrixWorld.toArray())
+  const draw=(track,time)=>{
+    const {p,m}=track
+    m.draw(s,120,{poseTick:time})
+    close(Math.sin(m.root.rotation.y),p.facing.x)
+    close(Math.cos(m.root.rotation.y),p.facing.z)
+    const pose=matrices(m)
+    m.draw(s,60,{poseTick:time})
+    assert.deepEqual(matrices(m),pose)
+  }
+  for (let i=0;i<80;i++) {
+    s.tick=600+Math.floor(i/6)*3
+    for (const [j,track] of tracks.entries()) {
+      const cursor=j===0 ? Math.floor(i/2) : j===1 ? i*.5 : 0
+      const {p}=track
+      const yaw=Math.PI/2+.074*cursor
+      p.facing={x:Math.sin(yaw),z:Math.cos(yaw)}
+      p.stride=(.036*cursor)%1
+      p.pos={x:cursor*.055,z:j*5}
+      p.vel={x:j===2?0:3.3,z:0}
+      draw(track,600+cursor-j*3)
+    }
+  }
+  const track=tracks[0]
+  for (const [cursor,seat] of [[636,0],[634,1],[671,1]]) {
+    s.selected[0]=tracks[seat].p.id
+    track.p.facing={x:seat?1:-1,z:0}
+    draw(track,cursor)
+    const fresh=modelFor(track.p)
+    fresh.draw(s,60,{poseTick:cursor})
+    assert.deepEqual(matrices(track.m),matrices(fresh))
+    fresh.dispose()
+  }
+  const a=modelFor(track.p),b=modelFor(track.p)
+  for (let i=0;i<5;i++){
+    s.tick++
+    a.draw(s,60,{replay:true,poseTick:100-i})
+    b.draw(s,60,{replay:true})
+    assert.deepEqual(matrices(a),matrices(b))
+  }
+  a.dispose()
+  b.dispose()
+})

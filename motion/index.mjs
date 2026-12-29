@@ -134,6 +134,9 @@ function createSolver(THREE, { root, joints }) {
       }
     }
     boot.place(kicking,point,event.contactPoint,kickYaw)
+    if (exchange && passes.has(kind) && event.contactPoint && event.t>0 && event.t<=1) {
+      boot.conform(kicking,point,event.contactPoint,event.t,s.ball.vel)
+    }
     const power = shots.has(kind) ? 1 : passes.has(kind) || kind === 'kick' ? .74 :
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     contact = {
@@ -389,7 +392,7 @@ function createSolver(THREE, { root, joints }) {
       // Meet the near face of a 22 cm ball with the boot, then sweep through
       // along the direction recorded at impact, even if the ball moves away.
       const sweep = follow * contact.power * (tackle ? .29 : 1)
-      const angle = boot.sweep(target,kicking,sweep)
+      const angle = boot.sweep(target,kicking,sweep,age)
       // A wide tangent can lie beyond the root-centred radius after the
       // pelvis crosses the planted leg. IK still enforces the socket radius.
       target.sub(origin).clampLength(0,kicking.reach*(contact.extended ? 1.23 : 1.03)).add(origin)

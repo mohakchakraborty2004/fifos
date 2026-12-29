@@ -8,10 +8,11 @@ import { clubs, rosterVersion } from '../roster/index.mjs'
 import { samples } from '../contracts/samples.mjs'
 import { createSync, encodeSnapshot } from '../sync/index.mjs'
 import { createMatch } from '../match/index.mjs'
+import * as integrated from '../integration/simulation.mjs'
 import { applyTactics } from '../lineup/index.mjs'
 
 // In-process WebSocket boundary. Exercise A02 via advance() and A04 with real
-// credentials. The simulation is a fixture, the wire codec is C01.
+// credentials and C01. Tests can substitute the full integrated simulation.
 function setup(t, options = {}) {
   const wss = new EventEmitter()
   const loops = [], steps = [], messages = [], configs = []
@@ -506,4 +507,159 @@ test('back-to-back loaded and leave send two ordered full snapshots at B12 tick 
   assert.deepEqual(final.score, [0, 0])
   assert.equal(final.events.at(-1).tick, final.tick)
   assert.equal(final.revision, undefined)
+})
+
+function controls(matchId) {
+  let seq = 0
+  return (action = 'none', edge = 'hold', held = 0, fields = {}) => ({
+    command: { matchId, seq: ++seq, tick: 1, action, edge, held,
+      move: { x: 0, z: 0 }, aim: { x: -1, z: 0 }, assist: 0.5,
+      sprint: false, shield: false, ...fields }
+  })
+}
+
+test('paced and retransmitted kickoff inputs yield one identical impulse and consumed ACKs', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+  const { pair, loops, simulation } = setup(t)
+  Object.assign(simulation, integrated)
+
+  function kickoff(size, paced) {
+    const { a, b, load } = pair()
+    const command = controls(load())
+    const loop = loops.at(-1)
+    loop.advance(3)
+    const advance = () => {
+      t.mock.timers.tick(17)
+      loop.advance(1 / 60)
+    }
+    const burst = []
+    // Seven movement updates before the short tap in the 11-frame case.
+    const moves = size === 11 ? 7 : 0
+    for (let i = 0; i < moves; i++) burst.push(command('none', 'hold', 0, { move: { x: 1, z: 0 } }))
+    burst.push(command('pass', 'press', 1 / 60))
+    while (burst.length < size - 2) burst.push(command('pass', 'hold', (burst.length - moves + 1) / 60))
+    const release = command('pass', 'release', (size - moves - 2) / 60)
+    burst.push(release, command())
+    for (const msg of burst) {
+      msg.command.tick = 181 + Math.floor((msg.command.seq - 1) / 3) * 3
+      a.post('input', msg)
+      if (paced) advance()
+    }
+    if (!paced) {
+      assert.equal(a.last('snapshot').ack, -1)
+      for (let i = 0; i < 6; i++) advance()
+    }
+    for (let i = 0; i < 3; i++) advance()
+    assert.equal(a.last('error'), undefined)
+    const live = a.last('snapshot')
+    assert.equal(live.state.phase, 'live')
+    assert.equal(live.ack, size - 1)
+    assert.equal(a.last('delta').ack, size)
+    assert.equal(b.last('delta').ack, -1)
+    assert.equal(a.post('input', release).code, 'STALE_SEQ')
+    for (let i = 0; i < 6; i++) advance()
+    for (const peer of [a, b]) {
+      assert.equal(peer.received.filter(m => m.event?.type === 'kick').length, 1)
+    }
+    return live.state.ball.vel
+  }
+
+  for (const size of [10, 11, 18]) assert.deepEqual(kickoff(size, false), kickoff(size, true))
+})
+
+test('coalescing keeps the newest values, cancel, neutral and distinct same-action presses in order', t => {
+  const { pair, loops, steps } = setup(t)
+  const { a, load } = pair()
+  const cmd = controls(load())
+  const press = cmd('shot', 'press')
+  const holds = Array.from({ length: 10 }, (_, i) =>
+    cmd('shot', 'hold', 0.1, { aim: { x: i / 10, z: 0 } }))
+  const cancel = cmd('cancel', 'press')
+  const neutral = cmd()
+  const again = cmd('shot', 'press')
+  const short = cmd('shot', 'hold', 1 / 60)
+  const release = cmd('shot', 'release', 1 / 60)
+  const next = cmd('pass', 'press')
+  for (const msg of [press, ...holds, cancel, neutral, again, short, release, next]) a.post('input', msg)
+  assert.equal(a.last('error'), undefined)
+  loops[0].advance(3 / 60)
+  assert.equal(a.last('delta').ack, cancel.command.seq)
+  loops[0].advance(6 / 60)
+  const expected = [press, holds.at(-1), cancel, neutral, again, short, release, next]
+  assert.deepEqual(steps.map(s => s.inputs[0]), [...expected.map(m => m.command), null])
+  assert.equal(a.last('delta').ack, next.command.seq)
+  assert.ok(steps.every(s => s.inputs[1] === null))
+})
+
+test('same-seat reconnect discards queued edges without advancing the consumed ACK', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+  const { pair, connect, steps, loops } = setup(t)
+  const { a, load } = pair()
+  const cmd = controls(load())
+  a.post('input', cmd('pass', 'press'))
+  for (let i = 0; i < 10; i++) a.post('input', cmd('pass', 'hold', i / 60))
+  const old = cmd('pass', 'release', 0.15)
+  a.post('input', old)
+  loops[0].advance(1 / 60)
+  a.close()
+  loops[0].advance(1 / 60)
+  const fresh = connect()
+  fresh.post('resume', { token: a.last('welcome').token })
+  assert.equal(fresh.last('snapshot').ack, 1)
+  assert.equal(fresh.post('input', old).code, 'STALE_SEQ')
+  const neutral = cmd()
+  fresh.post('input', neutral)
+  loops[0].advance(1 / 60)
+  assert.equal(fresh.last('delta').ack, neutral.command.seq)
+  assert.equal(fresh.post('input', old).code, 'STALE_SEQ')
+  assert.deepEqual(steps.map(s => s.inputs[0]?.seq), [1, undefined, neutral.command.seq])
+  assert.deepEqual(steps.map(s => s.connected[0]), [true, false, true])
+})
+
+test('coalescing does not bypass validation, distinct action limits or sustained flood protection', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+  const { pair, steps, loops } = setup(t)
+  const { a, b, load } = pair()
+  const id = load()
+  const cmd = controls(id)
+  const first = cmd('pass', 'hold', 0.1)
+  a.post('input', first)
+  assert.equal(a.post('input', first).code, 'STALE_SEQ')
+  assert.equal(a.post('input', cmd('pass', 'hold', 1, { tick: 0 })).code, 'STALE_TICK')
+  assert.equal(a.post('input', cmd('pass', 'hold', 1, { team: 1 })).code, 'INVALID_INPUT')
+  assert.equal(a.post('input', cmd('pass', 'hold', 1, { matchId: 'old' })).code, 'STALE_MATCH')
+  for (let i = 0; i < 7; i++) a.post('input', cmd('switch', 'press'))
+  const excess = cmd('shot', 'release', 1)
+  assert.equal(a.post('input', excess).code, 'RATE_LIMITED')
+  loops[0].advance(9 / 60)
+  assert.equal(steps[0].inputs[0].held, 0.1)
+  assert.equal(steps.filter(s => s.inputs[0]).length, 8)
+  a.post('input', cmd('switch', 'press'))
+  assert.equal(a.post('input', cmd('switch', 'press')).code, 'RATE_LIMITED')
+  t.mock.timers.tick(100)
+  const neutral = cmd()
+  a.post('input', neutral)
+  loops[0].advance(3 / 60)
+  assert.equal(a.last('delta').ack, neutral.command.seq)
+  assert.equal(a.post('input', excess).code, 'STALE_SEQ')
+  assert.ok(steps.every(s => s.inputs[0]?.action !== 'shot'))
+
+  // Even identical continuous commands have a finite per-seat wire budget.
+  const flood = controls(id)
+  for (let i = 0; i < 100; i++) b.post('input', flood('rush'))
+  const limited = () => b.received.filter(m => m.code === 'RATE_LIMITED').length
+  assert.ok(limited() >= 80)
+  loops[0].advance(3 / 60)
+  assert.equal(steps.filter(s => s.inputs[1]).length, 1)
+  const previous = limited()
+  for (let i = 0; i < 90; i++) {
+    t.mock.timers.tick(11)
+    b.post('input', flood('rush'))
+  }
+  assert.ok(limited() - previous >= 30)
+  t.mock.timers.tick(100)
+  const stop = flood()
+  b.post('input', stop)
+  loops[0].advance(3 / 60)
+  assert.equal(b.last('delta').ack, stop.command.seq)
 })

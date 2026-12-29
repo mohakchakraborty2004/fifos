@@ -257,7 +257,7 @@ export function bowl(T, root, materials, crowd, compact, random) {
       bank.visible = eye.x * Math.sign(cx) < halfX + 3 && eye.z * Math.sign(cz) < halfZ + 3
     }
     frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
-    crowd.cull(frustum)
+    crowd.cull(frustum, eye)
     roofline.cull(frustum)
   }
   return {frame, north: banks[0].bank}

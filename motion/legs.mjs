@@ -127,6 +127,29 @@ export function createLeg(THREE, joints, side, sign) {
     pitch += (angle - pitch) * weight
   }
 
+  // A low loose ball can run back into the recovering boot between
+  // touches. Retract only an unloaded ankle. The sole and the accepted
+  // contact take priority over this small visual clearance.
+  function clearBall(ball) {
+    if (target.y <= sole + .006 || target.distanceToSquared(ball) > .16) return
+    const sx = sin(heading), sz = cos(heading)
+    const dx = ball.x-target.x, dz = ball.z-target.z
+    const along = dx*sx + dz*sz
+    const tip = toe.position.z
+    const axis = clamp(along,0,tip)
+    const x = dx-axis*sx, z = dz-axis*sz
+    const y = ball.y-target.y + axis*sin(pitch) - toe.position.y
+    const distance = hypot(x,y,z)
+    const overlap = .11 + tip*.345 - distance
+    if (overlap <= 0) return
+    // Estimate intrusion with a rounded boot, then back off along the
+    // ankle-to-ball line to avoid sending the toe sideways into a shin.
+    const push = Math.min(.062,overlap*1.26) * smooth((target.y-sole)/.037) /
+      Math.max(.05,hypot(dx,dz))
+    target.x -= dx*push
+    target.z -= dz*push
+  }
+
   // Unannounced contact may arrive after the wind-up. Bound the ankle's
   // approach in world space instead of teleporting to an unreachable touch.
   function constrain(dt, striking, reset) {
@@ -172,6 +195,6 @@ export function createLeg(THREE, joints, side, sign) {
     brace: new THREE.Vector3(), braceYaw:0,
     sign, side, target, sole, reach, toeLength: toe.position.z, toeHeight: toe.position.y,
     get yaw() { return heading },
-    gait, settle, pose, constrain, dropNeeded, solve
+    gait, settle, pose, clearBall, constrain, dropNeeded, solve
   }
 }

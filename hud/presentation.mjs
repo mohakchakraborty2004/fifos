@@ -1,4 +1,7 @@
-/** @typedef {import('../contracts/index.mjs').State} State */
+/**
+ * @typedef {{kind:'keeper'|'throw'|'goalKick',team:0|1,seconds:number}} Countdown
+ * @typedef {import('../contracts/index.mjs').State & {discipline?:{countdown?:Countdown|null}}} State
+ */
 /** @typedef {import('../contracts/index.mjs').Event} MatchEvent */
 
 /** @typedef {Map<string,import('../contracts/index.mjs').RosterPlayer>} Roster */
@@ -65,14 +68,20 @@ function callouts(s, roster) {
     highlights[b.type].priority - highlights[a.type].priority || b.tick - a.tick || (a.id < b.id ? -1 : 1)
   )
   const lines = []
-  if (s.restart && ['kickoff', 'stoppage', 'restart'].includes(s.phase)) {
+  const countdown = s.discipline?.countdown
+  if (countdown) {
+    // C10 can report zero while a restart is in motion. Wait for it to clear the cue.
+    const { kind, team, seconds } = countdown
+    const label = kind === 'keeper' ? 'Keeper hold' : restartNames[kind]
+    const taker = s.restart?.kind === kind && s.restart.team === team ? s.restart.takerId : undefined
+    lines.push([`${seconds}s`, label, s.clubs[team], nameOf(roster, taker)].filter(Boolean).join(' · '))
+  } else if (s.restart && ['kickoff', 'stoppage', 'restart'].includes(s.phase)) {
     const { kind, team, takerId } = s.restart
     lines.push([restartNames[kind], s.clubs[team], nameOf(roster, takerId)].filter(Boolean).join(' · '))
-  } else if (s.phase === 'live') {
-    if (s.advantage) lines.push('Advantage')
-  } else if (s.phase !== 'goal' || ordered[0]?.type !== 'goal') {
+  } else if (s.phase !== 'live' && (s.phase !== 'goal' || ordered[0]?.type !== 'goal')) {
     lines.push(phaseNames[s.phase])
   }
+  if (s.phase === 'live' && s.advantage) lines.push('Advantage')
   for (const { type, team, playerId, color } of ordered.slice(0, 2 - lines.length)) {
     let label = highlights[type].label
     if (type === 'card' && (color === 'red' || color === 'yellow')) label = color + ' card'
@@ -117,6 +126,7 @@ export function present(s, roster, seat, { ping = 0, status, power = 0 }) {
     teams: [...s.clubs], score: [...s.score], attack: [...s.attack], period: periodNames[s.period - 1],
     clock: clockText(s.period, s.clock),
     added: s.added > 0 ? '+' + Math.ceil(s.added / 60) : '',
+    countingDown: !finished && !!s.discipline?.countdown,
     lines: finished ? [] : callouts(s, roster),
     summary: finished ? summary(s) : null
   }

@@ -1,6 +1,8 @@
-import { arrange, assign, assignPenaltyKeeper, available, distance, mark } from './placement.mjs'
+import { arrange, assign, assignPenaltyKeeper, available, distance, mark, refreshFreeKickWall } from './placement.mjs'
 import { contact, intent, keeperInput, receiverRun } from './commands.mjs'
 import { pitch } from '../pitch/index.mjs'
+
+export { refreshFreeKickWall }
 
 /**
  * @typedef {import('../contracts/index.mjs').V2} V2
@@ -91,8 +93,10 @@ export function prepareRestart(s,ctx) {
   }
   // Keeper changes must not restart the taker's wind-up or the award clock.
   if (r.kind === 'penalty' && !assignPenaltyKeeper(s,r)) return null
+  // An injury or dismissal can also promote a wall member to keeper.
+  if (!first && r?.wall?.length) refreshFreeKickWall(s)
   const eligible = id => s.players.some(p => p.id === id && available(s,p))
-  if (first || !eligible(r.takerId) || r.wall?.some(w => !eligible(w.id))) {
+  if (first || !eligible(r.takerId)) {
     // B12 alone can change a shoot-out rotation.
     if (s.phase === 'shootout' && !eligible(r.takerId)) return null
     if (!assign(s,r,sign)) return null

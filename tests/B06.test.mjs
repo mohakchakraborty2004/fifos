@@ -99,25 +99,39 @@ async function browserFor(t) {
   return {browser,server}
 }
 
+async function connect(page) {
+  await page.evaluate(() => new Promise((resolve,reject) => {
+    window.socket = new WebSocket('ws://' + location.host + '/ws')
+    socket.onerror = () => reject(new Error('WebSocket connection failed'))
+    socket.onopen = () => {
+      const token = sessionStorage.getItem('seat')
+      if (token) socket.send(JSON.stringify({v:1,type:'resume',token}))
+      resolve()
+    }
+    socket.onmessage = event => {
+      const packet = JSON.parse(event.data)
+      const {type,seat,room} = packet
+      if (type === 'welcome') {
+        sessionStorage.setItem('seat',packet.token)
+        ui.update({room,seat})
+      }
+      if (type === 'lobby' || type === 'load') ui.update({room})
+      if (type === 'load') window.load = packet
+      if (type === 'error') ui.update({error:packet})
+      if (type === 'closed') {
+        sessionStorage.removeItem('seat')
+        ui.update({room:null})
+      }
+    }
+  }))
+}
+
 async function client({browser,server}, query = '', online = false) {
   const page = await browser.newPage({viewport:{width:1280,height:720}})
   page.setDefaultTimeout(5000)
   await page.goto('http://127.0.0.1:' + server.address().port + '/' + query)
   await page.waitForFunction(() => window.ui)
-  if (online) await page.evaluate(() => new Promise((resolve,reject) => {
-    window.socket = new WebSocket('ws://' + location.host + '/ws')
-    socket.onerror = () => reject(new Error('WebSocket connection failed'))
-    socket.onopen = () => resolve()
-    socket.onmessage = event => {
-      const packet = JSON.parse(event.data)
-      const {type,seat,room} = packet
-      if (type === 'welcome') ui.update({room,seat})
-      if (type === 'lobby' || type === 'load') ui.update({room})
-      if (type === 'load') window.load = packet
-      if (type === 'error') ui.update({error:packet})
-      if (type === 'closed') ui.update({room:null})
-    }
-  }))
+  if (online) await connect(page)
   return {
     page,
     click: name => page.getByRole('button',{name,exact:true}).click(),
@@ -127,7 +141,7 @@ async function client({browser,server}, query = '', online = false) {
   }
 }
 
-test('two browser contexts create, recover, join, choose, swap and ready via A04 and B05', async t => {
+async function onlineBrowser(t) {
   const browser = await browserFor(t)
   if (!browser) return
   for (const dir of ['rooms','host']) {
@@ -141,6 +155,12 @@ test('two browser contexts create, recover, join, choose, swap and ready via A04
   // Stop at the load boundary, before either client acknowledges simulation assets.
   const host = createHost({wss, createDirectory, clubs, rosterVersion})
   t.after(() => { host.close(); wss.close() })
+  return {...browser,wss}
+}
+
+test('two browser contexts create, recover, join, choose, swap and ready via A04 and B05', async t => {
+  const browser = await onlineBrowser(t)
+  if (!browser) return
   const a = await client(browser,'',true)
   const b = await client(browser,'',true)
   await a.click('Create Room')
@@ -187,6 +207,91 @@ test('two browser contexts create, recover, join, choose, swap and ready via A04
     assert.equal(await c.field('Your club').count(),0)
     await c.update({status:{phase:'countdown',countdown:3}})
     assert.equal(await c.page.locator('[data-count]').innerText(),'3')
+  }
+})
+
+test('creator reload after pre-kickoff departure hides sealed invites until Change Teams', async t => {
+  const browser = await onlineBrowser(t)
+  if (!browser) return
+  const firstConnection = once(browser.wss,'connection')
+  const creator = await client(browser,'',true)
+  const [originalSocket] = await firstConnection
+  const guest = await client(browser,'',true)
+  const button = name => creator.page.getByRole('button',{name,exact:true})
+  const code = creator.page.locator('[data-room-code]')
+  await creator.click('Create Room')
+  await creator.field('Nickname').fill('Ada')
+  await creator.click('Create Room')
+  const initial = await code.textContent()
+  assert.ok(await button('Copy Invite Link').isVisible())
+  await guest.click('Join Room')
+  await guest.field('Nickname').fill('Paz')
+  await guest.field('Room code').fill(initial)
+  await guest.click('Join Room')
+  await guest.click('Leave')
+  await guest.click('Confirm leave')
+  await button('Change Teams').waitFor()
+
+  // Wait for socket release to isolate lobby restoration from resume races.
+  const closed = once(originalSocket,'close')
+  await creator.page.reload()
+  await closed
+  await connect(creator.page)
+  assert.equal(await code.textContent(),initial)
+  assert.equal(await button('Copy Invite Link').count(),0)
+  assert.equal(await button('Copy Code').count(),0)
+  assert.doesNotMatch(await creator.page.locator('.match').textContent(),/Waiting for/)
+  await guest.click('Join Room')
+  await guest.field('Nickname').fill('Paz')
+  await guest.field('Room code').fill(initial)
+  await guest.click('Join Room')
+  await guest.page.getByRole('alert').filter({hasText:'expired'}).waitFor()
+
+  await creator.click('Change Teams')
+  await button('Copy Invite Link').waitFor()
+  assert.ok(await button('Copy Code').isVisible())
+  const fresh = await code.textContent()
+  assert.notEqual(fresh,initial)
+  await creator.page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard,'writeText',{value:async url => { window.invite = url }})
+  })
+  await creator.click('Copy Invite Link')
+  assert.equal(await creator.page.evaluate(() => window.invite),new URL(creator.page.url()).origin + '/?room=' + fresh)
+  await guest.field('Room code').fill(fresh)
+  await guest.click('Join Room')
+  assert.equal(await guest.page.locator('[data-room-code]').textContent(),fresh)
+})
+
+test('a fresh lobby restores Change Teams for either survivor and resets on room changes', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  const {room} = fixture()
+  const fresh = {...room,phase:'lobby',code:'J4HX6F',paired:false,seats:[room.seats[0],null]}
+  for (const index of [0,1]) {
+    const c = await client(browser)
+    const button = name => c.page.getByRole('button',{name,exact:true})
+    // The first welcome after reload has no earlier two-seat snapshot.
+    const survivor = {...room,phase:'lobby',paired:true,seats:room.seats.map((p,i) => i === index ? p : null)}
+    await c.update({room:survivor,seat:index})
+    assert.ok(await button('Change Teams').isVisible())
+    assert.equal(await button('Copy Code').count(),0)
+    assert.doesNotMatch(await c.page.locator('.match').textContent(),/Waiting for/)
+    await c.click('Change Teams')
+    assert.deepEqual(await c.next(),{v:1,type:'changeTeams'})
+
+    await c.update({room:fresh,seat:0})
+    assert.ok(await button('Copy Code').isVisible())
+    assert.equal(await button('Change Teams').count(),0)
+    await c.update({room:{...room,phase:'lobby',paired:true},seat:index})
+    assert.ok(await button('Ready').isEnabled())
+    assert.equal(await button('Change Teams').count(),0)
+    await c.update({room:survivor})
+    assert.ok(await button('Change Teams').isVisible())
+    await c.update({room:null,seat:null})
+    assert.ok(await button('Create Room').isVisible())
+    await c.update({room:{...fresh,code:room.code},seat:0})
+    assert.ok(await button('Copy Code').isVisible())
+    assert.equal(await button('Change Teams').count(),0)
   }
 })
 

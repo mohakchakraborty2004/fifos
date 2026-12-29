@@ -15,13 +15,13 @@ function send(socket, packet) {
 }
 
 function publicRoom(room) {
-  const { code, hostSeat, phase, settings, config } = room
+  const { code, hostSeat, paired, phase, settings, config } = room
   const seats = room.seats.map(p => p && ({
     nickname: p.nickname, connected: Boolean(p.socket), clubId: p.clubId,
     ready: p.ready, loaded: p.loaded, swap: p.swap, rematch: p.rematch, tacticsSeq: p.tacticsSeq,
     ...(p.lineup && { lineup: p.lineup })
   }))
-  return { code, hostSeat, phase, settings, seats, ...(config && { matchId: config.matchId }) }
+  return { code, hostSeat, paired, phase, settings, seats, ...(config && { matchId: config.matchId }) }
 }
 
 function broadcast(room, message) {
@@ -81,7 +81,10 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
   function reserve(client, msg) {
     if (msg.type === 'resume') {
       const p = tokens.get(msg.token)
-      check(p && !p.socket && Date.now() < p.until, 'INVALID_TOKEN', 'Request a fresh invite.')
+      // The directory can expire an idle room before the next host sweep.
+      check(p && (p.socket ? directory.get(p.room.code) : Date.now() < p.until),
+        'INVALID_TOKEN', 'Request a fresh invite.')
+      check(!p.socket, 'ALREADY_CONNECTED', 'This seat is already connected.')
       check(client.local || p.room.settings.halfSeconds >= 60, 'LOCAL_ONLY', 'Use the loopback server.')
       p.credential = directory.resume(p.credential).token
       p.until = null

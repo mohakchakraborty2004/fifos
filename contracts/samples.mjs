@@ -33,7 +33,7 @@ export function samples() {
   const home = seat('Ada','CBA')
   const away = seat('Paz','VGR')
   /** @type {import('./index.mjs').Room} */
-  const room = {code:'K6M9QX', seats:[home,away], settings, phase:'lobby'}
+  const room = {code:'K6M9QX', paired:true, seats:[home,away], settings, phase:'lobby'}
   /** @type {import('./index.mjs').State} */
   const live = {
     matchId, seed:42, tick:600, phase:'live', period:1, clock:10, added:0,

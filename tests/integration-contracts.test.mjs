@@ -9,6 +9,8 @@ const { lobby, load, live, command, goal, restart, reconnect } = samples()
 test('lobby and load agree with the roster and protocol', () => {
   assert.equal(VERSION,'1.0')
   assert.equal(lobby.v,PROTOCOL_VERSION)
+  assert.equal(lobby.room.paired,true)
+  assert.equal(load.room.paired,true)
   assert.deepEqual(lobby.room.seats.map(s => s.clubId), ['CBA','VGR'])
   assert.equal(load.rosterVersion,rosterVersion)
   assert.equal(load.room.matchId,live.matchId)

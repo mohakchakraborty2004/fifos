@@ -103,7 +103,8 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     model.phase = room.phase === 'forfeit' ? 'forfeit' : phases.includes(tag) ? tag : room.phase || 'lobby'
     const me = room.seats[seat]
     const other = room.seats[1-seat]
-    if (other) model.paired = true
+    // A resumed client may never have seen the other seat occupied.
+    model.paired = room.paired ?? (model.paired || !!other)
     const dropped = /^(offline|reconnecting|disconnected)$/i.test(tag) || me?.connected === false
     const interrupted = room.phase !== 'forfeit' && (dropped || other?.connected === false || status?.type === 'disconnect')
     const missing = model.paired && !other

@@ -56,6 +56,9 @@ let storage
 try { storage = sessionStorage } catch { /* Private browsing can deny storage. */ }
 const recovery = createRecovery({send:transmit,connect,storage,onStatus(status) {
   if (['rejected','expired','closed','left'].includes(status.type)) clearMatch()
+  // The last failed dial can close while still seated. Expiry cancels the
+  // seat retry, so restart the ordinary lobby connection in that gap.
+  if (status.type === 'expired' && socket?.readyState === WebSocket.CLOSED) connect()
   if (status.type === 'reconnecting') {
     lobby.update({status:{phase:'reconnecting',until:status.until}})
     lobby.setVisible(true)

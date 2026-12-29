@@ -178,7 +178,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {Club[]} clubs
  */
 /** @typedef {{nickname:string,connected:boolean,clubId:string|null,ready:boolean,loaded:boolean,swap?:boolean,rematch?:boolean,tacticsSeq?:number,lineup?:{xi:string[],formation:string,width:string}}} Seat */
-/** @typedef {{code:string,hostSeat?:Team,seats:[Seat|null,Seat|null],settings:Settings,phase:string,matchId?:string}} Room Public fields only. */
+/** @typedef {{code:string,hostSeat?:Team,paired:boolean,seats:[Seat|null,Seat|null],settings:Settings,phase:string,matchId?:string}} Room Public fields only. Paired codes stay sealed after a seat leaves. */
 /**
  * @typedef {{v:1} & (
  *   {type:'create',nickname:string} | {type:'join',code:string,nickname:string} |

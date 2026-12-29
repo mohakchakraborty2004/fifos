@@ -1,6 +1,6 @@
 # FIFOS 1.0 integration board
 
-**Release held for review.** The [candidate runtime](#release-verification) is `41b4a8a`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
+**Release held for review.** The [room recovery update](#room-recovery-update) follows the [visual candidate](#release-verification) at `41b4a8a`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
 
 The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix below. Each owner supplies the listed directory and `tests/ID.test.mjs`. Ready for integration means an owner revision is available for integrated checks, including those already in the tree. Verified applies only to the acceptance evidence listed. A module smoke alone does not qualify.
 
@@ -14,8 +14,8 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B02 | ball | 38c04db9 | B01 | verified | 743dcf7 panel rotation and 08249af shared flight, D02 strict and seek checks |
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
 | B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 9e313a9 and e63939a tests 27/27, real 21 and 26 frame bursts, one through release and tackle press per seat |
-| B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 1cf9f44 overlapping resume, token rotation, paired history, real 21 and 26 frame bursts |
+| B06 | lobby | 10b11376 | A03 B05 | verified | 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
 | B07 | lighting | 53fb93e0 | B01 | verified | 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
 | B08 | stadium | c860cc09 | B01–02 | verified | 6aa1582 supporter groups and reactions, connected nets, real goal tail seeks and kickoff reset |
 | B09 | identity | 93180a53 | A03 | verified | a6213a6 22 players shared fabric maps, one disposal per map |
@@ -233,7 +233,7 @@ D05 e453fab adds [D04 paired and matched timings](../distribution/TESTS.md#perfo
 
 ## Release verification
 
-The delivered D03 comparison uses `1ed76f12697223037c6ef3394d09be01e908fcd0`. That pin combines C06 9fa66c5 with D02 e405682. The subsequent build `5a39092e3bbf56ff843b8dd6c0143098a9644913` adds B07 0458537, B10 cc9bac9 and C06 71f2ae8 then 4a09a4a in separate commits. Its motion tree matches the last C06 handoff. The candidate runtime `41b4a8a83b3e1efd1f498f0bfc3294cea89dcb8a` adds only B08 6aa1582 and its tests to that build. The simulation, practice rules and host are unchanged. The earlier video and comparison do not show these final changes.
+The delivered D03 comparison uses `1ed76f12697223037c6ef3394d09be01e908fcd0`. That pin combines C06 9fa66c5 with D02 e405682. The subsequent build `5a39092e3bbf56ff843b8dd6c0143098a9644913` adds B07 0458537, B10 cc9bac9 and C06 71f2ae8 then 4a09a4a in separate commits. Its motion tree matches the last C06 handoff. The visual candidate `41b4a8a83b3e1efd1f498f0bfc3294cea89dcb8a` adds only B08 6aa1582 and its tests to that build. The simulation, practice rules and host are unchanged. The earlier video and comparison do not show these final changes.
 
 ### Live and replay support
 
@@ -259,16 +259,30 @@ At 44 Sarlo's right boot met the recorded impact centre at exactly one radius. A
 
 ### Candidate checks and limitations
 
-**Strict suite.** The [broad command](#runtime-acceptance) passed 784 checks with zero failures and 26 opt-ins. These opt-ins comprise seven loopback browser checks, five production checks and 14 D01 network scenarios. The network results above remain scoped to `4cb5116`. The long profiles were not repeated for this presentation change. In the reset drill the measured player-to-ball separation at tick 60 was 0.305 m for an angled reception and 1.203 m when sprinting back to goal.
+**Strict suite at 41b4a8a with the compact driver update.** The [broad command](#runtime-acceptance) passed 784 checks with zero failures and 26 opt-ins. These opt-ins comprise seven loopback browser checks, five production checks and 14 D01 network scenarios. The network results above remain scoped to `4cb5116`. The long profiles were not repeated for this presentation change. In the reset drill the measured player-to-ball separation at tick 60 was 0.305 m for an angled reception and 1.203 m when sprinting back to goal.
 
 **Separate browser run.** With the loopback server running, `node --test --test-concurrency=1 tests/integration-{reload,render,seek}.test.mjs` under the same Chromium and QA URL settings passed 8/8. This covers the seven opt-ins plus the seek check also in the broad run. The ordinary random-seed server accepted both compact votes within 1,715 ms. Reload resumed above the validated input floor. The deferred replay matched all 22 poses and panel rotation with zero measured error and only the target draw.
 
 **Crowd and nets.** All 16 B08 checks passed on the candidate. At most 16 instanced supporter blocks share the geometry and material. The per-supporter budget is 14 triangles on Low, 18 for High Broadcast and 26 for High close views. The Chromium check counted 87,800 changed pixels during the celebration and reproduced the same reaction after a seek. Both net meshes moved, with 22,025 and 20,721 changed pixels. The reflection pass restored the camera and renderer. A further 13 High draws covered the slide, carry, parry and return to Broadcast. Individual head and sleeve silhouettes were visible in the near stand behind the goal. The net remained distinct against the stands, and the ball was readable at the gloves. Crowd figures remain stylized and share poses.
 
-**Production unpack.** D05 independently verified a deterministic 221-file package of the exact candidate runtime. The package checks passed 2/2, roster 13/13, distribution 6/6 and stadium plus render 19/19. Manual and invite joins loaded all 47 browser modules on each WebGL client, including both new supporter modules. The fallback reached live play, movement and J/K were acknowledged and a virtual LAN pair reached tick 504. These checks cover Linux software graphics and virtual networking. Physical LAN, WAN and hardware GPU performance remain unverified.
+**Production unpack at 41b4a8a.** D05 independently verified a deterministic 221-file package of the exact candidate runtime. The package checks passed 2/2, roster 13/13, distribution 6/6 and stadium plus render 19/19. Manual and invite joins loaded all 47 browser modules on each WebGL client, including both new supporter modules. The fallback reached live play, movement and J/K were acknowledged and a virtual LAN pair reached tick 504. These checks cover Linux software graphics and virtual networking. Physical LAN, WAN and hardware GPU performance remain unverified.
 
 **Human restarts.** At a direct free kick, the connected human controlling the selected taker must deliver the ball, for example by pressing and releasing J. While the taker waits, the clock and added time advance together. Full time waits for play to resume. Rematch appears at full time.
 
 The compact test previously took only the two opening kickoffs. Its 30-second wait for the Rematch button expired on seed 788386522 after a direct award at tick 1428 and restart at 1458. Both clients were still waiting at 2700. The test now uses the awarded seat's keyboard only after that seat has control of the taker. It preserves the separate kickoff and focus checks, the 60-second test limit, the 2-second click timeout and the 3.5-second voting limit. No runtime rule or input changed.
 
 In isolated cold and warmed Chromium pairs the temporary loopback harness fixed only the seed to 788386522. Real key timings varied. The cold match awarded a direct free kick at 1620. Seat 0 controlled CBA-osk and pressed J at 1683. Release sequence 340 was acknowledged at 1703, with both clients identifying CBA-osk as the taker and last touch. Both reached full time at 1714 and voted within 974 ms. The warmed pair reached full time at 1634 without a foul and voted within 867 ms. Both pairs loaded a new match with fresh statistics.
+
+## Room recovery update
+
+All three browser regressions failed on the original PR head `e04d743`. After the joint changes all three passed against the real loopback host. Use the same loopback URL and Chromium settings as above with `node --test tests/integration-recovery.test.mjs`.
+
+| Case | Correction and observed behavior |
+|---|---|
+| Reload while the first socket is connected | B05 1cf9f44 returns `ALREADY_CONNECTED` for the live credential. C02 retained it until the original tab closed, resumed the same seat and stored the rotated token. The host rejected reuse of the previous token. |
+| Last dial fails just before expiry | The browser resumes ordinary lobby connection attempts when grace expires on a closed socket. With Chromium's clock advanced to 44.9 s, a failed dial closed before the 45 s deadline. The page cleared its credential, reconnected after the outage and created a new room without reloading. |
+| Guest leaves before kickoff | The public v1 room includes `paired`. B06 95f6ec6 restores Change Teams when the survivor reloads. The old invite remained sealed and the guest joined using the new code. B06 d072e4f adds a separate browser regression. |
+
+A further two-context WebGL run continued through both kickoffs after that departure, reload, rejected old invite and fresh pairing. Both seats reached full time at tick 1636, submitted compact rematch votes within 2,125 ms and loaded the same new match with fresh statistics. This correction changes room recovery, lobby presentation and the public room projection. The earlier D01 network profiles and D05 production unpack remain attributed to their original builds.
+
+The review rerun under Node 22 used `D02_STRICT=1 C05_STRICT=1 C02_REALTIME=1 CHROMIUM_PATH=$(command -v chromium) node --test --test-concurrency=2` with DISPLAY unset. It passed 782 checks with zero failures and 33 opt-ins skipped, including all 30 B05 and 10 B06 checks among the passes. A separate browser run passed all three new recovery checks and the existing live reload and input recovery check, 4/4. The earlier full visual and network profiles were not repeated.

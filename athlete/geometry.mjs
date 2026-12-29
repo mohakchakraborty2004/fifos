@@ -62,7 +62,7 @@ export function surface(THREE, joints, height, distant) {
     }
   }
 
-  function loft(center, rows, color, bind, { sides = 10, shape, tile = 'fabric', capped = true } = {}) {
+  function loft(center, rows, color, bind, { sides = 10, shape, tile = 'fabric', capped = true, bottom = true } = {}) {
     const start = positions.length / 3
     if (distant) sides = sides > 10 ? 8 : 6
     const stride = sides + 1
@@ -75,6 +75,14 @@ export function surface(THREE, joints, height, distant) {
         shape?.(point, dx, dz, j)
         const v = (y - rows[0][0]) / (rows.at(-1)[0] - rows[0][0])
         vertex(point.x, point.y, point.z, point.color, bind, i / sides, v, tile, point.shade)
+        if (point.blend) {
+          if (!palette.has(point.tint)) palette.set(point.tint, new THREE.Color(point.tint))
+          const tint = palette.get(point.tint)
+          const k = colors.length - 3
+          colors[k] += point.blend * (tint.r - colors[k])
+          colors[k + 1] += point.blend * (tint.g - colors[k + 1])
+          colors[k + 2] += point.blend * (tint.b - colors[k + 2])
+        }
         if (j && i < sides) {
           const a = row + i, b = row + i + 1
           indices.push(a - stride, b - stride, a, a, b - stride, b)
@@ -85,6 +93,7 @@ export function surface(THREE, joints, height, distant) {
     if (!capped) return
     // Duplicate the perimeter for flat end caps, keeping side normals smooth.
     for (const top of [false, true]) {
+      if (!top && !bottom) continue
       const row = start + (top ? rows.length - 1 : 0) * stride
       const base = positions.length / 3
       for (let i = row; i < row + sides; i++) {

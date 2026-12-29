@@ -73,7 +73,8 @@ export function addHead({ patch, loft, oval, distant }, face = {}) {
     })
   }
   if (!volume) return
-  // A close undercut follows the ears and curves in at the nape.
+  if (!distant) return closeHair(loft, hair, style, volume, faceWidth, skin)
+  // Retain the low-resolution broadcast cut and its original silhouette.
   // Above the temples, move the crest independently of the hairline.
   const curly = style === 'coils' || style === 'twists'
   const parted = style === 'part'
@@ -109,12 +110,88 @@ export function addHead({ patch, loft, oval, distant }, face = {}) {
     }
   })
   if (style === 'bun') oval(head, hair, 0, .985, -.056, .025, .025, .025, 10, 'hair')
-  if (!distant && curly) {
-    for (let i = 0; i < 13; i++) {
-      const t = i * Math.PI * 2 / 13
-      const lift = .004 * Math.sin(5 * t) + .002 * Math.cos(3 * t)
-      oval(head, hair, .035 * Math.sin(t), .985 + .007 * Math.cos(t) + lift,
-        .047 * Math.cos(t) - .003, .014, style === 'twists' ? .021 : .016, .016, 6, 'hair')
+}
+
+/** Rings from inside the hairline to the crown. Each level carries its
+ * own sweep, so UV strands and the directional relief follow the cut. */
+function closeHair(loft, hair, style, volume, faceWidth, skin) {
+  const part = style === 'part', tied = style === 'bun'
+  const twists = style === 'twists', curly = style === 'coils' || twists
+  const waves = style === 'waves', buzz = style === 'buzz', fade = style === 'fade'
+  const phase = 70 * (faceWidth - 1)
+  const falloff = [1, 1, .94, .79, .58, .36, .18, .07, 0, 0]
+  const rows = [
+    [.937, .036, .049], [.94, .042, .058], [.946, .044, .059],
+    [.955, .043, .059], [.965, .042, .058], [.975, .039, .054],
+    [.985, .034, .047], [.993, .025, .035], [.998, .014, .020],
+    [1, .004, .005]
+  ]
+  loft(0, rows, hair, 'head', {
+    sides: curly ? 48 : 36, bottom: false, tile: 'hair',
+    shape(p, dx, dz, j) {
+      const t = j / (rows.length - 1)
+      const mid = Math.sin(Math.PI * t)
+      const angle = Math.atan2(dx, dz)
+      const flow = tied ? dx * .78 : part ? -1.38 : waves ? .88 : .43
+      const a = angle + flow * t ** 1.32 + .045 * mid * Math.cos(5 * angle + phase)
+      const x = Math.sin(a), z = Math.cos(a)
+      const front = clamp(z), back = clamp(-z)
+      const lock = Math.cos(12 * angle + phase + 1.8 * t)
+      const grain = .48 * lock + .52 * Math.sin(17 * angle + phase - 6 * t)
+      // Curve behind the ear, then drop in front of it and lift at the
+      // temple. The lower edge disappears into the scalp at the nape.
+      const temple = Math.exp(-((z - .27) ** 2) * 70)
+      const aroundEar = Math.exp(-((z + .34) ** 2) * 5)
+      const edge = .026 * front - .041 * back ** 1.22 - .018 * temple - .009 * aroundEar +
+        .006 * Math.exp(-((z - .58) ** 2) * 50) +
+        (fade ? .005 * front : 0) - (style === 'crop' ? .005 * front : 0) +
+        (.002 * Math.sin(6 * angle + phase) + (buzz ? .001 : .003) * grain) * (1 - .75 * back)
+      const hairline = falloff[j]
+      const groove = part ? Math.exp(-((x - .5 + .32 * t) ** 2) * 82) * front : 0
+      const fullness = clamp((t - .23) / .72)
+      const curl = curly ? Math.sin((twists ? 15 : 11) * angle + phase + (twists ? 4 : 1) * t) : 0
+      const lift = volume * fullness
+      const strand = mid * (curly ? .004 * curl * (twists ? 1 : Math.sin(15 * t + 3 * angle)) :
+        (buzz ? .0003 : .001) * grain)
+      const bulk = lift * mid * (curly ? .93 : .32) + strand - .003 * groove
+      p.x = x * (rows[j][1] * faceWidth + bulk) - (part ? .009 * t ** 2 : 0)
+      p.x *= 1 - .044 * back * hairline ** 3 + .057 * aroundEar * hairline
+      p.z = z * (rows[j][2] + bulk - .011 * back ** 2 * hairline ** 5) - .004 * t
+      p.y += edge * hairline + lift + strand + .001 * z * t
+      if (curly) p.y += .003 * mid * Math.cos(9 * angle + 12 * t) + (twists ? .004 * curl * mid : 0)
+      if (style === 'crop') p.y -= .004 * front * mid
+      if (buzz || fade) {
+        p.x *= 1 - .036 * mid
+        p.z *= 1 - .04 * mid * (1 - back)
+      }
+      if (part) {
+        p.y -= .005 * mid * x + .008 * groove * mid
+        p.z += .004 * front * mid * (1 - x)
+      }
+      if (waves) p.y += .002 * mid * Math.sin(5 * angle + 10 * t)
+      const streaks = Math.cos(9 * angle - phase + 1.7 * t)
+      const value = 1 + (buzz ? .09 : .4) * grain + .22 * curl + .16 * streaks - .42 * groove
+      p.shade = (.39 + .54 * clamp(t * 1.5)) * Math.max(.18, value)
+      const fadeHeight = (fade ? .55 : buzz ? .41 : .3) + .1 * back
+      if (t < fadeHeight) {
+        p.tint = skin
+        p.blend = (fade || buzz ? .78 : .51) * (1 - t / fadeHeight) * (1 - .62 * front - .76 * aroundEar)
+      }
     }
+  })
+  if (tied) {
+    loft(0, [
+      [.964, .006, .006, -.056], [.968, .016, .017, -.057],
+      [.979, .022, .023, -.059], [.991, .023, .022, -.058],
+      [1.001, .017, .015, -.056], [1.006, .005, .006, -.055]
+    ], hair, 'head', {
+      sides: 16, tile: 'hair',
+      shape(p, x, z, j) {
+        const loop = Math.cos(6 * Math.atan2(x, z) + j)
+        p.y += .002 * loop
+        p.x += .002 * x * loop
+        p.shade = .68 + .23 * loop
+      }
+    })
   }
 }

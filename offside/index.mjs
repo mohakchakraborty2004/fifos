@@ -1,4 +1,5 @@
 import { pitch } from '../pitch/index.mjs'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 
 /** @import { State, Context, Player, Contact, V2, V3, Touch, Decision, Team, Restart } from '../contracts/index.mjs' */
 /**
@@ -160,7 +161,7 @@ function screen(s, ctx, frame, a, b) {
   const height = a.pos.y + f * (b.pos.y - a.pos.y)
   if (f < 0 || Math.abs(a.pos.z + f * (b.pos.z - a.pos.z)) > pitch.goalWidth / 2 ||
       height < 0 || height > pitch.goalHeight) return null
-  const keeper = s.players.find(p => !p.red && p.team !== frame.team && p.position === 'GK')
+  const keeper = effectiveKeeper(s, frame.team === 0 ? 1 : 0)
   if (!keeper) return null
   const seconds = (1 - a.t) * ctx.dt
   const eye = position(keeper, seconds)

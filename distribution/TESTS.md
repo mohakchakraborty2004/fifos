@@ -53,17 +53,26 @@ Integration reported these results for two SwiftShader clients on `328164b`.
 | Automatic | 960 × 540 | All six release checks passed. |
 | Forced High · 3D | 1920 × 1080 | Rendering dropped below 1 fps and kickoff input was missed. |
 
-Use **Automatic** or **Overhead · 2D** on software renderers. Revision
-`628540b` changed input handling and added resolution scaling for slow
-online High sessions. The forced High kickoff case needs a retest.
+On `628540b`, the home client used **High** and the away client used
+**Automatic**, both on SwiftShader. Both reached live play and registered
+movement and all six J/K press and release pairs per seat. The clients
+made one check for fresh server state during the inputs. No server errors
+were reported.
+
+The High client's drawing buffer narrowed from 1920 to 960 and then
+640 pixels. The longest observed frame took **6,283 ms**. This mixed
+test leaves two simultaneous High clients unverified after the changes.
+Use **Automatic** for normal play or **Overhead · 2D** if input feels slow.
 
 ## Replay coverage
 
-The [integration board](../docs/board.md#continuous-pitchside-playback)
-records Pitchside framing checks at 30, 60 and 120 Hz. Revision `af6cd81`
-added corrections to joint poses and ball rotation after replay seeks.
-The earlier multiplayer results below predate Pitchside and do not establish
-end-to-end coverage of this angle.
+The unpacked `4cb5116` build included the [Pitchside camera](../camera/pitchside.mjs)
+from `c3559a2`, the [replay module](../replay/index.mjs) and the seek
+corrections from `af6cd81`. All 30 focused camera, replay and seek checks
+passed. A separate Chromium test against the unpacked server confirmed
+that a goal replay used the close view, retained live control directions
+and returned to Broadcast. This check used a practice goal. End-to-end
+Pitchside playback in a two-player room remains unverified.
 
 ## Earlier multiplayer and graphics rehearsal
 
@@ -199,12 +208,13 @@ path if necessary.
 
 ```sh
 c=/usr/local/bin/chromium
-node --test tests/integration-pitchside.test.mjs
+node --test tests/B11.test.mjs tests/C16.test.mjs \
+  tests/integration-pitchside.test.mjs tests/integration-seek.test.mjs
 env -u DISPLAY FIFOS_QA_CHROMIUM="$c" FIFOS_QA_URL=http://127.0.0.1:7315 \
   node --test tests/integration-render.test.mjs
 env -u DISPLAY B07_CHROMIUM="$c" B08_CHROMIUM="$c" B09_CHROMIUM="$c" \
   B10_CHROMIUM="$c" B11_CHROME="$c" node --test --test-concurrency=1 \
   tests/A03.test.mjs tests/B02-visual.test.mjs tests/B07.test.mjs \
   tests/B08.test.mjs tests/B09.test.mjs tests/B10.test.mjs \
-  tests/B11.test.mjs tests/B11-film.test.mjs
+  tests/B11-film.test.mjs
 ```

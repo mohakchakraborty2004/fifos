@@ -191,6 +191,60 @@ test('shoulder contact respects shielding and separates bodies without extra spe
   assert.ok(protectedPlayer.pos.z < exposed.pos.z)
 })
 
+function shoulderPair(speed, sign, reverse, homeStrength = 75, awayStrength = 75) {
+  const match = fixture('shoulder')
+  const { s, ctx, a, b } = match
+  if (reverse) s.players.reverse()
+  b.pos = v(0, sign*0.54)
+  b.facing = v(1)
+  a.attributes.strength = homeStrength
+  b.attributes.strength = awayStrength
+  a.vel = v(4, sign*speed)
+  b.vel = v(4, -sign*speed)
+  ctx.commands.away = command('shoulder')
+  planDuels(s, ctx)
+  assert.equal(ctx.evidence.length, 2)
+  assert.ok(ctx.evidence.every(e => e.outcome === 'shoulder' && Math.abs(e.speed-2*speed) < 1e-12))
+  assert.equal(ctx.contacts.length, 0)
+  assert.equal(s.events.length, 2)
+  assert.equal(a.impact.dz, -sign)
+  assert.equal(b.impact.dz, sign)
+  assert.equal(a.vel.x, 4)
+  assert.equal(b.vel.x, 4)
+  assert.ok(Math.abs(a.vel.z-b.vel.z) < 1e-12)
+  return match
+}
+
+test('equal reciprocal shoulder charges brace both players in either direction and lineup order', () => {
+  for (const [speed, kind] of [[1.5, 'pressure'], [4, 'stumble'], [7, 'fall']]) {
+    for (const sign of [-1, 1]) {
+      const { a, b, ctx } = shoulderPair(speed, sign, false)
+      const reversed = shoulderPair(speed, sign, true)
+      assert.deepEqual([a,b,ctx.evidence], [reversed.a,reversed.b,reversed.ctx.evidence])
+      assert.equal(a.impact.kind, kind)
+      assert.equal(b.impact.kind, kind)
+      assert.equal(a.impact.strength, b.impact.strength)
+      assert.equal(a.balance, b.balance)
+      assert.equal(a.recovery, b.recovery)
+      assert.ok(Math.abs(a.vel.z) < 1e-12)
+    }
+  }
+})
+
+test('the stronger shoulder still carries momentum and takes less load when both brace', () => {
+  for (const sign of [-1, 1]) {
+    const { a, b } = shoulderPair(4, sign, false, 99)
+    const reversed = shoulderPair(4, sign, true, 99)
+    assert.deepEqual([a,b], [reversed.a,reversed.b])
+    // Swap which ID has the stronger player, preserving each player's approach.
+    const swapped = shoulderPair(4, -sign, false, 75, 99)
+    assert.deepEqual([a.impact,b.impact], [swapped.b.impact,swapped.a.impact])
+    assert.deepEqual([a.vel,b.vel], [swapped.b.vel,swapped.a.vel])
+    assert.ok(a.vel.z*sign > 0 && a.vel.z*sign < 4)
+    assert.ok(a.impact.strength < b.impact.strength)
+  }
+})
+
 test('passive teammates separate even at coincident positions without foul evidence', () => {
   const { s, ctx, a, b } = fixture('none')
   b.team = 0
@@ -321,6 +375,30 @@ test('aerial ties favour the better planted jumper and require recovery', () => 
   assert.equal(ctx.contacts[0].t, 0)
   assert.equal(ctx.contacts[0].playerId, a.id)
   assert.ok(a.recovery > 0 && b.recovery > 0)
+})
+
+test('C10 still distinguishes fair, reckless and dangerous reciprocal shoulders', {
+  skip: existsSync(new URL('../discipline/index.mjs', import.meta.url)) ? false : 'requires C10'
+}, async () => {
+  const { evaluateFouls } = await import('../discipline/index.mjs')
+  for (const [speed, color, strength] of [[1.5, null], [4, 'yellow'], [4, 'yellow', 99], [7, 'red']]) {
+    for (const sign of [-1, 1]) {
+      const decide = reverse => {
+        const { s, ctx } = shoulderPair(speed, sign, reverse, strength)
+        return evaluateFouls(s, ctx)
+      }
+      const decision = decide(false)
+      assert.deepEqual(decision, decide(true))
+      if (color === null) assert.equal(decision, null)
+      else {
+        assert.equal(decision.type, 'restart')
+        assert.equal(decision.restart.kind, 'direct')
+        assert.equal(decision.team, 0)
+        assert.equal(decision.cards[0].playerId, 'away')
+        assert.equal(decision.cards[0].color, color)
+      }
+    }
+  }
 })
 
 // An isolated C05 branch has no solver. In the combined tree exercise the

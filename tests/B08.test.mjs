@@ -317,6 +317,8 @@ test('one clipped HDR pass for visible windscreens restores renderer and scene, 
       assert.equal(world, scene)
       assert.equal(shadowMap.enabled || xr.enabled, false)
       assert.equal(active.texture.type, T.HalfFloatType)
+      assert.equal(active.texture.colorSpace, T.LinearSRGBColorSpace)
+      assert.equal(pitchView.grass.geometry.index.count, 6)
       assert.ok(active.width * active.height < 20000)
       if (!calls++) active.addEventListener('dispose', () => disposed++)
       const pane = world.getObjectByName('Dugout glazing')
@@ -330,10 +332,14 @@ test('one clipped HDR pass for visible windscreens restores renderer and scene, 
     }
   }
   const pitchView = createPitch(T, scene)
+  const relief = new T.PlaneGeometry(pitch.length, pitch.width, 160, 104)
+  pitchView.grass.geometry = relief
+  t.after(() => relief.dispose())
   const stadium = createStadium(T, scene, {quality:'high', renderer})
   t.after(() => {stadium.dispose(); pitchView.dispose()})
   function checkRestored() {
     assert.equal(active, original)
+    assert.equal(pitchView.grass.geometry, relief)
     assert.ok(shadowMap.enabled && xr.enabled && !renderer.autoClear)
     assert.ok(scene.getObjectByName('Dugout glazing').visible && pitchView.goals.visible)
   }
@@ -389,20 +395,28 @@ test('WebGL shows HDR lamps and the reflected scene on the dugout glass', {
   await page.goto('http://harbour.test/')
   const result = await page.evaluate(async () => {
     const T = await import('/three.module.js')
-    const {createStadium} = await import('/stadium/index.mjs')
+    const {createStadium, floodlights} = await import('/stadium/index.mjs')
     const {createPitch} = await import('/pitch/index.mjs')
     const {createLighting} = await import('/lighting/index.mjs')
     const renderer = new T.WebGLRenderer()
     const scene = new T.Scene(), camera = new T.PerspectiveCamera(16, 16/9, .2, 300)
     const field = createPitch(T, scene)
     const stadium = createStadium(T, scene, {renderer, quality:'high'})
-    const lights = createLighting(T, scene, {renderer, grass:field.grass, quality:'high'})
+    const lights = createLighting(T, scene, {renderer, grass:field.grass, quality:'high', floodlights})
+    const {environment, background} = scene
+    const {toneMapping, toneMappingExposure} = renderer
+    const surface = field.grass.geometry
     const state = {matchId:'glass', tick:1, phase:'live', events:[], players:[],
       ball:{pos:{x:0, y:.11, z:0}}}
     const target = new T.WebGLRenderTarget(640, 360, {type:T.HalfFloatType})
     renderer.setRenderTarget(target)
     function sample() {
       stadium.update(state, 1/60, camera)
+      if (renderer.getRenderTarget() !== target || renderer.toneMapping !== toneMapping ||
+          renderer.toneMappingExposure !== toneMappingExposure || scene.environment !== environment ||
+          scene.background !== background || field.grass.geometry !== surface) {
+        throw new Error('Dugout pass changed main render state')
+      }
       lights.update(state, 1/60, camera)
       renderer.render(scene, camera)
       const pixels = new Uint16Array(640 * 360 * 4)

@@ -72,8 +72,10 @@ export function scenarioClips(simulation) {
 /** Isolated render replay, separate from the two live clients.
  * @param {object} chromium Playwright browser type
  * @param {object} options
+ * @param {boolean} [options.bounded] Honor the app's scene.ready() before each draw.
+ * @param {Function} [options.afterCapture] Optional inspection after timing has finished.
  */
-export async function replayScenarios(chromium, { url, launch, quality, clips }) {
+export async function replayScenarios(chromium, { url, launch, quality, clips, bounded = false, afterCapture }) {
   if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname)) {
     throw new Error('Use a loopback QA URL')
   }
@@ -97,21 +99,34 @@ export async function replayScenarios(chromium, { url, launch, quality, clips })
         window.d04Scene = createScene(canvas)
       })
       await page.setViewportSize(viewport)
-      const capture = await page.evaluate(async states => {
-        window.d04Scene.resize()
+      const capture = await page.evaluate(async ({ states, bounded }) => {
+        const scene = window.d04Scene
+        scene.resize()
+        const pacing = []
         for (const state of states) {
-          await new Promise((resolve, reject) => requestAnimationFrame(() => {
-            try {
-              window.d04ReplayTick(state.matchId, state.tick)
-              window.d04Scene.draw(state, 3 / 60, 0)
-              resolve()
-            } catch (error) { reject(error) }
-          }))
+          let firstSkip, skips = 0
+          await new Promise((resolve, reject) => {
+            function submit() {
+              try {
+                if (bounded && !scene.ready()) {
+                  firstSkip ??= performance.now()
+                  if (++skips > 300) throw new Error('Scene stopped accepting frames')
+                  requestAnimationFrame(submit)
+                  return
+                }
+                pacing.push({ skips, deferredMs: skips ? performance.now() - firstSkip : 0 })
+                window.d04ReplayTick(state.matchId, state.tick)
+                scene.draw(state, 3 / 60, 0)
+                resolve()
+              } catch (error) { reject(error) }
+            }
+            requestAnimationFrame(submit)
+          })
         }
         // The wrapper records each frame after the callback returns.
         await new Promise(resolve => requestAnimationFrame(resolve))
-        return window.d04Capture()
-      }, rows.map(r => r.state))
+        return { ...window.d04Capture(), bounded, pacing: pacing.slice(10) }
+      }, { states: rows.map(r => r.state), bounded })
       const measured = rows.slice(10)
       const frames = capture.frames.filter(f => f.tick >= measured[0].state.tick)
       if (frames.length !== measured.length || frames.some((f, i) => f.tick !== measured[i].state.tick)) {
@@ -121,8 +136,11 @@ export async function replayScenarios(chromium, { url, launch, quality, clips })
       for (const field of ['intervalMs', 'callbackMs', 'calls', 'triangles', 'instancedTriangles']) {
         metrics[field] = summarize(frames.map(f => f[field]))
       }
+      metrics.deferredMs = summarize(capture.pacing.map(p => p.deferredMs))
+      metrics.deferredFrames = capture.pacing.filter(p => p.skips).length
       results[name] = { ...capture, frames, metrics, evidence: measured.map(r => r.evidence),
         stepOnlyMs: summarize(measured.map(r => r.simMs)) }
+      await afterCapture?.(page, name)
       await page.close()
     }
     return results

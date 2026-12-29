@@ -100,3 +100,20 @@ test('D02 practice keyboard slide and recovery across both 20 Hz views seed=42',
     for (const view of views) view.dispose()
   }
 })
+
+for (const moving of [false,true]) for (const z of [-.13,.13]) {
+  const foot = z>0 ? 'right' : 'left'
+  test(`D02 pass skin ${moving ? 'moving' : 'stationary'} ${foot} seed=42`, {
+    skip:pending && 'integration/simulation.mjs pending'
+  }, async t => {
+    const {inspectPass} = await import('../sim-qa/skins.mjs')
+    const result = await inspectPass(42,moving,z)
+    t.diagnostic(JSON.stringify(result))
+    assert.ok(result.drift<=1e-6,`support foot drift ${result.drift} m`)
+    for (const {name,floor,distance} of result.surfaces) {
+      assert.ok(floor>=-.001,`${name} floor ${floor} m`)
+      assert.ok(Math.abs(distance-.11)<=.005,`${name} expected .110 ± .005 m, actual ${distance} m`)
+    }
+    if (!moving) assert.ok(Math.abs(result.toe-.159)<=.01,`toe distance ${result.toe} m`)
+  })
+}

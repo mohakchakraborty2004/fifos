@@ -220,3 +220,22 @@ Dismissed Blune still carried an expired slide at tick 58. The old motion
 controller missed the ground phase for both the slide and the fall. At the
 46% checkpoint the measured hips/head heights were 0.682/1.293 m and
 0.793/1.374 m respectively. Final combined motion verification is pending.
+
+### Contact detail and camera switching
+
+Run `D02_STRICT=1 node --test --test-name-pattern 'pass skin|motion contact-(miss|danger)|impact contact-danger' tests/D02.test.mjs`.
+Every pose is sampled with the default 16:9 broadcast camera and a camera
+5 m away. On B10's LOD model the cameras must select different visible
+meshes on one shared skeleton. The tests compare the joint matrices across
+each switch and measure only the active mesh in each view. During a fall or
+slide after onset, neither mesh may penetrate the pitch beyond 1 micrometre
+of numerical tolerance. The lower surface must be within 1 mm of the turf.
+The checkpoint uses the last whole tick at 46% of impact duration.
+
+Seed 42 uses a stationary ball at (0.58, 0.11, ±0.13) or a ball arriving
+at −8 m/s from (3.468, 0.11, ±0.13). Start Orlen at the origin facing +X.
+For the moving pass hold (0.36, 0) from tick one. Release an unassisted
++X pass with 0.4 seconds of charge at tick 21 while moving or tick one
+while stationary. Compare the nearest skinned vertex to the B02 contact
+centre on both levels. Expect 110 ±5 mm and a fixed support foot for
+five more ticks while moving or seven while stationary.

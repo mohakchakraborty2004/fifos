@@ -1,21 +1,26 @@
 import {between,check,same} from './support.mjs'
 import {replayContacts} from './contacts.mjs'
 import {matchFactory} from './match.mjs'
+import {createViews,measureSurface} from './skins.mjs'
+import * as THREE from 'three'
 
 // The presentation scene removes dismissed models immediately. Keep inspecting
 // the fouled player throughout stoppage and restart, including the get-up.
-function instrument(THREE,athlete,controller,p,height,fps) {
-  const {root,joints} = athlete
-  const mesh = root.getObjectByProperty('isSkinnedMesh',true)
-  const bind = mesh.geometry.attributes.position
-  const boot = []
-  for (let i=0; i<bind.count; ++i) if (bind.getY(i) <= .06*height) boot.push(i)
-  check(boot.length>0,'boot vertices in B10 bind pose',boot.length)
+function instrument(model,p,fps) {
+  const {root,joints,levels,height} = model
+  const boots = levels.map(mesh => {
+    const bind = mesh.geometry.attributes.position
+    const indices = []
+    for (let i=0;i<bind.count;i++) if (bind.getY(i)<=.06*height) indices.push(i)
+    check(indices.length>0,'boot vertices in B10 bind pose',mesh.name)
+    return indices
+  })
+  const skins = levels.map(mesh => ({name:mesh.name,minBoot:Infinity,endBoot:[],samples:0}))
   const v = new THREE.Vector3()
   const thigh = new THREE.Quaternion()
   const angles = new THREE.Euler()
   const at = name => new THREE.Vector3().setFromMatrixPosition(joints[name].matrixWorld)
-  const stats = {id:p.id,minBoot:Infinity,bootTick:null,endBoot:[],minHip:Infinity,lowSeconds:0,
+  const stats = {id:p.id,skins,minHip:Infinity,lowSeconds:0,
     hipTick:null,endHip:0,knee:0,elbow:0,ankle:0,frames:0,repeatDrift:0}
   const last = new Map()
   let previousTick
@@ -23,9 +28,42 @@ function instrument(THREE,athlete,controller,p,height,fps) {
 
   function draw(s) {
     if (p.red) return
-    controller.update(p,s,1/fps)
-    root.updateMatrixWorld(true)
     const label = p.id+' '+fps+'fps tick '+s.tick
+    const hit = p.impact
+    const age = s.tick-hit?.tick
+    const down = (hit?.kind === 'slide' || hit?.kind === 'fall') && age >= 0 && age < hit.durationTicks
+    const floors = []
+    model.draw(s,1/fps,(mesh,i) => {
+      const skin = skins[i]
+      const feet = [Infinity,Infinity]
+      for (const k of boots[i]) {
+        mesh.getVertexPosition(k,v).applyMatrix4(mesh.matrixWorld)
+        const foot = Number(mesh.geometry.attributes.position.getX(k)<0)
+        feet[foot] = Math.min(feet[foot],v.y)
+      }
+      skin.minBoot = Math.min(skin.minBoot,...feet)
+      skin.endBoot = feet
+      skin.samples++
+      if (down && age>0) {
+        const y = measureSurface(mesh)
+        floors[i] = y
+        if (!skin.floor) skin.floor = {min:y,max:y,tick:s.tick}
+        if (y<skin.floor.min) {
+          skin.floor.min = y
+          skin.floor.tick = s.tick
+        }
+        skin.floor.max = Math.max(skin.floor.max,y)
+      }
+    })
+    if (floors.length) {
+      const lower = Math.min(...floors)
+      if (!stats.worstGround || Math.abs(lower)>Math.abs(stats.worstGround.lower)) {
+        stats.worstGround = {tick:s.tick,lower,floors}
+      }
+      if (fps===60 && age===Math.floor(.46*hit.durationTicks)) {
+        stats.ground = {tick:s.tick,age,floors,hips:at('hips').y,head:at('head').y}
+      }
+    }
     between(label+' root',Math.hypot(root.position.x-p.pos.x,root.position.y,root.position.z-p.pos.z),0,1e-6)
     for (const [name,joint] of Object.entries(joints)) {
       between(label+' '+name,joint.quaternion.length(),1-1e-6,1+1e-6)
@@ -35,9 +73,6 @@ function instrument(THREE,athlete,controller,p,height,fps) {
       }
       last.set(name,point)
     }
-    const hit = p.impact
-    const age = s.tick-hit?.tick
-    const down = (hit?.kind === 'slide' || hit?.kind === 'fall') && age >= 0 && age < hit.durationTicks
     for (const side of ['left','right']) {
       const knee = at(side+'Leg')
       const upper = knee.clone().sub(at(side+'UpLeg'))
@@ -62,30 +97,7 @@ function instrument(THREE,athlete,controller,p,height,fps) {
         }
       }
     }
-    // Skin in mesh space, then include the athlete root. Ankle clearance alone
-    // misses toe penetration on a pitched boot.
-    const feet = [Infinity,Infinity]
-    for (const i of boot) {
-      mesh.getVertexPosition(i,v).applyMatrix4(mesh.matrixWorld)
-      const index = Number(bind.getX(i)<0)
-      feet[index] = Math.min(feet[index],v.y)
-    }
-    const low = Math.min(...feet)
-    if (low < stats.minBoot) {
-      stats.minBoot = low
-      stats.bootTick = s.tick
-    }
-    // Report C06's controlled-fixture checkpoint separately for match contacts.
-    if (down && fps === 60 && age === Math.round(.46*hit.durationTicks)) {
-      let floor = Infinity
-      for (let i=0;i<bind.count;i++) {
-        mesh.getVertexPosition(i,v).applyMatrix4(mesh.matrixWorld)
-        floor = Math.min(floor,v.y)
-      }
-      stats.ground = {tick:s.tick,age,floor,hips:at('hips').y,head:at('head').y}
-    }
     previousTick = s.tick
-    stats.endBoot = feet
     stats.ballDistance = Math.hypot(s.ball.pos.x-p.pos.x,s.ball.pos.z-p.pos.z)
     stats.endSpeed = Math.hypot(p.vel.x,p.vel.z)
     stats.endHip = at('hips').y/height
@@ -96,7 +108,7 @@ function instrument(THREE,athlete,controller,p,height,fps) {
     }
     stats.frames++
   }
-  return {draw,stats,dispose() {controller.dispose(); athlete.dispose()}}
+  return {draw,stats,dispose:model.dispose}
 }
 
 /** Replay real two-seat inputs and inspect both skinned B10 meshes in C06.
@@ -104,25 +116,23 @@ function instrument(THREE,athlete,controller,p,height,fps) {
  * @param {number} seed
  */
 export async function inspectContact(id,seed) {
-  const THREE = await import('three')
-  const {createAthlete} = await import('../athlete/index.mjs')
-  const {createMotion} = await import('../motion/index.mjs')
-  const {clubs} = await import('../roster/index.mjs')
   const make = await matchFactory(seed)
-  const {frames,renders} = replayContacts(make,id,(players,fps) => {
-    const models = players.map(p => {
-      const club = clubs.find(c => c.id === (p.team ? 'VGR' : 'CBA'))
-      const player = club.players.find(q => q.id === p.id)
-      const athlete = createAthlete(THREE,{player,club,kit:p.team ? club.away : club.home})
-      return instrument(THREE,athlete,createMotion(THREE,athlete),p,player.height,fps)
+  const views = createViews()
+  try {
+    return replayContacts(make,id,(players,fps) => {
+      const models = players.map(p => instrument(views.model(p),p,fps))
+      return {
+        draw(s) {
+          views.update(s,1/fps)
+          for (const model of models) model.draw(s)
+        },
+        result() { return {fps,actors:models.map(m => m.stats)} },
+        dispose() { for (const model of models) model.dispose() }
+      }
     })
-    return {
-      draw(s) { for (const model of models) model.draw(s) },
-      result() { return {fps,actors:models.map(m => m.stats)} },
-      dispose() { for (const model of models) model.dispose() }
-    }
-  })
-  return {frames,renders}
+  } finally {
+    views.dispose()
+  }
 }
 
 export function verifyMotion(id,renders) {
@@ -134,11 +144,16 @@ export function verifyMotion(id,renders) {
       same(1+2.5*fps,a.frames)
       between(label+'knee radians',a.knee,0,2.60)
       between(label+'elbow radians',a.elbow,0,2.45)
-      between(label+'boot y at tick '+a.bootTick,a.minBoot,-.02,.02)
       between(label+'final speed',a.endSpeed,0,.01)
-      between(label+'support boot',Math.min(...a.endBoot),-.02,.02)
-      // C06 can lift the receiving foot by 44 mm for a nearby ball.
-      between(label+'other boot',Math.max(...a.endBoot),-.02,a.ballDistance<1.55 ? .044 : .02)
+      for (const skin of a.skins) {
+        same(a.frames,skin.samples)
+        between(label+skin.name+' boot y',skin.minBoot,-.02,.02)
+        between(label+skin.name+' support boot',Math.min(...skin.endBoot),-.02,.02)
+        // The receiving foot can lift while waiting on a nearby ball.
+        between(label+skin.name+' other boot',Math.max(...skin.endBoot),-.02,a.ballDistance<1.55 ? .044 : .02)
+        if (skin.floor) between(label+skin.name+' floor at tick '+skin.floor.tick,skin.floor.min,-1e-6,Infinity)
+      }
+      if (a.worstGround) between(label+'lower surface at tick '+a.worstGround.tick,a.worstGround.lower,-1e-6,.001)
       between(label+'same tick joint drift',a.repeatDrift,0,1e-5)
       between(label+'recovered pelvis / height',a.endHip,.42,.55)
       if ((id === 'contact-danger' && i === 0) || (id === 'contact-miss' && i === 1)) {

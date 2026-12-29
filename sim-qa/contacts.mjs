@@ -45,7 +45,7 @@ export function replayContacts(make,id,observer) {
           if (fps === 30) {
             states[s.tick] = encoded
             frames.push(structuredClone({tick:s.tick,actors,phase:s.phase,decision:outcome(s),
-              prepared:s.restart?.preparedTick === s.tick,
+              placedTaker:s.restart?.preparedTick === s.tick ? s.restart.takerId : null,
               events:s.events.filter(e => e.tick === s.tick),ball:s.ball,lastTouch:s.lastTouch}))
           } else {
             check(encoded === states[s.tick],{sameStateAs30:true},{fps,tick:s.tick})
@@ -161,16 +161,20 @@ export async function verifyImpacts(id,seed) {
     if (kind === 'stumble' || kind === 'fall') {
       between('velocity along push',p.vel.x*hit.dx+p.vel.z*hit.dz,.01,cases[id].speed)
     }
-    let previous = p, cleared = false
+    const placement = kind === 'fall' ? frames.find(f => f.placedTaker === p.id) : null
+    if (kind === 'fall') {
+      same(32,placement?.tick)
+      const before = frames[placement.tick-2].actors[0]
+      const after = placement.actors[0]
+      same([xy(8.6,5),hit,true],[before.pos,before.impact,before.recovery>0])
+      same([xy(placement.decision.restart.pos.x-.52,5),null,0],
+        [after.pos,after.impact ?? null,after.recovery])
+    }
     for (const f of frames) {
       const q = f.actors.find(a => a.id === p.id)
-      // C12 can explicitly move the fouled runner to take the free kick.
-      const moved = q.pos.x !== previous.pos.x || q.pos.z !== previous.pos.z
-      if (f.prepared && moved && !q.impact) cleared = true
-      const active = !cleared && f.tick-hit.tick < hit.durationTicks
+      const active = f.tick < (placement?.tick ?? Infinity) && f.tick-hit.tick < hit.durationTicks
       same({tick:f.tick,id:p.id,impact:active ? hit : null},
         {tick:f.tick,id:p.id,impact:q.impact ?? null})
-      previous = q
     }
   }
 }

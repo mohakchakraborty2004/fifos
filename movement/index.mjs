@@ -66,7 +66,7 @@ function turn(facing, target, limit) {
  */
 function runningHeading(facing, velocity, move, speed) {
   const lead = 0.8 + 0.75 * smooth(clamp01((7.5 - speed) / 4.5)) +
-    1.6 * smooth(clamp01(1 - speed / 3.0))
+    1.6 * smooth(clamp01(1 - speed / 4.2))
   const cross = velocity.x * move.z - velocity.z * move.x
   const dot = velocity.x * move.x + velocity.z * move.z
   const error = Math.atan2(cross || 0, dot)

@@ -196,8 +196,60 @@ test('stable A03 face, build and hair produce a repeatable model across rematche
   assert.equal(released, 1)
 })
 
+test('both detail levels fit every roster entry and keep one skeleton and two draw groups', t => {
+  const texture = new THREE.Texture()
+  const camera = new THREE.PerspectiveCamera()
+  let count = 0
+  for (const club of clubs) for (const player of club.players) {
+    const athlete = createAthlete(THREE, { player, club, texture })
+    const { root } = athlete
+    const [close, far] = root.levels.map(level => level.object)
+    assert.equal(close.skeleton, far.skeleton)
+    assert.equal(close.material, far.material)
+    assert.ok(far.geometry.index.count < close.geometry.index.count * .5)
+    for (const [mesh, distance] of [[close, 5], [far, 70]]) {
+      camera.position.z = distance
+      camera.updateMatrixWorld()
+      root.update(camera)
+      assert.ok(mesh.visible && close.visible !== far.visible)
+      assert.equal(mesh.geometry.groups.length, 2)
+      checkSkin(mesh, player.height)
+      for (const uv of mesh.geometry.attributes.uv.array) assert.ok(uv >= 0 && uv <= 1)
+    }
+    athlete.dispose()
+    count++
+  }
+  t.diagnostic(`Validated ${count} registrations at both levels`)
+  texture.dispose()
+})
+
+test('body relief is shared until the last release, while both B09 maps remain caller-owned', () => {
+  const surface = { normalMap: new THREE.Texture(), roughnessMap: new THREE.Texture() }
+  const a = createAthlete(THREE, { club: home, player: home.players[0], surface })
+  const b = createAthlete(THREE, { club: home, player: home.players[1], surface })
+  const [body, shirt] = meshOf(a).material
+  let released = 0
+  for (const key of ['normalMap', 'roughnessMap']) {
+    assert.equal(meshOf(b).material[0][key], body[key])
+    assert.equal(body[key].colorSpace, THREE.NoColorSpace)
+    assert.equal(body[key].minFilter, THREE.LinearMipmapLinearFilter)
+    assert.ok(body[key].generateMipmaps)
+    assert.equal(shirt[key], surface[key])
+    body[key].addEventListener('dispose', () => released++)
+    surface[key].addEventListener('dispose', () => assert.fail('caller owns the fabric'))
+  }
+  assert.deepEqual(shirt.normalScale.toArray(), [.55, .55])
+  assert.equal(shirt.roughness, .94)
+  assert.equal(shirt.metalness, 0)
+  a.dispose()
+  a.dispose()
+  assert.equal(released, 0)
+  b.dispose()
+  assert.equal(released, 2)
+})
+
 // B10_CHROMIUM=$(command -v chromium) node --test tests/B10.test.mjs
-// Run with the integrated A03/B09 modules and the project's Playwright install.
+// Run with the integrated A03/B09/C06 modules and the project's Playwright install.
 if (process.env.B10_CHROMIUM) test('B09 crests, names and numbers on 22 rendered torsos', async t => {
   const { chromium } = await import('playwright')
   // Keep headless SwiftShader independent of an inaccessible desktop display.
@@ -213,15 +265,25 @@ if (process.env.B10_CHROMIUM) test('B09 crests, names and numbers on 22 rendered
   await page.route('**/*', route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' })
-    if (!/^\/(athlete|identity|roster|node_modules\/three\/build)\/[\w.-]+\.m?js$/.test(path)) return route.abort()
+    if (!/^\/(athlete|identity|roster|motion|contracts|node_modules\/three\/build)\/[\w.-]+\.m?js$/.test(path)) return route.abort()
     return route.fulfill({ path: new URL('..' + path, import.meta.url).pathname, contentType: 'text/javascript' })
   })
   await page.goto('http://athlete.test/')
   const ids = await page.evaluate(async () => {
     const T = await import('/node_modules/three/build/three.module.js')
     const { clubs } = await import('/roster/index.mjs')
-    const { chooseKits, kitTexture } = await import('/identity/index.mjs')
+    const { chooseKits, kitTexture, kitSurface } = await import('/identity/index.mjs')
     const { createAthlete } = await import('/athlete/index.mjs')
+    const { samples } = await import('/contracts/samples.mjs')
+    const { createMotion } = await import('/motion/index.mjs')
+    const surface = kitSurface?.(T)
+    let releases = 0
+    if (surface) {
+      for (const map of [surface.normalMap, surface.roughnessMap]) {
+        map.addEventListener('dispose', () => releases++)
+      }
+    }
+    const lineup = []
     const kits = chooseKits(...clubs)
     const scene = new T.Scene()
     scene.add(new T.AmbientLight(0xffffff, Math.PI))
@@ -236,7 +298,8 @@ if (process.env.B10_CHROMIUM) test('B09 crests, names and numbers on 22 rendered
         const keeper = player.position === 'GK'
         const kit = team ? (keeper ? kits.awayKeeper : kits.away) : (keeper ? kits.homeKeeper : kits.home)
         const texture = kitTexture(T, club, kit, player)
-        const { root, dispose } = createAthlete(T, { player, club, kit, texture })
+        const athlete = createAthlete(T, { player, club, kit, texture, surface })
+        const { root } = athlete
         const mesh = root.getObjectByProperty('isSkinnedMesh', true)
         if (mesh.material[1].map !== texture) throw Error(id + ' missing B09 shirt')
         scene.add(root)
@@ -279,10 +342,86 @@ if (process.env.B10_CHROMIUM) test('B09 crests, names and numbers on 22 rendered
         check('shirt name', 160, 78, 140, 32, 384, 55)
         check('squad number', 160, 184, 116, 140, 384, 147)
         ids.push(id)
-        dispose()
-        texture.dispose()
+        scene.remove(root)
+        root.rotation.y = 0
+        lineup.push({ ...athlete, texture, motion: createMotion(T, athlete) })
       }
     }
+    // Reuse the same 22 B09 atlases and verify real C06 poses in both views.
+    const state = samples().live
+    const camera = new T.OrthographicCamera(-16, 16, 16, -16, .1, 120)
+    for (const [i, { root, motion }] of lineup.entries()) {
+      scene.add(root)
+      const p = state.players.find(p => p.id === root.name)
+      p.pos = { x: (i % 11 - 5) * 2, z: p.team ? 3 : -3 }
+      p.vel = { x: 4, z: 3 }
+      p.facing = { x: .8, z: .6 }
+      for (let frame = 0; frame < 24; frame++) {
+        state.tick = 100 + frame
+        p.stride = ((i + frame) % 25) / 25
+        p.pos.x += p.vel.x / 60
+        p.pos.z += p.vel.z / 60
+        motion.update(p, state, 1 / 60)
+      }
+    }
+    const key = new T.DirectionalLight(0xffffff, 3.8)
+    key.position.set(-4, 1, 1)
+    scene.add(key)
+    scene.children.find(o => o.isAmbientLight).intensity = 1
+    for (const [level, distance] of [[0, 15], [1, 80]]) {
+      camera.position.z = distance
+      renderer.render(scene, camera)
+      if (renderer.info.render.calls !== 44 || renderer.getContext().getError()) throw Error('Lineup draw')
+      for (const { root, joints } of lineup) {
+        if (root.getCurrentLevel() !== level || !joints.leftLeg.rotation.x) throw Error(root.name + ' pose')
+        const mesh = root.levels[level].object
+        const v = new T.Vector3()
+        for (let i = 0; i < mesh.geometry.attributes.position.count; i++) {
+          if (!Number.isFinite(mesh.getVertexPosition(i, v).lengthSq())) throw Error(root.name + ' skin')
+        }
+      }
+    }
+    if (surface) {
+      const out = lineup[1]
+      out.motion.dispose()
+      out.dispose()
+      out.texture.dispose()
+      const club = clubs[0]
+      const player = club.players.find(p => p.position !== 'GK' && !club.xi.includes(p.id))
+      const texture = kitTexture(T, club, kits.home, player)
+      const sub = createAthlete(T, { player, club, kit: kits.home, texture, surface })
+      lineup[1] = { ...sub, texture, motion: createMotion(T, sub) }
+      scene.add(sub.root)
+      const p = state.players.find(p => p.id === out.root.name)
+      p.id = player.id
+      for (const distance of [15, 80]) {
+        camera.position.z = distance
+        for (let frame = 0; frame < 4; frame++) {
+          state.tick++
+          for (const { root, motion } of lineup) {
+            const current = state.players.find(q => q.id === root.name)
+            current.stride = (current.stride + .04) % 1
+            current.pos.x += current.vel.x / 60
+            current.pos.z += current.vel.z / 60
+            motion.update(current, state, 1 / 60)
+          }
+          renderer.render(scene, camera)
+          const material = sub.root.levels[sub.root.getCurrentLevel()].object.material[1]
+          if (material.normalMap !== surface.normalMap || material.roughnessMap !== surface.roughnessMap ||
+              releases || renderer.info.render.calls !== 44 || renderer.getContext().getError()) {
+            throw Error('Lost shared B09 fabric during substitution')
+          }
+        }
+      }
+    }
+    for (const { motion, dispose, texture } of lineup) {
+      motion.dispose()
+      dispose()
+      texture.dispose()
+    }
+    if (releases) throw Error('Athlete disposed B09 maps')
+    surface?.dispose()
+    if (surface && releases !== 2) throw Error('B09 maps were not released exactly once')
     renderer.dispose()
     return ids
   })

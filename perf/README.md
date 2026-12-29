@@ -150,3 +150,49 @@ Triangle totals count submitted WebGL TRIANGLES across all passes, multiplied
 by instance count before clipping. Instanced triangles include all instanced
 geometry. Compare individual settings in follow-up tests before assigning a
 specific cost to crowd, grass or shadow quality.
+
+## Software frame pacing
+
+Run the same clips with `quality: 'auto'` twice. The default measures
+successive draws without asking for permission to render. Add
+`bounded: true` to the second `replayScenarios` call to respect
+`scene.ready()` as the game does. Both runs submit all the same ticks.
+The second run retains each tick until the renderer accepts it, so its
+intervals include the browser callbacks skipped by the game's pacing rule.
+The live game may advance the displayed state while drawing is deferred.
+
+For example, reuse `clips` from the matched-sequence example in one browser
+launch per run. Optional screenshots are taken after measurement finishes.
+
+```js
+for (const [quality, bounded] of [['low', false], ['auto', false], ['auto', true]]) {
+  const id = quality + (bounded ? '-bounded' : '-raw')
+  results[id] = await replayScenarios(chromium, {
+    url: 'http://127.0.0.1:7315', launch: { executablePath: '/usr/local/bin/chromium' },
+    clips, quality, bounded,
+    afterCapture: (page, name) => page.screenshot({path: '/tmp/' + id + '-' + name + '.png'})
+  })
+}
+```
+
+Each `pacing` row corresponds to one measured frame. `skips` counts
+declined animation callbacks and `deferredMs` measures wall time from
+the first decline to acceptance, zero if accepted immediately.
+`metrics.deferredFrames` counts affected draws. This delay includes browser
+scheduling and may overlap outstanding GPU work. Use the raw replay to
+assess throughput. Subtracting percentiles cannot isolate GPU time.
+
+At checkpoint 4b56b25, SwiftShader uses a 960 × 540 buffer at a 1080p
+viewport. Its readiness check can defer rendering for another 60 ms
+when more than 100 ms elapsed since the previous submission. The forced
+1080p presets also bypass this software pacing rule. Compare matched
+ticks and buffer dimensions before attributing changes to quality.
+The seed-42 baseline measures counter ticks 852–969 and corner ticks
+2601–2718 at three-tick intervals.
+
+For live captures, `emptyCallbacks` counts invocations of the same recurring
+animation callback between draws that submitted no WebGL work. `afterEmptyMs`
+is the interval from the first such callback to the next draw callback.
+These are observational proxies for the live render gate. Other early returns
+can also contribute. Both fields are absent if the callback identity changed.
+Only the bounded replay counts explicit declines from `scene.ready()`.

@@ -65,7 +65,18 @@ export function installClientProbe({ quality = 'auto', replay = false } = {}) {
     }
     const callbackMs = performance.now() - start
     const { gl, calls } = sample
-    if (!gl || !latest || document.hidden || gl.isContextLost()) return
+    if (!latest || document.hidden) return
+    // A02 repeatedly schedules the same function. Count only its own callbacks
+    // between WebGL submissions, excluding unrelated rAF users and replays.
+    const sameLoop = !replay && previous?.callback === callback && previous.matchId === latest.matchId
+    if (!gl) {
+      if (sameLoop) {
+        previous.firstEmpty ??= start
+        previous.empty++
+      }
+      return
+    }
+    if (gl.isContextLost()) return
     if (!gpu) {
       const ext = getExtension.call(gl, 'WEBGL_debug_renderer_info')
       gpu = gl.getParameter(ext?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)
@@ -73,10 +84,12 @@ export function installClientProbe({ quality = 'auto', replay = false } = {}) {
     if (previous?.matchId === latest.matchId && time > previous.time) {
       frames.push({ ...latest, intervalMs: time - previous.time, callbackMs, calls,
         previousCallbackMs: previous.callbackMs,
+        ...(sameLoop && { emptyCallbacks: previous.empty,
+          afterEmptyMs: previous.empty ? start - previous.firstEmpty : 0 }),
         triangles: sample.triangles, instancedTriangles: sample.instancedTriangles,
         width: gl.drawingBufferWidth, height: gl.drawingBufferHeight })
     }
-    previous = { time, callbackMs, matchId: latest.matchId }
+    previous = { time, callbackMs, callback, empty: 0, matchId: latest.matchId }
   })
   if (replay) window.d04ReplayTick = (matchId, tick) => { latest = { matchId, tick } }
   window.d04Capture = () => ({

@@ -180,7 +180,9 @@ function plan(s, p, c, ctx) {
   // More glancing contact trades forward momentum for spin.
   const sideSpin = foot * (curl * (0.85 + 0.15 * charge) + 18 * wide) * quality
   const assist = clamp(c.assist)
-  const load = charge * (1 - 0.14 * (1 - charge) ** 2)
+  // Preserve the calibrated linear lift control for chips. With a fixed
+  // launch angle a small change in boot speed can move the landing by metres.
+  const load = c.action === 'chip' ? charge : charge * (1 - 0.14 * (1 - charge) ** 2)
   let speed = min + load * (max - min)
   let aim = unit(c.aim, facing)
   if (pass && assist > 0) {

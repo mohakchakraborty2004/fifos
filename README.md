@@ -56,7 +56,8 @@ terminal to restore the defaults after setting PowerShell variables.
 2. **Host** · Read the six characters under **Room code** at the top of
    the waiting screen. Share the reachable URL and code privately.
    **Copy Invite Link**, when available, uses the address you opened.
-   You can always type the code by hand.
+   If your browser blocks clipboard access on a LAN, send the host URL
+   and type the code by hand.
 3. **Guest** · Open that URL. No installation or terminal is needed.
    Select **Join Room**, enter your nickname and the code, then click
    **Join Room**. An invite ending in `?room=…` fills in the code.
@@ -74,8 +75,9 @@ memory and disappear when the server stops. A disconnected seat has a
 ## Controls
 
 During a match, choose **Menu** to see **Controls**, open **Settings** or
-leave the match. For an online pause, both players must vote. Choose
-**Lineup** to manage your team.
+leave the match. Online play continues while you have a menu open.
+To pause, both players choose **Menu → Pause vote**. Choose **Lineup**
+to manage your team.
 
 | Key | In possession | Defending |
 | --- | --- | --- |
@@ -89,22 +91,34 @@ leave the match. For an online pause, both players must vote. Choose
 | Q | Call for a run | Switch player |
 | Space | Cancel action | Cancel action |
 
-Hold to charge and release to pass or shoot. Hold a modifier before
-pressing an action. Try R + J for a driven pass,
-R + K for a placed shot, E + K for a chip or F + K for a volley.
+Hold to charge and release to pass or shoot. Hold the modifier keys
+before pressing the action key.
+
+| Action | Keys |
+| --- | --- |
+| Driven pass / one-two | R + J / E + J |
+| Lofted through ball / cutback | E + I / R + L |
+| Placed shot / chip / power shot | R + K / E + K / R + E + K |
+| Volley / header | F + K / R + F + K |
+| Shoulder challenge when defending | R + K |
+
 The standard gamepad mapping uses the sticks for movement and aim,
 the triggers for sprint and shield, and the bottom, right, left and top
 face buttons for J, K, L and I. See [input bindings](input/index.mjs).
 
 ## Graphics and practice
 
-Choose **Practice** and then **Start Practice** to try the controls solo.
-During play, open **Menu → Settings → Graphics quality**. You can change
-your own view without leaving the match.
+Choose **Practice**, pick **Training drill** or **Offline match**, then
+choose **Start Practice** to play solo. **Reset** restarts the session.
+Open **Settings** in the lobby or **Menu → Settings** during play.
+Each player chooses their own **Graphics quality**.
 
-- **Automatic** picks a 3D setting based on your browser and window size.
-- **High · 3D** adds stadium reflections, floodlight glow and richer
-  shadows on supported hardware.
+- **Automatic** starts on Low when the game detects SwiftShader or
+  llvmpipe software rendering, or the window is under 800 pixels wide.
+  Otherwise it requests High.
+- **High · 3D** requests stadium reflections, floodlight glow and richer
+  shadows even in a small window. Effects depend on hardware support.
+  High can be slow on software renderers.
 - **Low · 3D** keeps the stadium, moving nets and animated players while
   reducing graphics work. Try this first if the game feels slow.
 - **Overhead · 2D** shows the pitch from above. Camera height, zoom and
@@ -112,6 +126,18 @@ your own view without leaving the match.
 
 After installation the game loads its models, materials and scripts
 from the host. Players need no separate asset downloads or modelling tools.
+
+### Pitchside replays
+
+In **Settings**, use a 3D view, turn off **Reduced motion**, choose
+**Replay angle → Pitchside** and click **Done**. High and Low both
+support this closer view. It appears during automatic replays, such as
+after a goal. **Broadcast** is the default and always determines live
+control directions. Overhead and Reduced motion temporarily disable the
+angle selector. Returning to 3D with Reduced motion off restores your choice.
+
+**Skip replay** closes your replay. After an online goal, both players
+must skip to shorten the wait before kickoff.
 
 ## Address and internet play
 
@@ -148,9 +174,17 @@ No internet server or relay comes with this download.
    check the upgrade route and certificate. Keep Node and the proxy or
    relay running for the whole match.
 
+## Limits
+
+Multiplayer checks used one machine with separate browser processes and
+a virtual LAN. Physical devices, internet play, TLS hosting and hardware
+GPU performance remain unverified. Career mode, card collecting, shops
+and public matchmaking are outside this release.
+
 ## What's included
 
 - [Saved fictional squads](roster/index.mjs) and [asset and dependency credits](distribution/CREDITS.md)
 - [Player geometry sources](athlete/MAKEHUMAN.md) and [3D rendering notes](camera/film.md)
-- [Server](server.mjs), [browser entry](index.html) and [shared v1 protocol](contracts/index.mjs)
+- [Server](server.mjs), [browser entry](index.html), [client source](integration/main.mjs) and [match simulation](integration/simulation.mjs)
+- [Shared v1 protocol](contracts/index.mjs), [module interfaces](contracts/interfaces.md) and [integration board with historical checkpoints](docs/board.md)
 - [Feature status, release checks and reproduction steps](distribution/TESTS.md)

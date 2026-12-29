@@ -27,6 +27,7 @@ class PackageTests(unittest.TestCase):
             'athlete/makehuman-private.png', 'athlete/source.png', 'camera/film.trace.mjs',
             'camera/private-trace.mjs', 'perf/secret.mjs', 'online-qa/trace.jsonl',
             'test-results/trace.zip', 'visual-qa/raw.webm', 'reference/footage.mp4',
+            'docs/private.md', 'docs/results.json', 'contracts/notes.md',
         }
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -54,7 +55,8 @@ class PackageTests(unittest.TestCase):
             package.pack(output)
             with ZipFile(output) as archive:
                 self.assertIsNone(archive.testzip())
-                for name in ['online-qa/trace.mjs', 'distribution/CREDITS.md', 'README.md']:
+                for name in ['online-qa/trace.mjs', 'distribution/CREDITS.md', 'README.md',
+                             'contracts/interfaces.md', 'docs/board.md']:
                     self.assertEqual(archive.read('FIFOS/' + name), (package.ROOT / name).read_bytes())
                 for folder in ['athlete', 'ball', 'camera', 'identity', 'lighting', 'motion', 'pitch', 'stadium']:
                     for file in (package.ROOT / folder).glob('*.mjs'):

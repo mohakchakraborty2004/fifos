@@ -24,9 +24,10 @@ export function createGloves(THREE, root, joints) {
   const lead = new THREE.Vector3()
   const pose = { aim, track, lean: 0, roll: 0, drop: 0 }
 
-  function track(p, s, point, yaw, held, save, throwing, age, blend) {
+  function track(p, point, yaw, held, save, throwing, age, blend, ball, tick) {
     const tracking = p.keeper?.mode === 'reach' || p.keeper?.mode === 'dive'
     if (blend === 1) {
+      glove.set(0,0,0)
       near = bank = 0
       contactTick = undefined
     }
@@ -42,7 +43,7 @@ export function createGloves(THREE, root, joints) {
     const hands = held ? 1 : Math.max(throwing, Math.abs(save), trackingWeight)
     let gloveSide = 0, gloveLean = 0
     if (hands > .001) {
-      if (held) glove.copy(s.ball.pos)
+      if (held) glove.copy(ball)
       else if (throwing) {
         glove.copy(point)
         glove.x += sin(yaw) * .31 * throwing
@@ -64,7 +65,6 @@ export function createGloves(THREE, root, joints) {
       if (touch) {
         // C08 uses a pair of spheres at ±.11 m in world Z. Reconstruct
         // their impact normal once, before the glove recoils.
-        const tick = s.lastTouch?.tick
         if (contactTick !== tick || contactTick == null) {
           contactTick = tick
           paired.z -= near*goalSign*.11
@@ -81,6 +81,7 @@ export function createGloves(THREE, root, joints) {
     }
     const desired = diving * smooth((Math.hypot(glove.x-p.pos.x, glove.z-p.pos.z)-.38)/.68)
     bank += (desired-bank) * (desired > bank ? 1 : blend*.34)
+    if (bank < .0001) bank = 0
     const dive = bank
     pose.dive = dive
     pose.side = near

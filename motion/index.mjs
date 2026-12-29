@@ -1,3 +1,4 @@
+import { createReception } from './reception.mjs'
 import { createStrike } from './strike.mjs'
 import { createMatcher } from './matching.mjs'
 import { createDynamics } from './dynamics.mjs'
@@ -65,9 +66,7 @@ export function createMotion(THREE, { root, joints }) {
       Math.abs(side) > .05 ? legs[Number(side < 0)] :
       legs[Number(legs[0].target.y <= legs[1].target.y)]
     const standing = kicking === legs[0] ? legs[1] : legs[0]
-    support.copy(centred ? standing.brace : prepared === kicking ? bracePoint : standing.target)
-    support.y = standing.sole
-    supportYaw = centred ? standing.braceYaw : prepared === kicking ? braceYaw : standing.yaw
+    supportYaw = reception.anchor(standing,kicking,support)
     const fore = (point.x - origin.x) * sin(yaw) + (point.z - origin.z) * cos(yaw)
     kickYaw = yaw + clamp(atan2(side - kicking.sign * .095, Math.max(.22, fore)), -.94, .94)
     boot.place(kicking,point,event.contactPoint,kickYaw)
@@ -81,14 +80,12 @@ export function createMotion(THREE, { root, joints }) {
     }
   }
 
-  const reception = new THREE.Vector3()
-  const bracePoint = new THREE.Vector3()
-  let prepared, braceYaw, centred, trailing, wind = 0
+  const reception = createReception(THREE,legs)
   const previous = {}
   const between = {pos:{}, vel:{}, facing:{}}
   const frame = {}
   const incoming = { pos:{}, vel:{} }
-  /** @param {import('../contracts/index.mjs').Player & {impact?:import('./dynamics.mjs').Impact,keeper?:{mode:string,hand:import('../contracts/index.mjs').V3}}} p
+  /** @param {import('../contracts/index.mjs').Player & {impact?:import('./dynamics.mjs').Impact,keeper?:{mode:string,hand:import('../contracts/index.mjs').V3,sign?:number,target?:{x:number,y:number,z:number,t:number}}}} p
    * @param {import('../contracts/index.mjs').State} s
    * @param {number} dt Rendered seconds since last update.
    */
@@ -227,8 +224,8 @@ export function createMotion(THREE, { root, joints }) {
     }
 
     if (reset) {
-      contact = prepared = centred = trailing = null
-      wind = 0
+      contact = kicking = null
+      reception.clear()
     }
     const event = latestContact(p, s)
     if (event && event.tick >= contactFloor && s.tick - event.tick < 25 && (!contact || event.tick > contact.tick)) {
@@ -247,106 +244,29 @@ export function createMotion(THREE, { root, joints }) {
     const throwing = contact?.kind === 'throw' ? envelope : 0
     const bump = contact && !contact.foot && !header && !save && !throwing ? envelope * contact.side : 0
     const held = s.ball.heldBy === p.id
-    const hands = gloves.track(p, s, point, yaw, held, save, throwing, age, blend(24))
+    const hands = gloves.track(p, point, yaw, held, save, throwing, age, blend(24), ball, contact?.tick)
     const follow = smooth((age - 1 / HZ) / .12)
     const kickSide = kicking?.sign ?? 1
+    let wind = 0
     if (strike) {
       const travel = origin.distanceTo(root.position)
-      const release = Math.max(smooth((age - .105) / .21), smooth((travel - .18) / .5))
+      const release = Math.max(smooth((age - .14) / .185), smooth((travel - .18) / .5))
       const standing = kicking === legs[0] ? legs[1] : legs[0]
+      const reposition = smooth(standing.target.distanceTo(support)/.10)
       standing.pose(support, supportYaw, 0, 1 - release)
+      // Lift over the grass when stepping from the brace back to gait.
+      standing.target.y += .038 * sin(PI*release) * reposition
       // Meet the near face of a 22 cm ball with the boot, then sweep through
       // along the direction recorded at impact, even if the ball moves away.
       const sweep = follow * contact.power * (tackle ? .29 : 1)
       const angle = boot.sweep(target,kicking,sweep)
       target.sub(origin).clampLength(0, kicking.reach * 1.03).add(origin)
       kicking.pose(target, angle, -.24 * sweep, envelope * (1 - smooth((travel - .26) / .72)))
-      prepared = centred = trailing = null
-      wind = 0
+      reception.clear()
     } else if (!held && hands < .01) {
-      // Anticipate a possible reception without playing a kick on proximity.
-      const leg = legs[Number(sideBall <= .025)]
-      const lead = clamp(ahead - .49, -.09, .4)
-      target.copy(leg.target)
-      target.x += sin(yaw) * lead
-      target.z += cos(yaw) * lead
-      target.y += .044 + clamp(ball.y - .2, 0, .35) * .68
-      if (anticipate > .01) leg.pose(target, yaw + leg.sign * .18, .1, anticipate * (1 - guard))
-
-      // An incoming ground ball can arrive on the trailing foot. Prepare
-      // both feet before it enters reach, without guessing a kick or using
-      // its outgoing velocity on the frame of contact.
-      const closing = -(s.ball.vel.x * sin(yaw) + s.ball.vel.z * cos(yaw))
-      const eta = (ahead - .61) / Math.max(1, closing + forward)
-      const cross = sideBall + eta * (s.ball.vel.x * cos(yaw) - s.ball.vel.z * sin(yaw) - lateral)
-      const prepare = smooth((closing - .5) / 3) * smooth((.14 - eta) / .107) *
-        smooth((ahead - .15) / .38) * smooth((.58 - Math.abs(cross)) / .28) *
-        smooth((.52 - ball.y) / .32)
-      // Near zero the sign of a floating-point projection must never
-      // choose the prepared foot. Set both boots for a central reception.
-      const centre = Math.abs(cross) < .055 && (prepare || (speed < .3 && ready > .8))
-      if (centre) {
-        const weight = prepare || ready
-        for (const foot of legs) {
-          if (!centred) {
-            const time = prepare ? clamp(eta,0,.13) : 0
-            const lead = prepare ? .215 : .074
-            const wide = foot.sign * .107
-            foot.braceYaw = yaw - foot.sign*.095
-            foot.brace.set(p.pos.x + vx*time + cos(yaw)*wide + sin(yaw)*lead, foot.sole,
-              p.pos.z + vz*time - sin(yaw)*wide + cos(yaw)*lead)
-          }
-          foot.pose(foot.brace,foot.braceYaw,0,weight)
-          foot.target.y += .036*sin(PI*weight)
-        }
-        prepared = null
-      } else if (prepare) {
-        const receiving = legs[Number(cross < 0)]
-        if (prepared !== receiving) {
-          const time = clamp(eta, 0, .13)
-          const wide = -.135 * receiving.sign
-          braceYaw = yaw - receiving.sign * .12
-          bracePoint.set(p.pos.x + vx*time + cos(yaw)*wide + sin(yaw)*.045, receiving.sole,
-            p.pos.z + vz*time - sin(yaw)*wide + cos(yaw)*.045)
-        }
-        prepared = receiving
-        const rise = .048 * sin(PI * prepare)
-        for (const foot of legs) {
-          const free = foot === receiving
-          if (!free) {
-            foot.pose(bracePoint, braceYaw, 0, prepare)
-            foot.target.y += rise
-            continue
-          }
-          const wide = foot.sign * (.145 + .05*sin(PI*prepare))
-          const lead = .155
-          reception.set(p.pos.x + cos(yaw)*wide + sin(yaw)*lead,
-            foot.sole + .055, p.pos.z - sin(yaw)*wide + cos(yaw)*lead)
-          foot.pose(reception, yaw + foot.sign * .12, 0, prepare)
-        }
-      } else prepared = null
-      centred = centre
-
-      // Crosses from behind need an open hip and a backswing before the
-      // ball arrives. Forecast entry to the receiving lane using only the
-      // observed relative velocity. A miss just lets the leg settle.
-      const across = s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral
-      const towards = -(across*sideBall - (closing+forward)*ahead)
-      const rate2 = across*across + (closing+forward)**2
-      const closest = Math.max(0, towards/Math.max(1,rate2))
-      const miss = hypot(sideBall+across*closest, ahead-(closing+forward)*closest)
-      const inbound = speed < 2 && !prepare && !centre && ahead < -.1 &&
-        Math.abs(sideBall) > .3 && towards > 0 && rate2 > 9 && miss < .78 && ball.y < .45
-      const backswing = inbound ? smooth((.19-closest)/.135) : 0
-      if (inbound && !wind) trailing = legs[Number(sideBall < 0)]
-      wind += (backswing-wind) * (backswing > wind ? 1 : blend(15))
-      if (wind > .002) {
-        const wide = trailing.sign * .34
-        reception.set(p.pos.x + cos(yaw)*wide - sin(yaw)*.39, trailing.sole+.092,
-          p.pos.z - sin(yaw)*wide - cos(yaw)*.39)
-        trailing.pose(reception,yaw+trailing.sign*.73,.04,wind)
-      } else wind = 0
-    } else prepared = centred = null
+      wind = reception.prepareFeet(p,ball,s.ball.vel,yaw,speed,forward,lateral,ahead,sideBall,
+        anticipate,ready,guard,blend(15))
+    } else reception.clear()
 
     for (const leg of legs) leg.constrain(dt, strike && kicking === leg, reset)
 
@@ -382,11 +302,11 @@ export function createMotion(THREE, { root, joints }) {
       hips.position.z += shift * cos(towards)
       hips.position.x += shift * sin(towards)
     }
-    hips.rotation.set(.035 * run, -.1 * weight - twist * .48, .055 * wave)
+    hips.rotation.set(.035 * run, -.1 * weight - twist * .48, .055 * wave, 'XYZ')
     if (dive) {
       hips.rotation.set(hips.rotation.x, hips.rotation.y*(1-dive) + faceGoal*dive,
         hips.rotation.z*(1-dive) - bank*.24, 'YXZ')
-    } else hips.rotation.order = 'XYZ'
+    }
     spine.rotation.set(drive * .57, .15 * weight + twist, roll * .58)
     chest.rotation.set(drive * .43 + .24 * header + .04 * sin(scan), .1 * weight + .055 * turn,
       roll * .42 + .14 * strike * kickSide)

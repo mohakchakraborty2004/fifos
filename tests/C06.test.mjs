@@ -576,7 +576,7 @@ test('B02 surface warp, C04 anatomical side and central CBA-sar reception, both 
         }
         old = { pose, feet, tick:i }
         if (i < impact) anchor = feet[1]
-        if (i >= impact && i <= impact+5) slip = Math.max(slip, anchor.distanceTo(feet[1]))
+        if (i >= impact && i <= impact+(moving ? 5 : 7)) slip = Math.max(slip, anchor.distanceTo(feet[1]))
         if (i !== impact) continue
         const hit = s.lastTouch
         assert.equal(hit.kind,'pass')
@@ -591,7 +591,7 @@ test('B02 surface warp, C04 anatomical side and central CBA-sar reception, both 
       model.dispose()
     }
     t.diagnostic(`${hz} Hz, 12 passes, surface error ${(error*1000).toFixed(3)} mm, support drift ${(slip*1000).toFixed(3)} mm, peak per tick ${step.toFixed(3)} m / ${angle.toFixed(3)} rad`)
-    assert.ok(error < .005 && slip < .001 && step < .25 && angle < .56)
+    assert.ok(error < .005 && slip < .000001 && step < .25 && angle < .56)
   }
 })
 
@@ -644,5 +644,116 @@ test('C08 dive uses the leading glove on each side, including skipped and repeat
     }
     t.diagnostic(`${hz} Hz, leading glove error ${(error*1000).toFixed(2)} mm, peak wrist step ${step.toFixed(3)} m / joint step ${angle.toFixed(3)} rad per tick`)
     assert.ok(error < .015 && step < .26 && angle < .6)
+  }
+})
+
+test('pose search selects distinct movement families and inertializes transitions', async () => {
+  const {createMatcher} = await import('../motion/matching.mjs')
+  const root = new THREE.Group()
+  const legs = [1,-1].map(sign => ({target:{x:sign*.12,y:.08,z:0},reach:.85,sole:.08}))
+  const match = createMatcher()
+  for (const [family,x,z,accel,turn] of [
+    ['idle',0,0,0,0], ['start',0,1.6,7,0], ['walk',0,1.6,0,0],
+    ['run',0,4.8,0,0], ['sprint',0,8.6,0,0], ['brake',0,5,-10,0],
+    ['backpedal',0,-2.5,0,0], ['lateral',-2.8,0,0,0], ['turn',0,0,0,8], ['cut',-3,3,-7,5]
+  ]) {
+    const pose = match(root,legs,.33,.2,x,z,accel,turn,DT,false)
+    assert.equal(pose.name,family)
+    for (const channel of [...pose.left,...pose.right,pose.pump,pose.pitch]) assert.ok(Number.isFinite(channel))
+  }
+  const atSprint = reset => match(root,legs,.6,.18,0,8.6,0,0,DT,reset).left[1]
+  const transition = atSprint(false)
+  const fresh = atSprint(true)
+  assert.ok(fresh > .4 && transition < fresh*.6)
+})
+
+test('height-classified foot and toe plants through B03 starts, reversal, pivot, shuffle and stop', t => {
+  for (const hz of [30,60,120]) {
+    const {motion,s,p,height,at,joints} = scene(t)
+    const counts = [0,0], slip = [0,0]
+    let old, peak = 0, angle = 0
+    for (let i = 0; i < 470; i++) {
+      const move = {x:i<120 ? 1 : i<265 ? -1 : 0, z:i>=342 && i<423 ? 1 : 0}
+      if (i) movePlayer(p,{move,sprint:true,shield:i>=310,aim:{x:1,z:0}},{dt:DT})
+      s.tick++
+      if (hz === 30 && i%2) continue
+      motion.update(p,s,1/hz)
+      if (hz === 120) motion.update(p,s,1/hz)
+      const feet = ['left','right'].map(name => {
+        const foot = at(name+'Foot'), toe = at(name+'Toe')
+        const flat = Math.abs(foot.y-.045*height)<.0001 && Math.abs(toe.y-.02*height)<.0001
+        return {foot,toe,flat}
+      })
+      const pose = anglesOf(joints)
+      if (old) {
+        const elapsed = i-old.tick
+        angle = Math.max(angle,angularStep(old.pose,pose)/elapsed)
+        feet.forEach(({foot,toe,flat},k) => {
+          const prior = old.feet[k]
+          const travel = foot.distanceTo(prior.foot)
+          peak = Math.max(peak,travel/elapsed)
+          if (flat && prior.flat && Math.hypot(p.vel.x,p.vel.z)>.05) {
+            counts[k]++
+            slip[k] = Math.max(slip[k],travel,toe.distanceTo(prior.toe))
+          }
+        })
+      }
+      old = {tick:i,feet,pose}
+    }
+    t.diagnostic(`${hz} Hz, L/R ${counts.join('/')} plants, worst ankle/toe drift ${slip.map(v => (1000*v).toFixed(3)).join('/')} mm, peak step ${peak.toFixed(3)} m / ${angle.toFixed(3)} rad per tick`)
+    assert.ok(Math.min(...counts)>25 && Math.max(...slip)<.001 && peak<.25 && angle<.55)
+  }
+})
+
+test('C05 miss evidence cannot warp a boot to the tackle point', t => {
+  const miss = scene(t), control = scene(t)
+  for (const model of [miss,control]) model.frame()
+  const {p,s} = miss
+  s.events.push({id:'c05:miss',tick:s.tick+1,playerId:p.id,type:'tackle',kind:'tackle',
+    outcome:'miss',pos:{x:.69,z:-.15},t:.4})
+  for (let i=0; i<20; i++) {
+    miss.frame()
+    control.frame()
+    for (const name of ['leftFoot','rightFoot']) close(miss.at(name).distanceTo(control.at(name)),0)
+  }
+  assert.equal(s.lastTouch,null)
+})
+
+test('low left parry at tick 183 with supplied C08 intercept and fractional touch', t => {
+  for (const hz of [30,60,120]) {
+    const s = samples().live
+    const p = s.players.find(q => q.id === 'VGR-ave')
+    const model = modelFor(p)
+    t.after(() => model.dispose())
+    let before, step = 0, gap = 0
+    // Isolate the capture from changes in earlier AI decisions. Interpolate
+    // the approach to the recorded root and glove midpoint at impact.
+    const ball = {x:47.524361,y:.318684,z:6.151132}
+    for (let tick = 165; tick <= 205; tick++) {
+      const dt = tick-183
+      if (hz === 30 && !(tick%2)) continue
+      s.tick = tick
+      p.pos = {x:48.121634,z:5.090473+.046*dt}
+      p.vel = {x:0,z:2.76}
+      p.stride = (.85+.0215*dt)%1
+      p.facing = {x:-.55,z:Math.sqrt(1-.55**2)}
+      p.keeper = {mode:tick<173 ? 'reach' : tick<=183 ? 'dive' : 'recover',sign:-1,
+        hand:{x:-.42,y:.314628,z:Math.min(.96,5.886915-p.pos.z)},
+        target:dt<0 ? {x:48.13111,y:.31463,z:5.8224,t:.22917-(tick-173)/60} : null}
+      s.ball.pos = {...ball,x:ball.x+.22*dt}
+      if (!dt) s.lastTouch = {tick,t:.922962,pos:ball,playerId:p.id,kind:'parry',save:true}
+      model.draw(s,hz)
+      const now = model.joints.leftHand.getWorldPosition(vector())
+      if (before) step = Math.max(step,now.distanceTo(before)/(hz===30 ? 2 : 1))
+      before = now
+      if (!dt) {
+        for (const mesh of surfaces(model.root)) {
+          gap = Math.max(gap,Math.abs(skinGap(mesh,['leftHand'],ball)-.11))
+          assert.ok(surfaceHeight(mesh)>-.001)
+        }
+      }
+    }
+    t.diagnostic(`${hz} Hz, low parry error ${(gap*1000).toFixed(2)} mm, peak wrist step ${step.toFixed(3)} m per tick`)
+    assert.ok(gap < .015 && step < .26)
   }
 })

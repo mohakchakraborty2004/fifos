@@ -3,6 +3,7 @@
 function equalise(s) {
   const { eligible, excluded } = s.shootout
   const active = s.players.filter(p => !p.red && !s.personnel[p.team].injuries.some(
+    /** @param {{playerId: string, clearedTick: number|null}} i */
     i => i.playerId === p.id && i.clearedTick == null
   )).map(p => p.id)
   for (const team of [0, 1]) {

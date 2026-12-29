@@ -185,3 +185,99 @@ test('stable ID ties and isolated match locks, with only the two selection field
   selectPlayers(s, [], ctx)
   assert.equal(s.selected[0], home[2].id)
 })
+
+for (const team of [0, 1]) {
+  test(`team ${team} controls the emergency keeper only for the penalty and held ball`, () => {
+    const { s, home, away } = fixture()
+    const [standIn, defender, other, natural] = team ? away : home
+    natural.red = true
+    s.personnel = [{}, {}]
+    s.personnel[team] = { used: 5, dismissed: [natural.id] }
+    s.phase = 'restart'
+    const taker = (team ? home : away)[1]
+    s.restart = { kind: 'penalty', team: 1 - team, pos: v(41.5 * s.attack[1 - team]),
+      takerId: taker.id, keeperId: standIn.id }
+    s.nextSelected[team] = standIn.id
+    selectPlayers(s, [command(s, press), command(s, press)], ctx)
+    assert.equal(s.selected[team], standIn.id)
+    assert.equal(s.selected[1 - team], taker.id)
+    assert.notEqual(s.nextSelected[team], standIn.id)
+
+    s.phase = 'live'
+    s.lastRestart = s.restart
+    s.restart = null
+    s.ball.pos = { ...standIn.pos, y: 0.11 }
+    for (const manual of [false, true]) {
+      s.tick++
+      const inputs = []
+      inputs[team] = command(s, manual ? { ...press, aim: v(-1, 0) } : {})
+      selectPlayers(s, inputs, ctx)
+      assert.equal(s.selected[team], manual ? other.id : defender.id)
+      assert.equal(s.nextSelected[team], manual ? defender.id : other.id)
+    }
+    s.tick++
+    s.ball.heldBy = standIn.id
+    selectPlayers(s, [], ctx)
+    assert.equal(s.selected[team], standIn.id)
+    s.tick++
+    s.ball.heldBy = null
+    selectPlayers(s, [], ctx)
+    assert.equal(s.selected[team], defender.id)
+  })
+
+  test(`team ${team} returns the stand-in to outfield selection when the reserve enters`, () => {
+    const { s, home, away } = fixture()
+    const [standIn, , outgoing, natural] = team ? away : home
+    natural.red = true
+    s.phase = 'restart'
+    s.restart = { kind: 'penalty', team: 1 - team, pos: v(41.5 * s.attack[1 - team]),
+      keeperId: standIn.id }
+    selectPlayers(s, [], ctx)
+    assert.equal(s.selected[team], standIn.id)
+
+    const reserve = clubs[team].players.find(p => p.position === 'GK' && p.id !== natural.id)
+    s.players[s.players.indexOf(outgoing)] = { ...outgoing, ...reserve }
+    s.restart.keeperId = reserve.id
+    s.tick++
+    selectPlayers(s, [], ctx)
+    assert.equal(s.selected[team], reserve.id)
+    assert.ok(![reserve.id, outgoing.id, natural.id].includes(s.nextSelected[team]))
+    s.tick++
+    s.phase = 'live'
+    s.restart = null
+    s.ball.pos = { ...standIn.pos, y: 0.11 }
+    selectPlayers(s, [], ctx)
+    assert.equal(s.selected[team], standIn.id)
+    assert.notEqual(s.nextSelected[team], reserve.id)
+  })
+}
+
+test('a waiting keeper creates a vacancy, an outfield-only fixture does not', () => {
+  const { s, home } = fixture()
+  s.players.splice(s.players.indexOf(home[3]), 1)
+  s.ball.pos.x = -1
+  selectPlayers(s, [], ctx)
+  assert.equal(s.selected[0], home[0].id)
+  s.personnel = [{ waiting: [{ player: home[3] }] }, {}]
+  s.tick++
+  selectPlayers(s, [], ctx)
+  assert.equal(s.selected[0], home[1].id)
+  assert.equal(s.nextSelected[0], home[2].id)
+})
+
+test('shootout control skips nonparticipants and unresolved injuries', () => {
+  const { s, home, away } = fixture()
+  s.phase = 'shootout'
+  s.shootout = { eligible: [home.slice(0, 3).map(p => p.id), away.map(p => p.id)] }
+  s.personnel = [{ injuries: [{ playerId: home[0].id, clearedTick: null }] }, {}]
+  s.restart = { kind: 'penalty', team: 1, pos: v(41.5), keeperId: home[1].id }
+  selectPlayers(s, [], ctx)
+  assert.equal(s.selected[0], home[1].id)
+  assert.equal(s.nextSelected[0], home[2].id)
+  s.tick++
+  s.personnel[0].injuries[0].clearedTick = s.tick
+  s.restart.keeperId = home[0].id
+  selectPlayers(s, [], ctx)
+  assert.equal(s.selected[0], home[0].id)
+  assert.equal(s.nextSelected[0], home[1].id)
+})

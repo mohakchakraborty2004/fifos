@@ -127,6 +127,9 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   let cancelPressed = false
   let suspended = false
   let freshSince = -Infinity
+  /** @type {number|undefined} */
+  let actionFloor
+  let firstContextPoll = false
   let padId = ''
   let padInterrupted = false
 
@@ -153,6 +156,14 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
       cancel()
       cancelPressed = true
     } else if (attack.some(name => matches(name, code)) || defence.some(name => matches(name, code))) {
+      // A pad poll has no button-down timestamp. On the first poll after a
+      // confirmed change, only a provably new keyboard event may start play.
+      const ambiguous = typeof code === 'number' || start === undefined || !Number.isFinite(actionFloor)
+      const stale = typeof code === 'string' && start !== undefined && actionFloor !== undefined && start <= actionFloor
+      if ((firstContextPoll && ambiguous) || stale) {
+        block(code)
+        return
+      }
       const token = {
         code, start, overlap: 0, held: 0,
         finesse: pressed('finesse'), lob: pressed('lob'), aerial: pressed('aerial'),
@@ -167,6 +178,9 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   function release(code, end) {
     const tap = down.get(code)
     if (tap && tap !== 'blocked') {
+      // A late up from before the turnover cannot release a fresh re-press.
+      if (actionFloor !== undefined && end !== undefined && end <= actionFloor &&
+          tap.start !== undefined && tap.start > actionFloor) return
       if (end !== undefined && end < freshSince && tap.start !== undefined && tap.start >= freshSince) return
       if (tap === active?.tap && (suspended || (end !== undefined && end < freshSince))) {
         // A delayed keyup can arrive after resume, even after the first hold.
@@ -183,6 +197,25 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     if (active) cancelling = true
     active = undefined
     pending.length = 0
+  }
+
+  function markActionBoundary() {
+    firstContextPoll = true
+    const now = target?.performance?.now()
+    actionFloor = now !== undefined && Number.isFinite(now) ? now : -Infinity
+  }
+
+  /**
+   * Seed a new input instance and report every confirmed possession context
+   * before the next poll. Duplicate confirmations leave the charge untouched.
+   * Keep physical downs until up. Any owed cancel precedes the next fresh tap.
+   * @param {boolean} attacking
+   */
+  function confirmContext(attacking) {
+    if (disposed || context === attacking) return
+    cancel()
+    context = attacking
+    markActionBoundary()
   }
 
   function clearKeys() {
@@ -293,6 +326,7 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
 
   function visibility() {
     if (target?.document?.hidden) clearKeys()
+    else if (actionFloor !== undefined) markActionBoundary()
   }
 
   /** @param {GamepadEvent} [event] */
@@ -314,7 +348,10 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     /** @param {FocusEvent} event */
     focusin: event => { if (editing(event.target)) clearKeys() },
     blur: () => { blurred = true; clearKeys() },
-    focus: () => { blurred = false },
+    focus: () => {
+      if (blurred && actionFloor !== undefined) markActionBoundary()
+      blurred = false
+    },
     gamepaddisconnected: disconnectPad,
   }
   target?.document?.addEventListener?.('visibilitychange', visibility)
@@ -428,6 +465,7 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     }
     match = matchId
     context = attacking
+    firstContextPoll = false
 
     /** @param {string} name */
     function analog(name) {
@@ -482,5 +520,5 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     down.clear()
   }
 
-  return { sample, suspend, resume, getBindings: () => structuredClone(controls), rebind, dispose }
+  return { sample, confirmContext, suspend, resume, getBindings: () => structuredClone(controls), rebind, dispose }
 }

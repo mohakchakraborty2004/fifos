@@ -95,7 +95,11 @@ function createSolver(THREE, { root, joints }) {
     const repeat = !reset && kind==='dribble' && contact?.kind==='dribble' &&
       !contact.running && previousFoot===kicking && s.tick-contact.tick<15 &&
       support.distanceTo(origin)<standing.reach*.5
-    const planted = !reset && named===kicking && brace===undefined ? standing.anchor(support) : undefined
+    // A slide starts on the existing loaded leg as well. Choose a new
+    // support only if the previous one is airborne or already out of reach.
+    const retain = named===kicking || kind==='slide'
+    let planted = !reset && retain && brace===undefined ? standing.anchor(support) : undefined
+    if (kind==='slide' && support.distanceTo(origin)>standing.reach*.62) planted = undefined
     if (!repeat) supportYaw = brace ?? planted ?? reception.anchor(standing,kicking,support)
     const fore = (point.x - origin.x) * sin(yaw) + (point.z - origin.z) * cos(yaw)
     const transfer = !reset && carry.ready(kicking) && named === kicking && fore < -.16
@@ -112,6 +116,7 @@ function createSolver(THREE, { root, joints }) {
     contact = {
       tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
       extended:named===kicking && Math.abs(side)>.71 && fore<0, missed:event.outcome === 'miss', rear:fore < -.4 && Math.abs(side)<.26,
+      slidePlant:kind==='slide' && planted!==undefined,
       landingYaw:yaw, oldYaw, transfer, running:kind === 'dribble' && speed > 3,
       // A passive deflection is a recoil, not a second kick.
       foot: !upperBody.has(kind) && kind !== 'block' && !event.outcome,
@@ -320,7 +325,11 @@ function createSolver(THREE, { root, joints }) {
       // carries the support step through its natural toe-off.
       if (!dribble || !contact.running) {
         const reposition = smooth(standing.target.distanceTo(support)/.10)
-        standing.pose(support, supportYaw, 0, 1 - release)
+        // Roll the loaded ankle onto its toe before the knee folds under
+        // the hips. The ground solve blends the rest of the slide.
+        const push = response.slide && contact.slidePlant && contact.tick===p.impact?.tick ? smooth(response.progress/.061) : 0
+        standing.pose(support, supportYaw, .44*push, 1 - release)
+        standing.target.y += push*.171
         standing.target.y += .038 * sin(PI*release) * reposition
       }
       // Meet the near face of a 22 cm ball with the boot, then sweep through
@@ -496,7 +505,9 @@ function createSolver(THREE, { root, joints }) {
       }
     }
     releaseUpper(p.impact,s.tick,reset)
-    ground(response, speed, p, s.players, yaw, contact?.tick === p.impact?.tick ? kicking?.sign : 0, reset, compression)
+    const onset = contact?.tick===p.impact?.tick
+    ground(response, speed, p, s.players, yaw, onset ? kicking?.sign : 0, reset, compression,
+      onset && contact?.slidePlant)
     tick = s.tick
     match = s.matchId
     player = p.id

@@ -1477,3 +1477,44 @@ test('a timed boot yields after the tangent, including retries, seek and the nex
     }
   }
 })
+
+test('slide starts from the loaded sole, rolls off and folds behind the leading leg', async t=>{
+  const {playPracticeSlide} = await import('../sim-qa/opening.mjs')
+  const {bootGeometry} = await import('../sim-qa/boot-contacts.mjs')
+  const frames = []
+  await playPracticeSlide(42,(_,s)=>{
+    if (s.tick<=154) frames.push(structuredClone(s))
+  })
+  for (const [hz,phase] of [[30,0],[30,1],[60,0],[120,0]]) {
+    const actor = s=>s.players.find(p=>p.id==='CBA-sar')
+    const m = modelFor(actor(frames[0]))
+    const boots = surfaces(m.root).map(mesh=>bootGeometry(mesh,'left'))
+    let worst = 0, release = 0
+    for (const s of frames) {
+      if (hz===30 && s.tick%2!==phase) continue
+      m.draw(s,hz,{tickFraction:1,replay:true},actor(s))
+      if (s.tick<93 || s.tick>104) continue
+      for (const boot of boots) {
+        boot.draw()
+        const points = boot.points()
+        if (!boot.anchor) boot.anchor = points.map(v=>v.clone())
+        if (s.tick<=97) {
+          close(boot.clearanceMm(),0,.5)
+          for (const [i,v] of points.entries()) {
+            const a = boot.anchor[i]
+            worst = Math.max(worst,Math.hypot(v.x-a.x,v.z-a.z))
+          }
+        }
+        if (s.tick===98) {
+          const foot = m.joints.leftFoot.getWorldPosition(vector())
+          const base = m.joints.leftFoot.position.length()
+          assert.ok(foot.y>.045*(base/.235)+.008)
+        }
+        if (s.tick>=99) release = Math.max(release,boot.clearanceMm())
+      }
+    }
+    t.diagnostic(hz+' Hz phase '+phase+' support drift '+(worst*1000).toFixed(3)+' mm, clearance '+release.toFixed(1)+' mm')
+    assert.ok(worst<.001 && release>50)
+    m.dispose()
+  }
+})

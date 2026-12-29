@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { planTouches, updatePossession } from '../dribble/index.mjs'
 import { pitch } from '../pitch/index.mjs'
 import { decide } from '../referee/index.mjs'
@@ -557,6 +558,132 @@ function trackedPenalty(path = [point(0, 51), point(1, 51.3)]) {
   s.penaltyExtended = false
   ctx.pendingPenalty = { tick: s.lastRestart.tick }
   return [s, ctx]
+}
+
+// Route both seats through C12, C08 and B02 so the referee sees the real
+// save after the penalty restart (and its keeperId) has been cleared.
+function takePenalty({ s, tick }, team, dive) {
+  for (let i = 1; i <= 16; i++) {
+    const inputs = []
+    if (i === 11) inputs[1 - team] = { action: 'rush', edge: 'press', aim: xy(0, dive) }
+    if (i === 16) inputs[team] = { action: 'shot', edge: 'release', held: 0.5, aim: xy(0.6 * s.attack[team], 0.45) }
+    tick(...inputs)
+  }
+  assert.equal(s.restart, null)
+  assert.equal(s.lastTouch.kind, 'shot')
+}
+
+async function penaltyFlight(team, { standIn = true, extended = true } = {}) {
+  const match = (await matchFactory(42))()
+  const { s, tick } = match
+  const defending = 1 - team
+  if (standIn) {
+    const starter = effectiveKeeper(s, defending)
+    starter.red = true
+    s.personnel[defending].dismissed.push(starter.id)
+    s.personnel[defending].used = s.competition.subs
+  }
+  s.clock = extended ? 2699 : 0
+  s.lifecycle.started = true
+  s.phase = 'restart'
+  s.restart = { kind: 'penalty', team, pos: xy(41.5 * s.attack[team]) }
+  takePenalty(match, team, 1)
+  while (s.tick < 40) tick()
+  const keeper = effectiveKeeper(s, defending)
+  assert.equal(keeper.position, standIn ? 'DF' : 'GK')
+  assert.equal(s.penaltyExtended, extended)
+  return match
+}
+
+async function movingParry(team, options) {
+  const match = await penaltyFlight(team, options)
+  const { s, tick } = match
+  const defending = 1 - team
+  tick()
+  assert.equal(s.lastTouch.playerId, effectiveKeeper(s, defending).id)
+  assert.equal(s.lastTouch.kind, 'parry')
+  assert.equal(s.lastTouch.tick, 41)
+  assert.equal(s.ball.heldBy, null)
+  assert.ok(s.ball.vel.x * s.attack[team] < 0)
+  assert.equal(s.phase, 'live')
+  assert.equal(s.penaltyExtended, options?.extended ?? true)
+  assert.deepEqual(s.lifecycle.pendingPenalty, { tick: s.lastRestart.tick })
+  assert.equal(s.lastRestart.otherTouched, true)
+  assert.equal(s.stats[defending].saves, 1)
+  return match
+}
+
+for (const team of [0, 1]) {
+  test(`team ${team} extended penalty stays live after a stand-in parry until outfield play`, async () => {
+    const { s, tick } = await movingParry(team)
+    while (s.phase === 'live' && s.tick < 400) tick()
+    assert.equal(s.phase, 'halftime')
+    assert.equal(s.lastTouch.tick, s.tick)
+    assert.equal(s.lastTouch.kind, 'dribble')
+    assert.notEqual(s.lastTouch.playerId, effectiveKeeper(s, 1 - team).id)
+    assert.equal(s.lifecycle.pendingPenalty, null)
+    assert.deepEqual(s.score, [0, 0])
+    assert.equal(s.events.filter(e => e.type === 'half').length, 1)
+  })
+
+  test(`team ${team} ordinary penalty remains pending on either keeper's moving parry`, async () => {
+    await movingParry(team, { extended: false, standIn: false })
+    await movingParry(team, { extended: false })
+  })
+
+  test(`team ${team} extended penalty ends on a stand-in catch or a later crossing after a deflection`, async () => {
+    for (const kind of ['catch', 'parry']) {
+      const { s, context, stepBall, adjudicate } = await penaltyFlight(team)
+      const keeper = effectiveKeeper(s, 1 - team)
+      // Isolate the final glove contact. A glancing impact can still take
+      // the ball over the line several physics ticks after the save.
+      const ctx = context()
+      ctx.contacts.push({ id: 'glove', playerId: keeper.id, team: keeper.team, kind, t: 0,
+        pos: xyz(51.92 * s.attack[team], 0.82, 1.98), vel: xyz(), radius: 0.1 })
+      stepBall(s, ctx)
+      assert.equal(s.lastTouch.kind, kind)
+      let decision = adjudicate(ctx)
+      if (kind === 'catch') {
+        assert.equal(decision.reason, 'caught')
+        assert.equal(decision.t, s.lastTouch.t)
+        assert.equal(s.phase, 'halftime')
+        assert.deepEqual(s.score, [0, 0])
+      } else {
+        assert.equal(decision, null)
+        while (!decision && s.tick < 50) {
+          const next = context()
+          stepBall(s, next)
+          decision = adjudicate(next)
+        }
+        assert.equal(decision.type, 'goal')
+        assert.equal(s.score[team], 1)
+        assert.equal(s.restart, null)
+      }
+      assert.equal(decision.penaltyComplete, true)
+      assert.equal(s.lifecycle.pendingPenalty, null)
+    }
+  })
+
+  test(`team ${team} can retake and score once after the stand-in parries in extended time`, async () => {
+    const match = await movingParry(team)
+    const { s, tick, context, stepBall, adjudicate } = match
+    const original = s.lastRestart
+    const ctx = context()
+    stepBall(s, ctx)
+    ctx.evidence.push({ type: 'penaltyRetake', reason: 'encroachment', t: 0 })
+    const retake = adjudicate(ctx)
+    assert.equal(retake.penaltyComplete, undefined)
+    assert.deepEqual(s.restart, { kind: 'penalty', team, takerId: original.takerId, pos: original.pos })
+    assert.equal(s.penaltyExtended, true)
+    while (s.phase === 'stoppage' && s.tick < 80) tick()
+    takePenalty(match, team, -1)
+    while (s.phase === 'live' && s.tick < 150) tick()
+    assert.equal(s.phase, 'goal')
+    assert.equal(s.restart, null)
+    assert.equal(s.lifecycle.pendingPenalty, null)
+    assert.deepEqual(s.score, team === 0 ? [1, 0] : [0, 1])
+    assert.equal(s.events.filter(e => e.type === 'goal').length, 1)
+  })
 }
 
 test('a pending penalty survives moving saves and frame rebounds across ticks', () => {

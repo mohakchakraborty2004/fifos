@@ -1055,6 +1055,7 @@ test('cutback run meets all accepted dribble and reverse kick surfaces on the nu
           hit.kind+' '+hit.tick+' '+side)
       }
     }
+    assert.ok(estimate < 35, `linear subframe gap ${estimate} mm`)
     t.diagnostic(`seed ${seed}, worst sphere gap ${gap.toFixed(2)} mm, surface point ${point.toFixed(2)} mm, linear estimate ${estimate.toFixed(2)} mm`)
   }
 })

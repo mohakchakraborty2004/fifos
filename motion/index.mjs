@@ -326,7 +326,7 @@ function createSolver(THREE, { root, joints }) {
       }
     }
     const stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
-      preparing ? age : 0,reset,dribble,kicking)
+      preparing ? age : 0,reset,dribble,kicking,accel)
     carry.rear(p,s.ball,yaw,front,across,s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
       age,reset,dribble,kicking)
     for (const leg of legs) {

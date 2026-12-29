@@ -44,7 +44,7 @@ export function createCarry(THREE, legs) {
       kicking.pose(transfer,yaw,0,weight)
     }
   }
-  function prepare(p, ball, yaw, forward, lateral, ahead, across, age, reset, dribble, kicking) {
+  function prepare(p, ball, yaw, forward, lateral, ahead, across, age, reset, dribble, kicking, accel) {
     // When the runner is overtaking a short push, the next swing goes
     // inside the ball. Do not start it on the accepted contact tick.
     const stretch = dribble && ball.pos.y < .28 && !p.impact ?
@@ -62,11 +62,14 @@ export function createCarry(THREE, legs) {
       // reach envelope. A receding ball needs no extra reach.
       const speed = hypot(forward,lateral)
       const hz = speed / (1.2 + .34*speed)
-      for (let i=0; i<=12; i++) {
+      // Project the runner's observed acceleration as well as the slowing
+      // ball, so the ankle can start moving before the last reach tick.
+      const decel = 1 + .5*clamp(accel,0,8)
+      for (let i=0; i<=6; i++) {
         const t = i/60
         const reach = .46 + .1*p.balance + .07*clamp(speed/8,0,1) +
           .09*abs(cos(2*PI*(p.stride+hz*t)))
-        const gap = hypot(ahead-.1-closing*t-t*t,across+cross*t)-reach
+        const gap = hypot(ahead-.1-closing*t-t*t*decel,across+cross*t)-reach
         if (gap < .002 && closing + 2*t > -.26) {
           amount = smooth((7-i)/6) * smooth((age-.07)/.105)
           break
@@ -121,7 +124,7 @@ export function createCarry(THREE, legs) {
     const angle = clamp(atan2(across-side*.095,Math.max(ahead,.19)),-1,1)
     const x = across - .3*sin(angle)*(1-heel)
     const z = ahead - (.35-.022*smooth(ahead/.5))*cos(angle)*(1-heel) + .17*heel
-    target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,leg.sole+.092,
+    target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,leg.sole+.035+.057*smooth(weight),
       p.pos.z - sin(yaw)*x + cos(yaw)*z)
     leg.pose(target,yaw+angle*(1-heel),0,weight)
     return 0

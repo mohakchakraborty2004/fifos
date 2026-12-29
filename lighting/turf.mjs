@@ -1,21 +1,5 @@
-// Fixed spatial noise. Turf stays identical across replays and graphics settings.
-function grain(x, z) {
-  let n = Math.imul(x, 0x1f123bb5) ^ Math.imul(z, 0x5f356495)
-  n = Math.imul(n ^ (n >>> 16), 0x7feb352d)
-  n = Math.imul(n ^ (n >>> 15), 0x846ca68b)
-  return ((n ^ (n >>> 16)) >>> 0) / 2147483648 - 1
-}
-
-function smooth(t) {
-  return t * t * (3 - 2 * t)
-}
-
-function patch(x, z) {
-  const i = Math.floor(x), j = Math.floor(z)
-  const u = smooth(x - i), v = smooth(z - j)
-  return (1 - v) * ((1 - u) * grain(i, j) + u * grain(i + 1, j))
-    + v * ((1 - u) * grain(i, j + 1) + u * grain(i + 1, j + 1))
-}
+import { grain, patch } from './noise.mjs'
+import { pitchIrradiance } from './environment.mjs'
 
 function texture(THREE, pixels, width, height, anisotropy) {
   const map = new THREE.DataTexture(pixels, width, height)
@@ -62,40 +46,77 @@ function field(THREE, anisotropy) {
   return map
 }
 
-// A four-metre tile of short, leaning blade normals. Trilinear minification
-// averages the signed slopes towards flat at broadcast distances.
+// A seamless 2.56 m detail tile. Lay narrow strokes from dark roots to
+// lighter tips along locally coherent comb directions. RGB holds tangent
+// normals, alpha modulates pigmentation. Mip filtering averages both.
 function blades(THREE, anisotropy) {
   const size = 512
-  const pixels = new Uint8Array(size * size * 4)
-  for (let j = 0, k = 0; j < size; j++) {
-    for (let i = 0; i < size; i++, k += 4) {
-      const lean = grain(i >> 3, j >> 3)
-      const row = j + (i & 3)
-      const stem = grain(i + Math.round(lean * (row & 3) * 0.5), row >> 2)
-      const x = stem * 0.72
-      const y = grain(i, j) * 0.52
-      pixels[k] = Math.round(127.5 * (1 + x))
-      pixels[k + 1] = Math.round(127.5 * (1 + y))
-      pixels[k + 2] = Math.round(127.5 * (1 + Math.sqrt(1 - x * x - y * y)))
-      pixels[k + 3] = Math.round(127.5 + 96 * stem + 30 * grain(i, j))
+  const pixels = new Uint8ClampedArray(size * size * 4)
+  for (let k = 0; k < pixels.length; k += 4) {
+    pixels[k] = pixels[k + 1] = 128
+    pixels[k + 2] = 255
+    pixels[k + 3] = 85
+  }
+  for (let j = 0; j < size; j += 3) {
+    for (let i = 0; i < size; i += 2) {
+      const lean = 0.6 * patch(i / 16, j / 16) + 0.5 * grain(i, j)
+      const length = 6 + Math.round(3 * grain(j, i + 1))
+      const tint = grain(i + 37, j) + 0.42 * patch(i / 11, j / 9)
+      const start = j + Math.round(grain(i, j + 12) * 2)
+      const x = 0.66 * grain(i, j + 7)
+      for (let step = 0; step < length; step++) {
+        const t = step / (length - 1)
+        const y = 0.52 * t - 0.26 + 0.24 * lean
+        const column = i + Math.round(step * lean)
+        const k = 4 * (((start + step) & 511) * size + (column & 511))
+        pixels[k] = 127.5 * (1 + x)
+        pixels[k + 1] = 127.5 * (1 + y)
+        pixels[k + 2] = 127.5 * (1 + Math.sqrt(1 - x * x - y * y))
+        pixels[k + 3] = 115 + 77 * tint + 82 * t
+      }
     }
   }
-  const map = texture(THREE, pixels, size, size, anisotropy)
+  const map = texture(THREE, new Uint8Array(pixels.buffer), size, size, anisotropy)
   map.wrapS = map.wrapT = THREE.RepeatWrapping
   return map
 }
 
+// R = height, G = roughness. Full height at the perimeter seals the seam
+// against the apron. Elsewhere only depress the surface, never cover paint.
+function surface(THREE, anisotropy) {
+  const width = 512, height = 336
+  const pixels = new Uint8Array(width * height * 4)
+  for (let j = 0, k = 0; j < height; j++) {
+    const z = 34 - 68 * j / (height - 1)
+    for (let i = 0; i < width; i++, k += 4) {
+      const x = 105 * i / (width - 1) - 52.5
+      const clumps = patch(x * 0.81, z * 1.17)
+      const cut = Math.tanh(5 * Math.sin(x * Math.PI / 5.25))
+      const wear = Math.max(0, 1 - ((Math.abs(x) - 51) / 3.3) ** 2 - (z / 5) ** 2)
+      const edge = Math.min(1, 52.5 - Math.abs(x), 34 - Math.abs(z))
+      pixels[k] = 255 - edge * (85 + 49 * clumps + 16 * cut + 90 * wear)
+      pixels[k + 1] = 218 + 15 * clumps + 11 * cut - 35 * wear + 10 * grain(i, j)
+      pixels[k + 3] = 255
+    }
+  }
+  return texture(THREE, pixels, width, height, anisotropy)
+}
+
 /** @returns {import('three').MeshStandardMaterial | import('three').MeshBasicMaterial} */
-export function createTurf(THREE, low, anisotropy) {
+export function createTurf(THREE, low, anisotropy, floodlights) {
   const map = field(THREE, anisotropy)
+  const relief = low ? null : surface(THREE, anisotropy)
   // Low has a flat surface under a fixed rig. Match its broadcast colour
   // with a single linear RGB multiplier measured against the lit grass.
   const material = low ? new THREE.MeshBasicMaterial({
     map, color: new THREE.Color(0.81, 0.995, 0.73), toneMapped: false
   }) : new THREE.MeshStandardMaterial({
+    color: new THREE.Color(0.905, 0.905, 0.905),
     map, normalMap: blades(THREE, anisotropy),
     normalScale: new THREE.Vector2(0.52, 0.52),
-    roughness: 0.94
+    roughnessMap: relief,
+    displacementMap: relief, displacementScale: 0.007, displacementBias: -0.007,
+    lightMap: pitchIrradiance(THREE, floodlights)
   })
   // Anchor both maps to metres, independent of apron size, plane rotation
   // and supplied UVs.
@@ -105,7 +126,7 @@ export function createTurf(THREE, low, anisotropy) {
       vec2 turf = (modelMatrix * vec4(position, 1.0)).xz;
       vMapUv = turf / vec2(128.0, 96.0) + 0.5;
       #ifdef USE_NORMALMAP
-        vNormalMapUv = turf / 4.0;
+        vNormalMapUv = turf / 2.56;
       #endif
     `)
     if (low) return

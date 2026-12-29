@@ -286,6 +286,80 @@ test('shootout catches use the +X goal for both teams regardless of period direc
   }
 })
 
+test('the assigned defender can catch a released shootout penalty for either team', () => {
+  for (const team of [0, 1]) {
+    const { live: s, command } = samples()
+    s.tick++
+    s.players.find(p => p.team !== team && p.position === 'GK').red = true
+    s.phase = 'shootout'
+    const eligible = [0, 1].map(t => s.players.filter(p => p.team === t && !p.red).map(p => p.id))
+    s.shootout = { team, attempt: 1, takerId: s.selected[team], eligible }
+    s.restart = { kind: 'penalty', team, pos: { x: 41.5, z: 0 } }
+    const ctx = { dt, commands: {}, contacts: [], touches: [], evidence: [], emit() {} }
+    const { takerId, keeperId } = prepareRestart(s, ctx)
+    const keeper = s.players.find(p => p.id === keeperId)
+    assert.equal(keeper.position, 'DF')
+    ctx.commands[takerId] = { ...command, action: 'shot', held: 0.1, aim: { x: 1, z: 0 }, move: { x: 0, z: 0 } }
+    executeRestart(s, ctx)
+    stepBall(s, ctx)
+    assert.equal(confirmRestart(s, ctx), true)
+    assert.equal(s.restart, null)
+
+    // B02 still requires a swept glove contact after placement state is cleared.
+    const glove = contact({ kind: 'catch', team: keeper.team, playerId: keeper.id,
+      pos: v(52.08, 0.125, 0.11), radius: 0.125, impulse: undefined, save: true })
+    for (let i = 0; i < 60 && !s.ball.heldBy && s.ball.pos.x < 52.5; i++) tick(s, [glove])
+    assert.equal(s.ball.heldBy, keeperId)
+    assert.equal(s.lastTouch.playerId, keeperId)
+    assert.equal(s.lastTouch.kind, 'catch')
+    assert.equal(s.events.filter(e => e.type === 'save').length, 1)
+    assert.equal(keeper.position, 'DF')
+  }
+})
+
+test('a stand-in catch requires the active defender, actual reach and legal ball position', () => {
+  const { live } = samples()
+  const [keeper, stand, field] = live.players.filter(p => p.team === 1)
+  const attacker = live.players.find(p => p.team === 0 && p.position === 'GK')
+  keeper.red = true
+  const eligible = [0, 1].map(t => live.players.filter(p => p.team === t && !p.red).map(p => p.id))
+  live.phase = 'shootout'
+  live.shootout = { team: 0, attempt: 1, eligible }
+
+  function attempt(player, { x = 52, reach = 0, team = player.team } = {}) {
+    const s = structuredClone(live)
+    s.ball = state(v(x, 1)).ball
+    const glove = contact({ kind: 'catch', team, playerId: player.id, pos: v(x + reach, 1), impulse: undefined })
+    const { touches } = tick(s, [glove])
+    assert.equal(touches.length, Number(!!s.ball.heldBy))
+    assert.equal(s.events.length, touches.length)
+    return s.ball.heldBy
+  }
+  assert.equal(attempt(stand), stand.id)
+  for (const other of [keeper, field, attacker, { id: 'absent', team: 1 }]) assert.equal(attempt(other), null)
+  for (const invalid of [{ team: 0 }, { x: -52 }, { x: 52.62 }, { x: 35.8 }, { reach: 1 }]) {
+    assert.equal(attempt(stand, invalid), null)
+  }
+  eligible[1] = eligible[1].filter(id => id !== stand.id)
+  assert.equal(attempt(stand), null)
+  assert.equal(attempt(field), field.id)
+
+  live.phase = 'live'
+  live.shootout = null
+  assert.equal(attempt(stand), stand.id)
+  live.personnel = [{ injuries: [] }, { injuries: [{ playerId: stand.id, clearedTick: null }] }]
+  assert.equal(attempt(stand), null)
+  assert.equal(attempt(field), field.id)
+  live.personnel[1].injuries[0].clearedTick = live.tick
+  assert.equal(attempt(stand), stand.id)
+
+  // A natural keeper entering for an outfielder supersedes the earlier assignment.
+  const reserve = { ...keeper, id: 'reserve', red: false }
+  live.players.splice(live.players.indexOf(field), 1, reserve)
+  assert.equal(attempt(stand), null)
+  assert.equal(attempt(reserve), reserve.id)
+})
+
 test('keeper deflections preserve save kind and never attach', () => {
   for (const kind of ['parry', 'tip', 'punch']) {
     const s = state(v(0, 1))

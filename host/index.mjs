@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { createMatch } from './match.mjs'
-import { check, limiter, parse, Rejection, settingsPatch, tactics } from './protocol.mjs'
+import { check, elapsedMs, limiter, parse, Rejection, settingsPatch, tactics } from './protocol.mjs'
 
 const defaults = { halfSeconds: 360, knockout: false, weather: 'dry', stadium: 'Harbour' }
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
@@ -102,11 +102,12 @@ function resetVotes(room) {
  * @param {Function} deps.createDirectory
  * @param {{encodeSnapshot:Function}} deps.codec
  * @param {object} [deps.recovery]
- * @param {{testMode?:boolean,onStepMs?:(durationMs:number)=>void}} [deps.options]
+ * @param {{testMode?:boolean,onStepMs?:(durationMs:number)=>void,monotonicNow?:()=>number}} [deps.options]
  * @returns {{close:()=>void,rooms:Map}} Server-local rooms, never exposed as a listing.
  */
 export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, createDirectory,
   codec, options = {} }) {
+  const { monotonicNow = elapsedMs } = options
   const directory = createDirectory({ now: () => Date.now(), ttlMs: 900_000, graceMs })
   const rooms = new Map()
   const tokens = new Map()
@@ -197,7 +198,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     try {
       room.match = createMatch({
         config: { ...room.config, room: publicRoom(room) },
-        seats: room.seats, simulation, createLoop, codec, send,
+        seats: room.seats, simulation, createLoop, codec, send, monotonicNow,
         onStepMs: qa(room) ? options.onStepMs : undefined,
         changed(phase) {
           room.phase = phase
@@ -269,10 +270,10 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     if (!p) {
       let source = sources.get(client.address)
       if (!source) {
-        source = { limit: limiter(5, 12) }
+        source = { limit: limiter(5, 12, monotonicNow) }
         sources.set(client.address, source)
       }
-      source.used = Date.now()
+      source.used = monotonicNow()
       source.limit()
       return reserve(client, msg)
     }
@@ -421,14 +422,15 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
         reset(room)
       }
     }
-    for (const [address, entry] of sources) if (now - entry.used > 10_000) sources.delete(address)
+    const elapsed = monotonicNow()
+    for (const [address, entry] of sources) if (elapsed - entry.used > 10_000) sources.delete(address)
   }
 
   function connection(socket, request) {
     const address = request?.socket?.remoteAddress
     const client = { socket, address, local: loopback.has(address), player: null, stopHeartbeat: heartbeat(socket) }
     clients.set(socket, client)
-    const limit = limiter(100, 120)
+    const limit = limiter(100, 120, monotonicNow)
     function message(data, binary) {
       if (socket.readyState !== 1) return
       try {

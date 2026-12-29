@@ -7,6 +7,11 @@ const routes = {
   fall: {cut:98,defender:'VGR-ven'},
   loss: {dir:-1,cut:124,angle:1.8,release:157,aim:-.63,defender:'VGR-ven'}
 }
+// Shift only the change of direction and its sprint. The pass, shot charge,
+// release, assist, seed and all ticks outside the affected range stay fixed.
+for (const name of ['loss','outside']) {
+  routes[name+'-late'] = {...routes[name],cut:routes[name].cut+2}
+}
 
 function controls(s,{dir,cut,angle,release,aim}) {
   const t = s.tick+1
@@ -32,7 +37,7 @@ function controls(s,{dir,cut,angle,release,aim}) {
 
 /** One-seat practice, all 22 players. Observe the mutable state synchronously.
  * @param {number} seed
- * @param {'inside'|'outside'|'loss'|'fall'} route
+ * @param {'inside'|'outside'|'loss'|'fall'|'loss-late'|'outside-late'} route
  * @param {(command:object,state:object)=>void} [record]
  */
 export async function playDuel(seed=42,route='inside',record) {

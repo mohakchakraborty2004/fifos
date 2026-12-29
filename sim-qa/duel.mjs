@@ -7,7 +7,7 @@ import {createViews} from './skins.mjs'
 import {bootGeometry} from './boot-contacts.mjs'
 import {measure,skin} from './slide.mjs'
 import {distribution,soleProbe,stances} from './stance.mjs'
-import {check,dt,radius,same} from './support.mjs'
+import {check,radius,same} from './support.mjs'
 
 const sides = ['L','R'], levels = ['close','broadcast']
 const deg = 180/Math.PI
@@ -71,6 +71,13 @@ function track(views,player) {
 function summarize(rows) {
   const report = {samples:rows.length}
   if (!rows.length) return report
+  // Compare displayed samples. A step at 30 Hz spans two simulation ticks.
+  report.peaks = {}
+  for (const field of ['ankleMm','hipMm','hipVerticalMm','angleRad']) {
+    for (const {jointStep:step} of rows) {
+      if (step[field]>(report.peaks[field]?.[field]??-1)) report.peaks[field]=step
+    }
+  }
   for (const k of ['hipsY','hipsYaw','twist','forwardLean','sideLean']) report[k]=range(rows.map(r=>r[k]))
   for (const level of levels) {
     const feet = {}
@@ -99,7 +106,7 @@ function summarize(rows) {
   return report
 }
 
-function scan(states,scenario,hz,replay,geometry) {
+function scan(states,scenario,hz,replay,geometry,phase) {
   const views = createViews()
   const lens = views.camera.clone()
   const pitchside = createPitchside(THREE,lens)
@@ -135,7 +142,9 @@ function scan(states,scenario,hz,replay,geometry) {
   try {
     if (!replay) {
       // The local client sees the mutable practice state at the native tick.
-      for (let frame=hz===120?2:1;frame<=204*hz/60;frame++) draw(states[Math.floor(frame*60/hz)],1/hz)
+      const offset = phase==='odd' ? 1 : 0
+      for (let frame=hz===120?2:1;frame<=204*hz/60;frame++)
+        draw(states[Math.floor(frame*60/hz)-offset],1/hz)
     } else {
       // Local confirm() records every third tick. C16 advances skipped
       // confirmed snapshots before drawing the returned frame on this RAF.
@@ -155,7 +164,7 @@ function scan(states,scenario,hz,replay,geometry) {
       }
     }
     check(frames.length>1,'measurable duel',drawn)
-    return {hz,mode:replay?'pitchside':'live',drawn,warmed,frames,
+    return {hz,phase,mode:replay?'pitchside':'live',drawn,warmed,frames,
       players:Object.fromEntries(ids.map((id,i)=>[id,summarize(frames.map(f=>f.players[i]).filter(Boolean))])),
       crossings:geometry?crossings:null}
   } finally {
@@ -166,13 +175,16 @@ function scan(states,scenario,hz,replay,geometry) {
 }
 
 /** Measure both B10 levels. Expensive player triangle scans are opt-in. */
-export async function scanDuel(seed,route,{rates=[30,60,120],geometry=false}={}) {
+export async function scanDuel(seed,route,{rates=[30,60,120],geometry=false,phase='even'}={}) {
+  check(['even','odd','both'].includes(phase),'30 Hz live draw phase',phase)
   const states = []
   const scenario = await playDuel(seed,route,(_,s)=>{states[s.tick]=structuredClone(s)})
   const tracks = []
   for (const hz of rates) {
     check([30,60,120].includes(hz),'supported FPS',hz)
-    tracks.push(scan(states,scenario,hz,null,geometry))
+    // C16 has its own presentation clock. Only live 30 Hz has two offsets.
+    const phases = hz!==30 ? [undefined] : phase==='both' ? ['even','odd'] : [phase]
+    for (const offset of phases) tracks.push(scan(states,scenario,hz,null,geometry,offset))
     if (scenario.events.some(e=>e.type==='goal'))
       tracks.push(scan(states,scenario,hz,createReplay({seat:0,send:()=>{}}),geometry))
   }

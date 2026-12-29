@@ -618,3 +618,46 @@ zero detected crossings. At slide onset the largest joint rotation
 increased from 0.384 to 1.008 rad. At fall onset it rose from 0.249 to
 0.752 rad. The new peaks warrant a transition fix. These headless pose
 checks do not measure shader quality, visual readability or GPU speed.
+
+### Live draw phase and delayed cuts
+
+Use seed 42. The original routes and the default even draw phase stay
+unchanged. Select either phase with `--phase odd` or `--phase even`.
+The two phases have independent pose histories. C16 retains its own clock
+and runs once per requested rate when there is a goal.
+
+```sh
+node sim-qa/duel-report.mjs loss --hz 30 --phase both --check-slip
+node sim-qa/duel-report.mjs loss-late --hz 60
+node sim-qa/duel-report.mjs outside-late --phase both --geometry
+node --test --test-name-pattern 'D02 duel ' tests/D02.test.mjs
+```
+
+The same options work in JS, e.g.
+`await inspectDuel(42,'loss-late',{rates:[30,60],phase:'both'})`.
+`playDuel` accepts both delayed names. The cut and its sprint start two
+ticks later. This copies only move and sprint from t−2 during 124–146
+for loss or 128–150 for outside. All remaining fields, including strike
+timing, stay identical. The tests verify those inputs, the named foot,
+the samples included in each window and the presence of measurements.
+They print diagnostic values for each revision. Use the slip gate on
+the individual route to check the target. A pooled p95 can hide one bad
+window. Inspect the reported worst sample as well.
+
+Flat counts include each upright draw with both heel and forefoot at
+most 5 mm above ground, separately per foot. Loaded counts retain only
+multi-sample non-pivot windows. `vertexMm` tracks the greatest horizontal
+motion of any fixed patch vertex from the start. `stepMm` compares the
+same vertex on consecutive samples and identifies the worst tick pair.
+The original centroid p95 gate is unchanged. For the per-frame positions,
+joint steps, air windows and contact gaps add `--json`. A 30 Hz draw spans
+two ticks. A skipped strike has no measured impact on that draw phase.
+
+On `afa2dc1` with C06 `a429d0d`, the first command exits 1. In loss,
+Ven's right sole shifts 199.14 mm between odd draws 139 and 141 while
+both patches stay loaded. The even phase misses that shift. In loss-late
+the left ankle moves 774.06 mm at 151–152 and the L pass at 169 misses
+by 47.54 / 49.12 mm close / broadcast. In outside-late, the R shot at
+157 misses by 203.59 / 203.61 mm at 60 Hz. In the original outside
+route the 117 impact is within 5.04 mm on both meshes, while the ball
+at tick end overlaps by 68.28 / 67.31 mm.

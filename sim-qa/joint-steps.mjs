@@ -14,6 +14,12 @@ export function jointSteps() {
       if (!previous) continue
       const angle = q.angleTo(previous[name].q)
       const distance = 1000*p.distanceTo(previous[name].p)
+      if (name==='hips') {
+        step.hipMm = distance
+        step.hipVerticalMm = Math.abs(p.y-previous[name].p.y)*1000
+      }
+      if (name.endsWith('Foot') && distance>=(step.ankleMm??0))
+        Object.assign(step,{ankleMm:distance,ankle:name})
       if (angle>step.angleRad) Object.assign(step,{angleRad:angle,rotated:name})
       if (distance>step.distanceMm) Object.assign(step,{distanceMm:distance,moved:name})
     }

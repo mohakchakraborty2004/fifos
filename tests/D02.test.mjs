@@ -299,3 +299,59 @@ test('D02 fall follows player-first foul and dismissal, with official restart',{
   assert.ok(live.frames.filter(f=>f.tick>=120).every(f=>f.players[1]===null))
   assert.ok(live.players[s.attacker].hipsY[0]<.28)
 })
+
+test('D02 duel loss both 30 Hz phases count every loaded sample',{skip:pending},async t => {
+  const {inspectDuel} = await import('../sim-qa/index.mjs')
+  const {tracks} = await inspectDuel(42,'loss',{rates:[30],phase:'both'})
+  assert.deepEqual(tracks.map(track=>track.phase),['even','odd'])
+  for (const {phase,drawn,players,frames} of tracks) {
+    assert.deepEqual(drawn,Array.from({length:102},(_,i)=>2*i+(phase==='odd'?1:2)))
+    for (const [slot,id] of ['CBA-orl','VGR-ven'].entries()) for (const level of ['close','broadcast']) {
+      const player = players[id][level]
+      for (const side of ['L','R']) {
+        const {windows,flatSamples,loadedSamples,vertices} = player[side]
+        const flat = frames.map(f=>f.players[slot][level][side])
+          .filter(s=>Math.max(s.heel.minMm,s.fore.minMm)<=5)
+        assert.equal(flatSamples,flat.length)
+        assert.equal(windows.reduce((n,w)=>n+w.samples,0),flatSamples)
+        assert.ok(loadedSamples>0 && loadedSamples<=flatSamples)
+        const eligible = windows.filter(w=>w.type==='loaded')
+        assert.equal(loadedSamples,eligible.reduce((n,w)=>n+w.samples,0))
+        const worst = eligible.reduce((a,b)=>a.vertexMm>b.vertexMm?a:b)
+        assert.equal(worst.vertexMm,vertices.max)
+        assert.ok(Number.isFinite(vertices.p95) && worst.vertexMm+1e-8>=worst.slipMm)
+        t.diagnostic(JSON.stringify({phase,id,level,side,flatSamples,loadedSamples,vertices,worst}))
+      }
+    }
+  }
+})
+
+for (const [route,id,tick,foot,kind] of [
+  ['loss','VGR-ven',169,'L','pass'],['outside','CBA-orl',157,'R','shot']
+]) test('D02 duel '+route+'-late two-tick cut delay',{skip:pending},async t=>{
+  const {playDuel,inspectDuel} = await import('../sim-qa/index.mjs')
+  const commands = []
+  const original = await playDuel(42,route,c=>{commands[c.tick]=structuredClone(c)})
+  const late = route+'-late'
+  await playDuel(42,late,c=>{
+    const i = c.tick
+    const source = commands[i>=original.cut && i<=original.cut+22 ? i-2 : i]
+    assert.deepEqual(c,{...commands[i],move:source.move,sprint:source.sprint})
+  })
+  const {tracks} = await inspectDuel(42,late,{rates:[30,60],phase:'both'})
+  for (const {phase,hz,mode,players} of tracks) {
+    if (mode!=='live') continue
+    const {peaks,close,broadcast} = players[id]
+    assert.ok(Number.isFinite(peaks.ankleMm.ankleMm) && peaks.ankleMm.from<peaks.ankleMm.tick)
+    for (const level of [close,broadcast]) {
+      const hit = level.contacts.find(c=>c.tick===tick)
+      if (phase==='even') assert.equal(hit,undefined)
+      else {
+        assert.ok(hit?.named && hit.foot===foot && hit.kind===kind)
+        assert.ok(Number.isFinite(hit.impactGapMm) && Number.isFinite(hit.endGapMm))
+      }
+    }
+    t.diagnostic(JSON.stringify({phase,hz,id,ankle:peaks.ankleMm,rotation:peaks.angleRad,
+      contacts:[close,broadcast].map(l=>l.contacts.find(c=>c.tick===tick))}))
+  }
+})

@@ -1,3 +1,5 @@
+import { createFlight } from './flight.mjs'
+
 /** @typedef {import('../contracts/index.mjs').State} State */
 /** @typedef {import('../contracts/index.mjs').Player} Player */
 /** @typedef {{pos:Vector, vel:Vector}} Body */
@@ -46,7 +48,8 @@ function interpolatePlayer(out, a, b, weight) {
  * The server can pause. Never run beyond the newest observed position.
  */
 export function createBuffer() {
-  /** @type {{state:Pick<State,'tick'|'players'|'ball'|'lastTouch'>,time:number,serverTime:number,arrival:number}[]} */
+  const flight = createFlight()
+  /** @type {{state:Pick<State,'tick'|'players'|'ball'|'lastTouch'> & {weather?:string},time:number,serverTime:number,arrival:number}[]} */
   const frames = []
   /** @type {Map<string,number>} First usable pose after a per-player cut. */
   const starts = new Map()
@@ -64,9 +67,11 @@ export function createBuffer() {
       // A shared pause or suspended tab breaks the previous clock mapping.
       frames.length = 0
       starts.clear()
+      flight.reset()
       offset = Infinity
       jitter = 0
     } else if (prev) {
+      if (selected !== state.selected[seat]) flight.reset()
       // A former local player must not rewind to a pre-switch position.
       // Match C06's 1.8 m placement cut without disturbing unrelated tracks.
       for (const p of state.players) {
@@ -88,7 +93,8 @@ export function createBuffer() {
     offset = Math.min(offset + 1, arrival - time)
     const { tick, players, ball, lastTouch } = state
     selected = state.selected[seat]
-    frames.push({ state: { tick, players, ball, lastTouch }, time, serverTime, arrival })
+    const weather = state.phase === 'live' && !state.restart ? state.settings?.weather : undefined
+    frames.push({ state: { tick, players, ball, lastTouch, weather }, time, serverTime, arrival })
     if (frames.length > MAX_FRAMES) frames.shift()
     for (const [id, start] of starts) if (start <= frames[0].time) starts.delete(id)
   }
@@ -130,7 +136,9 @@ export function createBuffer() {
     // Show an official contact immediately. Do not rewind the ball across it
     // when the rest of the delayed scene catches up.
     if (a.time >= ballStart) {
-      interpolateBody(out.ball, a.state.ball, b.state.ball, weight)
+      if (!flight.apply(a.state, b.state, poseTick, out)) {
+        interpolateBody(out.ball, a.state.ball, b.state.ball, weight)
+      }
       return poseTick
     }
     const contact = frames.find(f => f.time === ballStart)

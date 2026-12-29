@@ -19,11 +19,11 @@ const validTick = tick => Number.isSafeInteger(tick) && tick >= 0
 /** @param {unknown} id @returns {id is string} */
 const validId = id => typeof id === 'string' && id.length > 0
 
-// The shared movement step only reads dt. Run it on a private player copy,
-// never the server baseline or the ball.
-/** @param {Player} player @param {Command} command */
-function advance(player, command) {
-  movePlayer(player, command, /** @type {import('../contracts/index.mjs').Context} */ ({ dt: 1 / 60 }))
+// As on the host, use the consumption tick. Several wire commands can have
+// the same tick. The baseline already includes any impulse applied by C05.
+/** @param {Player} player @param {Command} command @param {number} tick */
+function advance(player, command, tick) {
+  movePlayer(player, command, { dt: 1 / 60, tick })
 }
 
 /** @param {State|null} a @param {State} b */
@@ -119,7 +119,9 @@ export function createSync({
   /** @param {State} state @param {number} time */
   function reconcile(state, time) {
     const player = state.players.find(p => p.id === state.selected[seat] && p.team === seat)
-    if (!player || player.red || player.recovery > 0 || state.phase !== 'live') {
+    // B03 advances skid and braking while its recovery lock suppresses steering.
+    if (!player || player.red || state.phase !== 'live' ||
+        (player.recovery > 0 && !('impact' in player && player.impact))) {
       clearPrediction()
       return
     }
@@ -131,9 +133,10 @@ export function createSync({
     // Neither timeout nor an uncorrelated error advances the ACK.
     while (pending.length && (pending[0].command.seq <= ack ||
         time - pending[0].sentAt >= MAX_REPLAY_MS)) pending.shift()
-    if (kick && kick.seq <= ack) kick = null
+    if (kick && (kick.seq <= ack || player.recovery > 0)) kick = null
     prediction = structuredClone(player)
-    for (const { command } of pending) advance(prediction, command)
+    let tick = state.tick
+    for (const { command } of pending) advance(prediction, command, ++tick)
     if (before) {
       const x = before.x - prediction.pos.x
       const z = before.z - prediction.pos.z
@@ -234,8 +237,9 @@ export function createSync({
     if (prediction && pending.length < MAX_PENDING) {
       const sentAt = now()
       pending.push({ command: structuredClone(command), sentAt })
-      advance(prediction, command)
-      if (KICKS.has(command.action) && command.edge !== 'hold') {
+      const recovering = prediction.recovery > 0
+      advance(prediction, command, latest.tick + pending.length)
+      if (!recovering && KICKS.has(command.action) && command.edge !== 'hold') {
         kick = { seq: command.seq, action: command.action, edge: command.edge, start: sentAt }
       } else if (command.action === 'cancel') kick = null
     }
@@ -256,6 +260,8 @@ export function createSync({
     out.events.sort((a, b) => a.tick - b.tick)
     buffer.apply(out, seat, nowMs)
     if (prediction) {
+      // Only overlay motion. Even if B03 expired the private impact, C06
+      // needs the authoritative impact and presentation tick together.
       const player = out.players.find(p => p.id === out.selected[seat])
       if (!player) return out
       player.pos = displayedPosition(prediction, nowMs)

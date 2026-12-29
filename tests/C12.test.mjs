@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createMatch, stepMatch, recordInjury } from '../match/index.mjs'
 import { clubs } from '../roster/index.mjs'
 import { stepBall } from '../ball/index.mjs'
+import { evaluateFouls } from '../discipline/index.mjs'
 import { decide } from '../referee/index.mjs'
 import { prepareRestart, executeRestart, confirmRestart, signalDelay } from '../restarts/index.mjs'
 
@@ -29,7 +30,7 @@ function state(kind,team=0,pos={x:23,z:-3}) {
 
 function frame(s) {
   s.tick++
-  const ctx = {dt:1/60,commands:{},contacts:[],touches:[],evidence:[],prevBall:{...s.ball.pos},
+  const ctx = {dt:1/60,disciplineEnabled:true,commands:{},contacts:[],touches:[],evidence:[],prevBall:{...s.ball.pos},
     path:[],clubs,rng:()=>0.5,emit(type,data) {
       const event = {id:s.matchId+':'+s.events.length,tick:s.tick,type,...data}
       s.events.push(event)
@@ -128,7 +129,8 @@ for (const kind of ['throw','goalKick']) {
     s.settings.halfSeconds = 15
     let ctx = frame(s)
     executeRestart(s,ctx)
-    assert.equal(s.restart.countdown,undefined)
+    assert.equal(evaluateFouls(s,ctx),null)
+    assert.equal(s.discipline.countdown,null)
     ctx = frame(s)
     assert.equal(signalDelay(s,ctx),true)
     const start = s.tick
@@ -138,8 +140,10 @@ for (const kind of ['throw','goalKick']) {
       executeRestart(s,ctx)
       stepBall(s,ctx)
       confirmRestart(s,ctx)
-      stepMatch(s,decide(s,ctx),ctx)
-      assert.equal(s.restart.countdown,5-Math.floor(i/60))
+      const foul = evaluateFouls(s,ctx)
+      assert.equal(foul,null)
+      stepMatch(s,decide(s,ctx,null,foul),ctx)
+      assert.deepEqual(s.discipline.countdown,{kind,team:1,seconds:5-Math.floor(i/60)})
       assert.equal(s.restart.team,1)
     }
     ctx = frame(s)
@@ -150,10 +154,19 @@ for (const kind of ['throw','goalKick']) {
     assert.equal(s.clock,900)
     assert.equal(s.added,900)
     assert.equal(s.events.filter(e=>e.reason === 'unfairDelay').length,1)
+    stepBall(s,ctx)
+    assert.equal(confirmRestart(s,ctx),false)
+    const foul = evaluateFouls(s,ctx)
+    assert.equal(foul.reason,'restart delay')
+    assert.equal(s.discipline.countdown,null)
+    assert.equal(s.restart.team,1)
+    const decision = decide(s,ctx,null,foul)
+    assert.equal(decision?.type,'restart')
+    stepMatch(s,decision,ctx)
     assert.equal(s.restart.team,0)
     assert.equal(s.restart.kind,kind === 'throw' ? 'throw' : 'corner')
-    assert.deepEqual(s.restart.pos,kind === 'throw' ? {x:49,z:-34} : {x:52,z:-33.5})
     ctx = frame(s)
+    assert.deepEqual(s.restart.pos,kind === 'throw' ? {x:49,z:-34} : {x:52,z:-33.5})
     input(s,ctx)
     executeRestart(s,ctx)
     stepBall(s,ctx)
@@ -165,15 +178,19 @@ for (const kind of ['throw','goalKick']) {
     const s = state(kind)
     executeRestart(s,frame(s))
     s.tick += 479
-    executeRestart(s,frame(s))
-    assert.equal(s.restart.countdown,5)
+    const signal = frame(s)
+    executeRestart(s,signal)
+    assert.equal(evaluateFouls(s,signal),null)
+    assert.equal(s.discipline.countdown.seconds,5)
     s.tick += 298
     const ctx = frame(s)
     input(s,ctx)
     executeRestart(s,ctx)
-    assert.equal(s.restart.countdown,1)
+    assert.equal(s.restart.taking,true)
     stepBall(s,ctx)
     assert.equal(confirmRestart(s,ctx),true)
+    assert.equal(evaluateFouls(s,ctx),null)
+    assert.equal(s.discipline.countdown,null)
   })
 }
 
@@ -356,8 +373,17 @@ function shoot(s,interfere,goal) {
   assert.equal(confirmRestart(s,ctx),!interfere)
   assert.equal(s.phase,'shootout')
   assert.deepEqual(s.shootout,snapshot)
-  assert.equal(decide(s,ctx),null)
-  stepMatch(s,null,ctx)
+  if (interfere) {
+    assert.deepEqual(ctx.evidence,[{type:'penaltyRetake',reason:'encroachment',t:0,playerId:keeperId}])
+  } else assert.deepEqual(ctx.evidence,[])
+  const ruling = decide(s,ctx,null,evaluateFouls(s,ctx))
+  if (interfere) {
+    assert.equal(ruling?.restart?.kind,'penalty')
+    assert.equal(ruling.restart.takerId,takerId)
+    assert.equal(ruling.restart.team,team)
+  }
+  else assert.equal(ruling,null)
+  stepMatch(s,ruling,ctx)
   if (interfere) return
   // Follow B02's actual flight until C11 resolves the attempt.
   for (let i=0;i<120;i++) {
@@ -379,28 +405,44 @@ function shoot(s,interfere,goal) {
   assert.fail('C11 did not resolve the kick')
 }
 
+function tiedAfterExtraTime() {
+  const s = state('kickoff')
+  s.phase = 'live'
+  s.restart = null
+  s.period = 4
+  s.clock = 900
+  s.score = [2,2]
+  s.attack = [-1,1]
+  stepMatch(s,null,frame(s))
+  assert.equal(s.phase,'shootout')
+  return s
+}
+
+test('C10 and C11 preserve the current shoot-out attempt on confirmed interference',()=>{
+  const s = tiedAfterExtraTime()
+  shoot(s,false,true)
+  const {takerId} = s.shootout
+  assert.equal(s.lastRestart.team,0)
+  assert.equal(s.restart.team,1)
+  shoot(s,true,false)
+  assert.equal(s.restart.takerId,takerId)
+  assert.equal(s.shootout.attempt,2)
+  assert.equal(s.shootout.kicks.length,1)
+  assert.deepEqual(s.shootout.score,[1,0])
+  shoot(s,false,true)
+  assert.equal(s.shootout.kicks.length,2)
+  assert.equal(s.shootout.kicks[1].playerId,takerId)
+  assert.deepEqual(s.shootout.score,[1,1])
+})
+
 for (const length of [6,24]) {
-  test('B12 and C11 complete a '+length+'-kick shoot-out with a retake at +X',()=>{
-    const s = state('kickoff')
-    s.phase = 'live'
-    s.restart = null
-    s.period = 4
-    s.clock = 900
-    s.score = [2,2]
-    s.attack = [-1,1]
-    stepMatch(s,null,frame(s))
-    assert.equal(s.phase,'shootout')
+  test('B12 and C11 complete a '+length+'-kick shoot-out at +X',()=>{
+    const s = tiedAfterExtraTime()
     for (let attempt=1;attempt<=length;attempt++) {
       const team = (attempt-1)%2
-      const {takerId} = s.shootout
       assert.equal(s.shootout.team,team)
       assert.equal(s.shootout.attempt,attempt)
       assert.equal(s.shootout.kicks.length,attempt-1)
-      if (attempt===2) {
-        shoot(s,true,false)
-        assert.equal(s.restart.takerId,takerId)
-        assert.equal(s.shootout.attempt,2)
-      }
       shoot(s,false,team===0 || (length===24 && attempt<length))
       assert.deepEqual(s.score,[2,2])
     }
@@ -524,4 +566,76 @@ test('the drop receiver cannot offer C04 a strike during the fall',()=>{
   }
   assert.equal(s.phase,'live')
   assert.equal(s.lastTouch,null)
+})
+
+test('C12 preserves pending advantage, and projection alone never reports encroachment',()=>{
+  const s = state('penalty')
+  const pending = {team:0,tick:0,t:0,shot:false}
+  s.advantage = pending
+  const ctx = frame(s)
+  assert.equal(s.advantage,pending)
+  const keeper = s.players.find(p=>p.id === s.restart.keeperId)
+  keeper.pos = {...s.restart.pos}
+  input(s,ctx,'shot')
+  executeRestart(s,ctx)
+  stepBall(s,ctx)
+  assert.equal(confirmRestart(s,ctx),true)
+  assert.deepEqual(ctx.evidence,[])
+})
+
+test('only one retake report for an early defender touch on a pending penalty',()=>{
+  const s = state('penalty')
+  s.lastRestart = {kind:'penalty',team:1,takerId:clubs[1].xi[9],pos:{x:-41.5,z:0},
+    tick:0,t:0,otherTouched:false}
+  const previous = copy(s.lastRestart)
+  const ctx = frame(s)
+  const {keeperId,takerId} = s.restart
+  input(s,ctx,'shot')
+  const c = executeRestart(s,ctx)
+  ctx.contacts[0] = {...c,team:1,playerId:keeperId}
+  stepBall(s,ctx)
+  assert.equal(confirmRestart(s,ctx),false)
+  assert.equal(confirmRestart(s,ctx),false)
+  assert.equal(s.restart.takerId,takerId)
+  assert.deepEqual(ctx.evidence,[{type:'penaltyRetake',reason:'encroachment',t:0,playerId:keeperId}])
+  assert.deepEqual(s.lastRestart,previous)
+  const decision = decide(s,ctx,null,evaluateFouls(s,ctx))
+  assert.equal(decision?.restart?.kind,'penalty')
+  assert.equal(decision.restart.team,0)
+  assert.equal(decision.restart.takerId,takerId)
+  stepMatch(s,decision,ctx)
+  frame(s)
+  assert.deepEqual(s.restart.pos,{x:41.5,z:0})
+  assert.equal(s.restart.takerId,takerId)
+  assert.deepEqual(s.score,[0,0])
+})
+
+test('a fresh same-side throw cannot inherit the last award’s delay',()=>{
+  const s = state('throw')
+  const ctx = frame(s)
+  signalDelay(s,ctx)
+  evaluateFouls(s,ctx)
+  assert.ok(s.discipline.delay)
+  s.restart = {kind:'throw',team:0,pos:{x:12,z:34}}
+  const fresh = frame(s)
+  executeRestart(s,fresh)
+  assert.equal(evaluateFouls(s,fresh),null)
+  assert.equal(s.discipline.delay,null)
+  assert.equal(s.discipline.countdown,null)
+})
+
+test('delivery on the automatic signal tick wins before a delay is signalled',()=>{
+  const s = state('throw')
+  executeRestart(s,frame(s))
+  s.tick += 479
+  const ctx = frame(s)
+  input(s,ctx)
+  executeRestart(s,ctx)
+  assert.equal(s.restart.taking,true)
+  assert.equal(signalDelay(s,ctx),false)
+  assert.deepEqual(ctx.evidence,[])
+  stepBall(s,ctx)
+  assert.equal(confirmRestart(s,ctx),true)
+  assert.equal(evaluateFouls(s,ctx),null)
+  assert.equal(s.discipline.countdown,null)
 })

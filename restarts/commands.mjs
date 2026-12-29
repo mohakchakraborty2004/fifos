@@ -71,7 +71,7 @@ export function keeperInput(s,r,ctx) {
 // taking restarts. Complete that AI turn only with full outfield coverage and
 // no command (even neutral), charge or referee delay signal for this keeper.
 function keeperFallback(s,r,sign,ctx) {
-  if (s.tick-r.preparedTick < 60 || r.charge || r.delayTick != null) return null
+  if (s.tick-r.preparedTick < 60 || r.charge || r.delaySignalled) return null
   const side = s.players.filter(p => p.team === r.team && !p.red)
   if (!side.some(p => p.id === r.takerId && p.position === 'GK')) return null
   const field = side.filter(p => p.position !== 'GK')

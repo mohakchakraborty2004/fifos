@@ -6,6 +6,7 @@ const defaults = { halfSeconds: 360, knockout: false, weather: 'dry', stadium: '
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const graceMs = 45_000
 const heartbeatMs = 10_000
+const receiptEchoIntervalMs = 250
 const directoryErrors = new Set(['INVALID_CODE', 'ROOM_EXPIRED', 'ROOM_FULL', 'INVALID_NICKNAME',
   'INVALID_TOKEN', 'ALREADY_CONNECTED', 'RATE_LIMITED'])
 
@@ -125,6 +126,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
   }
 
   function welcome(p, retryToken) {
+    p.lastReceipt = null
     // Both keys follow the owner object across seat changes. A retry proves
     // which key reached the client, so keep only that one as predecessor.
     if (retryToken || !p.pendingResume) {
@@ -305,11 +307,16 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     const { match, phase } = room
     const active = match && phase !== 'fulltime' && phase !== 'forfeit'
     switch (msg.type) {
-      case 'resumed':
+      case 'resumed': {
         check(typeof msg.resumeId === 'string' && msg.resumeId.length === 36)
-        if (p.socket !== client.socket || p.pendingResume?.id !== msg.resumeId) return
-        retirePrevious(p)
+        if (p.socket !== client.socket) return
+        const now = monotonicNow()
+        // A lost confirmation can be echoed again without repeating the handoff.
+        if (p.pendingResume?.id === msg.resumeId) retirePrevious(p)
+        else if (p.lastReceipt?.id !== msg.resumeId || now < p.lastReceipt.nextEcho) return
+        p.lastReceipt = { id: msg.resumeId, nextEcho: now + receiptEchoIntervalMs }
         return send(client.socket, { v: 1, type: 'resumed', resumeId: msg.resumeId })
+      }
       case 'settings': case 'choose': case 'swap': case 'ready':
         return configure(room, p, msg)
       case 'loaded':
@@ -378,6 +385,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
 
   function detach(p) {
     if (p.socket) clients.get(p.socket).player = null
+    p.lastReceipt = null
     p.socket = null
   }
 

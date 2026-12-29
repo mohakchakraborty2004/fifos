@@ -890,7 +890,8 @@ for (const transition of ['swap', 'rematch']) {
   test(`WS: both owners recover after lost ${transition} welcomes`, { timeout: 5000 }, async t => {
     const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/ws' })
     t.after(() => wss.close())
-    const { host, loops, simulation } = setup(t, {}, wss)
+    let elapsed = 0
+    const { host, loops, simulation } = setup(t, { monotonicNow: () => elapsed }, wss)
     await once(wss, 'listening')
     const dial = () => wirePeer(t, wss.address().port)
     const a = await dial(), b = await dial()
@@ -942,6 +943,11 @@ for (const transition of ['swap', 'rematch']) {
       assert.equal(echoes.length, 1)
       assert.deepEqual(Object.keys(echoes[0]).sort(), ['resumeId', 'type', 'v'])
       assert.ok(echoes[0].v === 1 && echoes[0].resumeId === resumeId)
+      elapsed += 500
+      await fresh[i].send(receipt, receipt)
+      const repeated = fresh[i].frames.filter(m => m.type === 'resumed')
+      assert.equal(repeated.length, 2)
+      assert.ok(repeated[1].resumeId === resumeId)
       await probe.send({ type: 'resume', token })
       assert.equal(probe.last('error').code, 'INVALID_TOKEN')
       const publicFrames = JSON.stringify([room, probe.frames, fresh[1 - i].frames])
@@ -954,7 +960,8 @@ for (const transition of ['swap', 'rematch']) {
 }
 
 test('overlapping swaps retain one predecessor and accept only the latest owner receipt', t => {
-  const { pair, connect } = setup(t)
+  let elapsed = 0
+  const { pair, connect } = setup(t, { monotonicNow: () => elapsed })
   const { a, b } = pair()
   const original = a.last('welcome').token
   const guest = b.last('welcome').token
@@ -970,6 +977,9 @@ test('overlapping swaps retain one predecessor and accept only the latest owner 
   b.post('resumed', { resumeId: confirmed.resumeId })
   assert.ok(b.last('resumed')?.resumeId === confirmed.resumeId)
   const latest = swap()
+  elapsed += 500
+  b.post('resumed', { resumeId: confirmed.resumeId })
+  assert.equal(b.received.filter(m => m.type === 'resumed').length, 1)
   assert.ok(latest.resumeId !== first.resumeId && latest.token === first.token)
   assert.ok(b.last('welcome').token !== confirmed.token)
   assert.equal(latest.seat, 0)
@@ -1026,6 +1036,55 @@ test('a live swap starts grace only on loss and retry rotations cannot reset it'
   for (const key of [token, pending.token, last.last('welcome').token]) {
     assert.equal(connect().post('resume', { token: key }).code, 'INVALID_TOKEN')
   }
+})
+
+test('a lost swap recovery echo can be repeated privately without another rotation', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100000 })
+  let elapsed = 0
+  const { pair, connect } = setup(t, { monotonicNow: () => elapsed })
+  const { a, b } = pair()
+  const { token } = a.last('welcome')
+  a.post('swap')
+  b.post('swap')
+  a.close() // Swap welcome lost. Retry with the last credential the owner saw.
+  const { until } = b.last('disconnect')
+  t.mock.timers.tick(44000)
+  const fresh = connect()
+  fresh.post('resume', { token })
+  const active = fresh.last('welcome')
+  assert.equal(active.seat, 1)
+  const receipt = { resumeId: active.resumeId }
+  const send = fresh.socket.send
+  fresh.socket.send = frame => {
+    if (JSON.parse(frame).type !== 'resumed') return send(frame)
+    fresh.socket.send = send // Lose only the first confirmation.
+  }
+  const count = fresh.received.length
+  fresh.post('resumed', receipt)
+  assert.equal(connect().post('resume', { token }).code, 'INVALID_TOKEN')
+  t.mock.timers.tick(500)
+  elapsed = 249
+  for (let i = 0; i < 30; i++) fresh.post('resumed', receipt)
+  assert.equal(fresh.received.length, count)
+  elapsed = 250
+  b.post('resumed', receipt)
+  assert.ok(!b.last('resumed'))
+  fresh.post('resumed', receipt)
+  assert.equal(fresh.received.length, count + 1)
+  assert.ok(fresh.last('resumed')?.resumeId === active.resumeId)
+  t.mock.timers.tick(1250)
+  assert.equal(Date.now(), until + 750)
+  fresh.close()
+  assert.equal(b.last('disconnect').until, Date.now() + 45000)
+  elapsed += 500
+  const retry = connect()
+  retry.post('resume', { token: active.token })
+  assert.equal(retry.last('welcome').seat, 1)
+  retry.post('resumed', receipt)
+  assert.ok(!retry.last('resumed'))
+  t.mock.timers.tick(1000)
+  retry.close()
+  assert.equal(b.last('disconnect').until, until + 750 + 45000)
 })
 
 test('losing the final receipt echo never revives a confirmed predecessor or evicts the owner', t => {

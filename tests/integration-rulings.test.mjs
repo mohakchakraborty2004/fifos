@@ -235,3 +235,66 @@ test('only a shot through the fractional advantage deadline can keep play live',
     }
   }
 })
+
+for (const team of [0,1]) for (const standIn of [false,true]) {
+  test('seat '+team+' sees a same-tick restored penalty after replacing '+(standIn?'a stand-in':'the keeper'),t=>{
+    const s = create({clubs:['CBA','VGR'],matchId:'instant-change',seed:42})
+    const sign = s.attack[team], defending = 1-team
+    const natural = s.players.find(p=>p.team===defending && p.position==='GK')
+    const reserve = team?'CBA-nor':'VGR-cor'
+    const outId = standIn ? (team?'CBA-ban':'VGR-ves') : natural.id
+    if (standIn) {
+      natural.red = true
+      s.personnel[defending].dismissed.push(natural.id)
+    }
+    s.lifecycle.started = true
+    s.phase = 'restart'
+    s.restart = {kind:'penalty',team,pos:xy(41.5*sign)}
+    const {host,views,advance} = paired(t,s)
+    advance(3)
+    const previous = s.restart.keeperId
+    host.input(team,command(s,team,{action:'shot',edge:'press',held:.05,move:xy(0,.1),aim:xy(.6*sign,.3)}))
+    host.input(defending,command(s,defending,{action:'rush',edge:'press',aim:xy(0,1)}))
+    advance(6)
+    const before = structuredClone(s.restart)
+    assert.equal(before.dive,1)
+    assert.equal(before.charge.action,'shot')
+    const edit = (seq,data)=>host.message(defending,{v:1,type:'tactics',matchId:s.matchId,seq,...data})
+    assert.equal(edit(1,{outId:previous,inId:previous}).ok,false)
+    assert.ok(edit(2,{formation:'4-4-2',width:'wide'}).ok)
+    assert.deepEqual(s.restart,before)
+    assert.ok(edit(3,{outId,inId:reserve}).ok)
+    for (const seat of [0,1]) host.restore(seat)
+    const expected = {...before,keeperId:reserve,keeperZ:0}
+    delete expected.dive
+    function check(state,tick) {
+      assert.equal(state.tick,tick)
+      assert.deepEqual(state.restart,{...expected,executedTick:tick})
+      assert.equal(state.selected[defending],reserve)
+      assert.notEqual(state.nextSelected[defending],reserve)
+      const active = state.players.filter(p=>p.team===defending && !p.red)
+      assert.deepEqual(active.filter(p=>p.pos.x*sign>36).map(p=>p.id),[reserve])
+      assert.deepEqual(active.find(p=>p.id===reserve).pos,xy(52.5*sign))
+      assert.ok(!active.some(p=>p.id===outId))
+      if (standIn) assert.equal(active.find(p=>p.id===previous).keeper,undefined)
+    }
+    check(s,6)
+    for (const {state,client} of views) {
+      check(state,6)
+      check(client.sample(),6)
+    }
+    advance(7)
+    check(s,7)
+    advance(9)
+    for (const {client} of views) check(client.sample(),9)
+    advance(15)
+    host.input(team,command(s,team,{action:'shot',edge:'release',held:.1,aim:xy(.6*sign,.3)}))
+    advance(54)
+    assert.equal(s.ball.heldBy,reserve)
+    for (const {events} of views) {
+      assert.deepEqual(events.filter(e=>e.type==='restart' && e.reason==='ready').map(e=>e.tick),[1])
+      assert.deepEqual(events.filter(e=>e.type==='kick').map(e=>e.tick),[16])
+      assert.deepEqual(events.filter(e=>e.type==='save').map(e=>e.playerId),[reserve])
+    }
+  })
+}

@@ -4,7 +4,7 @@ import { DT, TICK_HZ } from '../contracts/index.mjs'
 import { clubs } from '../roster/index.mjs'
 import { applyLineups, applyTactics } from '../lineup/index.mjs'
 import { createMatch, trackPenalty, stepMatch, substitute, endGoalHold } from '../match/index.mjs'
-import { prepareRestart, executeRestart, confirmRestart } from '../restarts/index.mjs'
+import { prepareRestart, executeRestart, confirmRestart, refreshPenaltyKeeper } from '../restarts/index.mjs'
 import { selectPlayers } from '../selection/index.mjs'
 import { planAI } from '../tactics/index.mjs'
 import { planKeepers, keeperContacts } from '../keeper/index.mjs'
@@ -165,7 +165,12 @@ export function lobbyMessage(room,seat,msg) {
 }
 
 export function message(s,seat,msg) {
-  if (msg.type === 'tactics') return applyTactics(s,seat,msg,context(s))
+  if (msg.type === 'tactics') {
+    const result = applyTactics(s,seat,msg,context(s))
+    // A reconnect can publish the changed squad before the next simulation tick.
+    if (result.ok && msg.inId && s.restart?.team === 1-seat) refreshPenaltyKeeper(s)
+    return result
+  }
   if (msg.type === 'skip' && voteSkip(s,seat)) return endGoalHold(s)
   return {ok:false,reason:'unsupported'}
 }

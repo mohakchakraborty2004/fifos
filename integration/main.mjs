@@ -116,7 +116,7 @@ function releaseInput() {
 // frames can arrive in a burst. A pong on this ordered socket separates
 // the backlog from the next authoritative update generated after our ping.
 const maxFrameGap = 1300
-let frameAt, probe
+let frameAt, probe, sequenceMatch, serverOffset = Infinity
 function waitForFrame() {
   releaseInput()
   power = 0
@@ -126,13 +126,14 @@ function waitForFrame() {
 }
 function resetViews() {
   frameAt = probe = null
+  serverOffset = Infinity
   releaseInput()
   hud?.dispose()
   replay?.dispose()
   sync?.dispose()
   editor?.dispose()
   input = hud = replay = sync = editor = latest = null
-  sequence = power = 0
+  power = 0
   attacking = true
 }
 
@@ -162,7 +163,8 @@ function panelOpen() {
 }
 
 function enableInput() {
-  if (input || !latest || probe != null || element('tools').hidden || panelOpen()) return
+  if (input || !latest || element('tools').hidden || panelOpen()) return
+  if (!local && (probe != null || frameAt == null || performance.now()-frameAt > maxFrameGap)) return
   input = createInput()
   if (!local) {
     // Read B04 after its own listeners, within the same budget as timer polls.
@@ -210,7 +212,7 @@ function receive(msg) {
   if (msg.type === 'pong') {
     if (msg.time === probe) {
       probe = null
-      frameAt = performance.now()
+      frameAt = null
       return
     }
     ping = Date.now()-msg.time
@@ -256,11 +258,24 @@ function receive(msg) {
   if (!sync?.receive(msg)) return
   if (msg.type === 'snapshot' || msg.type === 'delta') {
     const now = performance.now()
-    if (frameAt != null && now-frameAt > maxFrameGap) waitForFrame()
-    frameAt = now
-    sequence = Math.max(sequence,msg.ack)
+    // A busy renderer may drain old messages one by one without any single
+    // long gap. Estimate each frame's age relative to the fastest delivery.
+    // Never use this estimate to change a command tick or advance the match.
+    serverOffset = Math.min(serverOffset,now-msg.serverTime)
+    const received = msg.serverTime+serverOffset
+    if (input && (now-frameAt > maxFrameGap || now-received > maxFrameGap)) waitForFrame()
+    frameAt = received
+    const state = msg.type === 'snapshot' ? msg.state : {...latest,...msg.patch,tick:msg.tick}
+    if (sequenceMatch !== state.matchId) {
+      sequenceMatch = state.matchId
+      sequence = 0
+    }
+    // A restore can retire queued commands without consuming them. The
+    // private input floor advances only our next send, never C01's ack.
+    const floor = msg.type === 'snapshot' && Number.isSafeInteger(msg.inputSeq) ? msg.inputSeq : -1
+    sequence = Math.max(sequence,msg.ack,floor)
     // Only accepted authoritative frames go to replay, tactics and audio.
-    confirm(msg.type === 'snapshot' ? msg.state : {...latest,...msg.patch,tick:msg.tick})
+    confirm(state)
   }
 }
 
@@ -316,6 +331,8 @@ function networkInput() {
 function render() {
   if (!latest || scene.ready?.() === false) return
   const now = performance.now()
+  if (!local && latest.phase !== 'fulltime' && room?.phase !== 'paused' &&
+      (probe != null || frameAt == null || now-frameAt > maxFrameGap)) return
   const replayFrame = replay.sample(now)
   const frame = replayFrame ?? sync?.sample(now) ?? latest
   if (!replayFrame && document.activeElement === element('skip')) focusField()

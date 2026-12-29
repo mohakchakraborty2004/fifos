@@ -185,7 +185,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  *   {type:'swap'|'pause'|'rematch'|'changeTeams'|'leave'|'forfeit'|'skip'}
  * )} ClientMessage
  */
-/** @typedef {{v:1,type:'snapshot',state:State,ack:number,serverTime:number,revision?:number}} Snapshot */
+/** @typedef {{v:1,type:'snapshot',state:State,ack:number,serverTime:number,revision?:number,inputSeq?:number}} Snapshot */
 /** @typedef {{v:1,type:'delta',matchId:string,tick:number,baseTick:number,patch:Partial<State>,ack:number,serverTime:number,revision?:number}} Delta Shallow replace at matching baseTick. */
 /**
  * @typedef {Snapshot | Delta | ({v:1} & (

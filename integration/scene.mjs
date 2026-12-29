@@ -4,7 +4,7 @@ import { pitch, createPitch } from '../pitch/index.mjs'
 import { createStadium } from '../stadium/index.mjs'
 import { createLighting } from '../lighting/index.mjs'
 import { createCamera } from '../camera/index.mjs'
-import { chooseKits, kitTexture } from '../identity/index.mjs'
+import { chooseKits, kitTexture, kitSurface } from '../identity/index.mjs'
 import { createAthlete } from '../athlete/index.mjs'
 import { createMotion } from '../motion/index.mjs'
 import { clubs } from '../roster/index.mjs'
@@ -32,7 +32,7 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
   ball.castShadow = true
   scene.add(ball)
   const models = new Map()
-  let matchup, teams, kits
+  let matchup, teams, kits, surface
   function remove(id) {
     const {motion,athlete,texture} = models.get(id)
     motion.dispose()
@@ -52,7 +52,8 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     const player = club.players.find(q => q.id === p.id)
     const kit = kits[(p.team ? 'away':'home')+(p.position === 'GK' ? 'Keeper':'')]
     const texture = kitTexture(THREE,club,kit,player)
-    const athlete = createAthlete(THREE,{player,club,kit,texture})
+    surface ??= kitSurface(THREE)
+    const athlete = createAthlete(THREE,{player,club,kit,texture,surface})
     scene.add(athlete.root)
     models.set(p.id,{texture,athlete,motion:createMotion(THREE,athlete)})
   }
@@ -102,6 +103,7 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     if (disposed) return
     disposed = true
     for (const id of models.keys()) remove(id)
+    surface?.dispose()
     broadcast.dispose()
     ball.geometry.dispose()
     ball.material.dispose()

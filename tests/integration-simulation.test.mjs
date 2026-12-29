@@ -102,20 +102,35 @@ test('impact metadata survives both seats, detached deltas, resume and a replay 
   const drill = createPractice()
   const s = drill.getState()
   const before = structuredClone(s)
-  for (let i=0;i<3;i++) drill.step(null)
-  // Contract probe only. Real contact generation is exercised separately by C05.
-  const impact = {tick:s.tick,kind:'fall',dx:.6,dz:-.8,strength:.8,durationTicks:50}
-  const index = s.players.findIndex(p => p.id===s.selected[0])
-  s.players[index].impact = {...impact}
-  s.players[index].recovery = 50/60
+  drill.step(command(s,{action:'slide',edge:'press',move:{x:1,z:0},sprint:true}))
+  drill.step(null)
+  drill.step(null)
+  const index = s.players.findIndex(p => p.id===before.selected[0])
+  const player = s.players[index]
+  const impact = structuredClone(player.impact)
+  assert.equal(impact.kind,'slide')
+  assert.equal(impact.tick,1)
+  assert.ok(Math.abs(Math.hypot(impact.dx,impact.dz)-1)<1e-8)
+  assert.ok(impact.strength>=0 && impact.strength<=1)
   const delta = encodeSnapshot(s,before,0,1050)
   assert.equal(delta.type,'delta')
   const resume = encodeSnapshot(s,null,0,1050)
   const replay = createReplay({seat:0,send:assert.fail})
   replay.record(before)
   replay.record(s)
+  // Only the presentation probe receives a replay trigger. Continue live play
+  // through the incoming pass on the unchanged simulation.
   replay.record({...s,tick:6,phase:'goal'})
-  delete s.players[index].impact
+  const end = impact.tick+impact.durationTicks
+  while (s.tick<end-1) {
+    drill.step(command(s,{action:'pass',edge:'release',held:.3}))
+    assert.ok(player.recovery>0)
+    assert.deepEqual(player.impact,impact)
+  }
+  assert.ok(!s.events.some(e=>e.type==='kick' && e.playerId===player.id))
+  drill.step(null)
+  assert.equal(player.impact,undefined)
+  assert.equal(player.recovery,0)
   for (const seat of [0,1]) {
     const client = createSync({seat,send:assert.fail})
     assert.ok(client.receive(encodeSnapshot(before,null,0,1000)))
@@ -130,7 +145,9 @@ test('impact metadata survives both seats, detached deltas, resume and a replay 
   assert.deepEqual(replay.sample(50).players[index].impact,impact)
   assert.equal(replay.sample(0).players[index].impact,undefined)
   replay.dispose()
-  s.players[index].impact = impact
+  drill.reset()
+  drill.step(command(drill.getState(),{action:'slide',edge:'press'}))
+  assert.ok(drill.getState().players.some(p=>p.impact))
   assert.deepEqual(drill.reset(),before)
   assert.ok(create({...options,matchId:'again'}).players.every(p=>!p.impact))
 })
@@ -140,12 +157,27 @@ test('changing ends clears contact state from reused players', () => {
   const advance = () => step(s,[null,null],[false,false])
   while (s.phase !== 'halftime' && s.tick < 600) advance()
   assert.equal(s.phase,'halftime')
-  s.players[0].impact = {tick:s.tick,kind:'fall',dx:1,dz:0,strength:.8,durationTicks:35}
-  s.players[0].recovery = .5
-  const {x,z} = s.players[0].home
+  const legal = s.players[0]
+  const insideCircle = s.players.find(p=>p.team === 0 && Math.hypot(p.home.x,p.home.z)<9.15)
+  const {x,z} = legal.home
+  for (const [p,kind] of [[legal,'fall'],[insideCircle,'slide']]) {
+    p.impact = {tick:s.tick,kind,dx:1,dz:0,strength:.8,durationTicks:35}
+    p.recovery = .5
+  }
+  const unaffected = s.players[1]
+  unaffected.recovery = .2
   while (s.period === 1 && s.tick < 1000) advance()
   assert.equal(s.period,2)
   assert.ok(s.players.every(p=>!p.impact))
-  assert.equal(s.players[0].recovery,0)
-  assert.deepEqual(s.players[0].home,{x:-x,z:-z})
+  assert.equal(legal.recovery,0)
+  assert.equal(insideCircle.recovery,0)
+  assert.equal(unaffected.recovery,.2)
+  assert.deepEqual(legal.home,{x:-x,z:-z})
+  step(s)
+  assert.equal(Math.hypot(legal.pos.x-legal.home.x,legal.pos.z-legal.home.z),0)
+  assert.ok(Math.hypot(insideCircle.pos.x,insideCircle.pos.z)>=9.15)
+  for (const p of [legal,insideCircle]) {
+    assert.equal(p.recovery,0)
+    assert.equal(p.impact,undefined)
+  }
 })

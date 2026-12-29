@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { planDuels } from '../duels/index.mjs'
 
 const dt = 1/60
@@ -57,7 +58,7 @@ test('clean win plans a reachable, bounded impulse and leaves the ball to physic
     playerId: a.id, team: 0, victimId: null, pos: v(hit.pos.x), t: hit.t,
     ballFirst: true, ballT: hit.t, playerT: null, speed: 0, force: 0,
     behind: false, reckless: false, dangerous: false }])
-  assert.equal(s.events[0].type, 'tackle')
+  assert.deepEqual(s.events, []) // B02 emits the confirmed tackle
   assert.deepEqual(s.ball, ball)
   assert.equal(s.possession, 1)
   assert.equal(s.lastTouch, null)
@@ -75,6 +76,7 @@ test('miss costs recovery without inventing a victim or repeating the strike', (
   assert.equal(miss.ballFirst, false)
   assert.equal(miss.force, 0)
   assert.equal(miss.reckless || miss.dangerous, false)
+  assert.equal(s.events[0].outcome, 'miss')
   assert.ok(a.recovery > 0 && a.balance < 1)
   s.tick++
   s.ball.pos.z = 0
@@ -260,5 +262,115 @@ test('aerial ties favour the better planted jumper and require recovery', () => 
   assert.equal(ctx.contacts.length, 1)
   assert.equal(ctx.contacts[0].t, 0)
   assert.equal(ctx.contacts[0].playerId, a.id)
-  assert.ok(a.recovery > 0)
+  assert.ok(a.recovery > 0 && b.recovery > 0)
+})
+
+// An isolated C05 branch has no solver. In the combined tree exercise the
+// published modules end to end using the actual starting XIs and keyboard.
+const combined = existsSync(new URL('../ball/index.mjs', import.meta.url))
+test('B04 input through B03, C04, C05 and B02', {
+  skip: combined ? false : 'requires the combined simulation tree'
+}, async t => {
+  const { samples } = await import('../contracts/samples.mjs')
+  const { clubs } = await import('../roster/index.mjs')
+  const { createInput } = await import('../input/index.mjs')
+  const { movePlayer } = await import('../movement/index.mjs')
+  const { planStrikes } = await import('../strike/index.mjs')
+  const { stepBall } = await import('../ball/index.mjs')
+
+  function play(x, attacking, index = 1) {
+    const { live: s } = samples()
+    const p = s.players[index], q = s.players[12]
+    p.pos = v()
+    q.pos = v(15)
+    // Keep both lanes clear of unrelated players in the starting formation.
+    if (index !== 9) s.players[9].pos.z = 8
+    s.players[20].pos.z = 10
+    s.possession = attacking ? 0 : 1
+    s.ball.pos = xyz(x, 0.11)
+    s.ball.vel = xyz()
+    s.ball.spin = xyz()
+    const target = new EventTarget()
+    const input = createInput({ target })
+    const sample = () => input.sample({ tick: s.tick, matchId: s.matchId, attacking, dt })
+    sample()
+    function keys(type, ...codes) {
+      for (const code of codes) target.dispatchEvent(Object.assign(new Event(type), { code }))
+    }
+    const touches = []
+    function step(duels = true) {
+      s.tick++
+      const ctx = { dt, clubs, prevBall: { ...s.ball.pos }, commands: { [p.id]: sample() },
+        contacts: [], evidence: [], touches: [], path: [],
+        emit(type, data) {
+          const event = { type, tick: s.tick, id: s.matchId + ':' + s.events.length, ...data }
+          s.events.push(event)
+          return event
+        } }
+      for (const player of s.players) movePlayer(player, ctx.commands[player.id], ctx)
+      planStrikes(s, ctx)
+      if (duels) planDuels(s, ctx)
+      stepBall(s, ctx)
+      touches.push(...ctx.touches)
+      return ctx
+    }
+    return { s, p, q, keys, step, touches }
+  }
+
+  for (const outcome of ['win', 'miss', 'followThrough']) {
+    await t.test(outcome, () => {
+      const slide = outcome === 'followThrough'
+      const { s, p, q, keys, step, touches } = play(slide ? 1.14 : 0.94, false)
+      if (outcome === 'miss') s.ball.pos.z = 0.42
+      if (slide) {
+        p.pos.x = -8*dt
+        p.vel.x = 8
+        q.pos.x = 1.4
+        q.facing.x = 1
+        keys('keydown', 'KeyD', 'ShiftLeft')
+      }
+      keys('keydown', slide ? 'KeyL' : 'KeyK')
+      const [e] = step().evidence
+      assert.equal(e.outcome, outcome)
+      assert.equal(e.dangerous, slide)
+      assert.equal(s.events.filter(ev => ev.type === 'tackle').length, 1)
+      if (outcome === 'miss') return assert.deepEqual(touches, [])
+      assert.deepEqual(touches.map(hit => hit.kind), [slide ? 'slide' : 'tackle'])
+      assert.equal(s.lastTouch.playerId, p.id)
+      assert.ok(Math.abs(s.lastTouch.t - e.ballT) < 0.01)
+      assert.ok(s.ball.vel.x > 4)
+      if (slide) assert.ok(s.lastTouch.t < e.playerT)
+    })
+  }
+
+  await t.test('clear shots and passes match uninterrupted solver flight', () => {
+    function release(duels, code, aim, moving, index) {
+      const { s, keys, step, touches } = play(0.24, true, index)
+      if (moving) keys('keydown', 'KeyD')
+      keys('keydown', aim, code)
+      for (let i = 0; i < 6; i++) step(duels)
+      keys('keyup', code)
+      for (let i = 0; i < 13; i++) step(duels)
+      assert.deepEqual(touches.map(hit => hit.kind), [code === 'KeyJ' ? 'pass' : 'shot'])
+      return s.ball
+    }
+    for (const code of ['KeyJ', 'KeyK']) for (const aim of ['ArrowLeft', 'ArrowRight', 'ArrowUp']) {
+      for (const moving of [false, true]) for (const index of [8, 9]) {
+        const args = [code, aim, moving, index]
+        assert.deepEqual(release(true, ...args), release(false, ...args))
+      }
+    }
+  })
+
+  await t.test('a nearby defender can still block within the release tick', () => {
+    const { s, q, keys, step, touches } = play(0.55, true, 9)
+    q.pos.x = 0.96
+    keys('keydown', 'ArrowRight', 'KeyK')
+    for (let i = 0; i < 42; i++) step()
+    keys('keyup', 'KeyK')
+    step()
+    assert.deepEqual(touches.map(hit => hit.kind), ['shot', 'block'])
+    assert.equal(s.lastTouch.playerId, q.id)
+    assert.ok(touches[1].t > touches[0].t && s.ball.vel.x < 0)
+  })
 })

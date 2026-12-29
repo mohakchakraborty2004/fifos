@@ -5,6 +5,8 @@
 const BALL = 0.11
 const MASS = 0.43
 const BODY = 0.28
+const KICKS = new Set(['pass', 'driven', 'through', 'loft', 'cross', 'cutback', 'oneTwo',
+  'shot', 'placed', 'power', 'chip', 'volley'])
 const clamp = x => Math.max(0, Math.min(1, x))
 const dot = (a, b) => a.x * b.x + a.z * b.z
 const sub = (a, b) => ({ x: a.x - b.x, z: a.z - b.z })
@@ -154,17 +156,35 @@ function resolve(ctx, { p, victim, evidence }) {
   }
 
   ctx.evidence.push(evidence)
-  ctx.emit('tackle', { playerId: p.id, team: p.team, pos, kind, outcome, t })
+  // B02 emits the tackle event on actual boot contact.
+  if (!evidence.ballFirst) ctx.emit('tackle', { playerId: p.id, team: p.team, pos, kind, outcome, t })
 }
 
-function block(s, ctx, p, c) {
-  const { ball } = s
-  const start = at(p, 0, ctx.dt)
+// A stationary ball can cross a nearby defender within the release tick.
+// Predict the lane solely to offer a passive sphere. B02 sweeps that sphere
+// against the actual ball even if the strike is interrupted.
+function releaseLane(ball, contacts, dt) {
+  let first
+  for (const c of contacts) {
+    if (c.impulse && (!first || c.t < first.t)) first = c
+  }
+  if (!first) return null
+  const { t, impulse } = first
+  const pos = { ...offset(ball.pos, ball.vel, dt*t), y: Math.max(BALL, ball.pos.y + dt*t*ball.vel.y) }
+  const vel = { ...offset(ball.vel, impulse, 1/MASS), y: ball.vel.y + impulse.y/MASS }
+  return { pos, vel, t }
+}
+
+function block(s, ctx, p, c, lane = null) {
+  const ball = lane ?? s.ball
+  const from = lane?.t ?? 0
+  const dt = (1 - from)*ctx.dt
+  const start = at(p, from, ctx.dt)
   const relative = sub(ball.vel, p.vel)
   const gap = sub(ball.pos, start)
-  const reach = 0.8 + length(relative)*ctx.dt
+  const reach = 0.8 + length(relative)*dt
   if (dot(gap, gap) > reach*reach) return null
-  const heading = c?.action === 'header' && p.recovery <= 0
+  const heading = !lane && c?.action === 'header' && p.recovery <= 0
   const containing = c?.action === 'contain' && p.recovery <= 0
   const roster = ctx.clubs.find(club => club.id === s.clubs[p.team])
   const height = roster?.players.find(q => q.id === p.id)?.height ?? 1.8
@@ -172,12 +192,13 @@ function block(s, ctx, p, c) {
   let best = null
   function test(kind, y, radius, forward) {
     const origin = { ...offset(start, p.facing, forward), y }
-    const hit = sweep(origin, vel, p.facing, 0, ball.pos, ball.vel, radius + BALL, ctx.dt)
-    if (!hit || (best && hit.t >= best.t)) return
+    const hit = sweep(origin, vel, p.facing, 0, ball.pos, ball.vel, radius + BALL, dt)
+    if (!hit) return
     // Leaving or resting against the body cannot produce another rebound.
     if (!hit.t && kind !== 'header' &&
         dot(sub(ball.pos, origin), relative) + (ball.pos.y-y)*ball.vel.y >= 0) return
-    best = contact(s, p, kind, hit, radius, vel)
+    hit.t = from + (1 - from)*hit.t
+    if (!best || hit.t < best.t) best = contact(s, p, kind, hit, radius, vel)
   }
 
   if (heading) {
@@ -191,12 +212,26 @@ function block(s, ctx, p, c) {
     }
   }
   if (containing) test('interception', 0.14, 0.14, 0.32 + 0.09*skill(p))
-  test('block', 0.21, 0.21, 0.05)
+  // During a close-control wind-up the striking foot can step around the ball.
+  // Keep the torso and fast incoming balls live for genuine collisions.
+  const windingUp = !lane && s.possession === p.team && KICKS.has(c?.action) &&
+    c.edge !== 'release' && p.recovery <= 0 && length(relative) < 5
+  if (!windingUp) test('block', 0.21, 0.21, 0.05)
   test('block', 0.35*height, 0.22, 0)
   test('body', 0.55*height, 0.25, 0)
   test('body', 0.75*height, 0.24, 0)
   test('body', height - 0.12, 0.15, 0.04)
   return best
+}
+
+// Backward kicks can travel towards the kicker's centre before clearing
+// their legs. Measure departure from the strike point until a rebound.
+function leavingPlayer(s, p, dt) {
+  const last = s.lastTouch
+  if (last?.playerId !== p.id) return false
+  const age = s.tick - last.tick
+  if (last.deliberate && age*dt <= 0.2 && dot(sub(s.ball.pos, last.pos), s.ball.vel) >= 0) return true
+  return age <= 8 && dot(sub(s.ball.pos, p.pos), sub(s.ball.vel, p.vel)) >= 0
 }
 
 /**
@@ -238,14 +273,14 @@ export function planDuels(s, ctx) {
   const players = s.players.filter(p => !p.red).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   if (!s.ball.heldBy) {
     const busy = new Set(ctx.contacts.map(c => c.playerId))
+    const lane = releaseLane(s.ball, ctx.contacts, ctx.dt)
     const start = ctx.contacts.length
     const challenges = []
     let header = null
     for (const p of players) {
       if (busy.has(p.id)) continue
       const c = ctx.commands[p.id]
-      const departing = s.lastTouch?.playerId === p.id && s.tick - s.lastTouch.tick <= 8 &&
-        dot(sub(s.ball.pos, p.pos), sub(s.ball.vel, p.vel)) >= 0
+      const departing = leavingPlayer(s, p, ctx.dt)
       if (p.recovery <= 0 && c?.edge === 'press' &&
           (c.action === 'tackle' || c.action === 'slide' || c.action === 'shoulder')) {
         const attempt = challenge(s, ctx, p, players, c, departing)
@@ -253,22 +288,21 @@ export function planDuels(s, ctx) {
         if (attempt.evidence.ballFirst) continue
       }
       if (departing) continue
-      const candidate = block(s, ctx, p, c)
+      const candidate = block(s, ctx, p, c) ?? (lane && block(s, ctx, p, c, lane))
       if (!candidate) continue
       if (candidate.kind === 'header') {
         const leverage = fitness(p) + power(p)
+        // Both jumpers must land before a release can trigger another strike.
+        p.recovery = 0.28
         if (!header || candidate.t < header.contact.t ||
             (candidate.t === header.contact.t && leverage > header.leverage)) {
-          header = { contact: candidate, p, leverage }
+          header = { contact: candidate, leverage }
         }
       } else {
         ctx.contacts.push(candidate)
       }
     }
-    if (header) {
-      ctx.contacts.push(header.contact)
-      header.p.recovery = 0.28
-    }
+    if (header) ctx.contacts.push(header.contact)
     challenges.sort((a, b) => a.evidence.t - b.evidence.t)
     for (const attempt of challenges) resolve(ctx, attempt)
     const planned = ctx.contacts.splice(start)

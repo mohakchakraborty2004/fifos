@@ -8,6 +8,15 @@ function publicValue(key, value) {
   return /(?:token|secret|password|credential)s?$/i.test(key) ? undefined : value
 }
 
+// B12 needs the tracker in authority clones. Compare only public fields so
+// opening or settling an attempt alone cannot emit a lifecycle replacement.
+/** @param {State & {lifecycle?:Record<string,unknown>}} state */
+function publicState(state) {
+  if (!state.lifecycle || !Object.hasOwn(state.lifecycle, 'pendingPenalty')) return state
+  const { pendingPenalty, ...lifecycle } = state.lifecycle
+  return { ...state, lifecycle }
+}
+
 /** @param {State} s @param {State} base */
 function needsSnapshot(s, base) {
   if (s.matchId !== base.matchId || s.tick <= base.tick ||
@@ -36,6 +45,8 @@ function needsSnapshot(s, base) {
  * @returns {import('../contracts/index.mjs').Snapshot|import('../contracts/index.mjs').Delta}
  */
 export function encodeSnapshot(state, previous, ack, serverTime) {
+  state = publicState(state)
+  if (previous) previous = publicState(previous)
   if (!previous || needsSnapshot(state, previous)) {
     return { v: 1, type: 'snapshot', ack, serverTime,
       state: JSON.parse(JSON.stringify(state, publicValue)) }

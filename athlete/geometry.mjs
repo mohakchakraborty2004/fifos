@@ -1,3 +1,4 @@
+import { garment } from './cloth.mjs'
 import { bodyUV } from './surface.mjs'
 
 /**
@@ -7,7 +8,7 @@ import { bodyUV } from './surface.mjs'
  */
 export function surface(THREE, joints, height, distant) {
   const positions = [], colors = [], uv = [], indices = [], weights = [], bones = []
-  const seams = []
+  const seams = [], panels = []
   const flex = new Map()
   const boneIndex = new Map(Object.keys(joints).map((name, i) => [name, i]))
   const palette = new Map()
@@ -64,7 +65,8 @@ export function surface(THREE, joints, height, distant) {
 
   // Adjacent garment panels can have independent UVs and materials. Average
   // normals at matching borders, keeping the duplicate UV seam vertices.
-  function panel(columns, rows, sample, { reverse = false, shirt = false } = {}) {
+  function panel(columns, rows, sample, { reverse = false, shirt = false, rise = false } = {}) {
+    const start = positions.length / 3, first = indices.length, moving = []
     if (shirt) shirtStart ??= indices.length
     for (let j = 0; j <= rows; j++) {
       for (let i = 0; i <= columns; i++) {
@@ -73,6 +75,7 @@ export function surface(THREE, joints, height, distant) {
         vertex(p.x, p.y, p.z, p.color, p.bind, p.u ?? i / columns, p.v ?? j / rows,
           shirt ? null : (p.tile ?? 'fabric'), p.shade)
         correction(p)
+        if (p.cloth) moving.push([n, ...p.cloth])
         if (!i || !j || i === columns || j === rows) {
           const key = [p.x, p.y, p.z].map(x => Math.round(x * 1e6)).join(',')
           if (!borders.has(key)) borders.set(key, [])
@@ -84,6 +87,8 @@ export function surface(THREE, joints, height, distant) {
         else indices.push(a, b, c, c, b, n)
       }
     }
+    // Include the fixed shorts rise for the welded seam normals.
+    if (moving.length || rise) panels.push({ start, end: positions.length / 3, first, last: indices.length, moving })
   }
 
   function loft(center, rows, color, bind, { sides = 10, shape, fixedSides = false, skipFar, tile = 'fabric', capped = true, bottom = true } = {}) {
@@ -155,6 +160,7 @@ export function surface(THREE, joints, height, distant) {
     geometry.addGroup(0, shirtStart, 0)
     geometry.addGroup(shirtStart, indices.length - shirtStart, 1)
     geometry.correctPose = poseDriver(THREE, geometry.attributes.position, joints, flex)
+    geometry.applyKit = garment(THREE, geometry, panels, borders, height)
     return geometry
   }
   return { loft, oval, patch, panel, finish, distant }
@@ -168,12 +174,12 @@ function poseDriver(THREE, position, joints, flex) {
     joint: joints[joint], rows: new Float32Array(rows), last: 0
   }))
   position.setUsage(THREE.DynamicDrawUsage)
-  return () => {
+  return (force = false) => {
     let changed = false
     for (const driver of drivers) {
       const { joint, rows } = driver
       const amount = Math.min(.82, joint.quaternion.x ** 2)
-      if (driver.last === amount) continue
+      if (!force && driver.last === amount) continue
       driver.last = amount
       changed = true
       for (let i = 0; i < rows.length; i += 3) {

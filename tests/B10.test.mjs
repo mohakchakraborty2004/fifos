@@ -355,12 +355,14 @@ test('rear waistband remains behind the double hem across all eight kits', () =>
   const ray = new THREE.Raycaster()
   const texture = new THREE.Texture()
   for (const club of clubs) for (const player of club.players) {
-    const { root, joints, dispose } = createAthlete(THREE, { player, club, texture })
+    const a = createAthlete(THREE, { player, club, texture })
+    const { root, joints, dispose } = a
     joints.leftArm.rotation.z = .3
     joints.rightArm.rotation.z = -.3
     root.rotation.y = Math.PI
     root.scale.setScalar(1 / player.height)
     root.updateMatrixWorld()
+    // Keep the original static rays, then probe the moving rear edge.
     for (const { object } of root.levels) {
       for (const [x, y] of [[232, 518], [345, 510]]) {
         ray.setFromCamera({ x: x / 270 - 1, y: 1 - y / 280 }, camera)
@@ -368,9 +370,156 @@ test('rear waistband remains behind the double hem across all eight kits', () =>
         assert.equal(hit?.face.materialIndex, 1, object.name + ' hem at ' + x)
       }
     }
+    const p = { id: player.id, vel: { x: 2, z: -9 }, pos: { x: 0, z: 0 } }
+    for (let tick = 0; tick <= 15; tick++) a.updateKit(p, { tick, seed: 42, matchId: 'run' }, 1 / 60)
+    for (const level of [0, 1]) {
+      const mesh = selectMesh(a, level)
+      const g = mesh.geometry, shirt = g.groups[1]
+      const first = g.index.getX(shirt.start + shirt.count / 2)
+      const columns = level ? 8 : 14
+      // Check just above the outer edge, following its actual lift.
+      const v = new THREE.Vector3(), w = new THREE.Vector3()
+      for (const i of [Math.floor(columns / 2) - 1, Math.floor(columns / 2)]) {
+        const j = first + columns + i
+        // Aim inside the triangle. A ray exactly on a shared edge
+        // can miss both neighbours after the world/local round trip.
+        mesh.getVertexPosition(j, v).lerp(mesh.getVertexPosition(j + columns, w), .15)
+        v.lerp(mesh.getVertexPosition(j + 1, w), .24).applyMatrix4(mesh.matrixWorld)
+        ray.ray.origin.set(v.x, v.y, 1)
+        ray.ray.direction.set(0, 0, -1)
+        assert.equal(ray.intersectObject(mesh, false)[0]?.face.materialIndex, 1, mesh.name)
+      }
+    }
     dispose()
   }
   texture.dispose()
+})
+
+function selectMesh(athlete, level) {
+  const view = new THREE.PerspectiveCamera()
+  athlete.root.updateMatrixWorld(true)
+  view.position.copy(athlete.root.position)
+  view.position.z += level ? 70 : 5
+  view.updateMatrixWorld()
+  athlete.root.update(view)
+  assert.equal(athlete.root.getCurrentLevel(), level)
+  return athlete.root.levels[level].object
+}
+
+test('secondary kit motion stays bounded, preserves contact geometry and resets without residue', () => {
+  for (const player of [home.players.find(p => p.id === 'CBA-orl'), home.players.find(p => p.position === 'GK')]) {
+    const a = createAthlete(THREE, { player, club: home })
+    const p = { id: player.id, vel: { x: 0, z: 0 }, pos: { x: 0, z: 0 } }
+    const s = { tick: 0, matchId: 'live', phase: 'live', seed: 42, settings: { weather: 'dry' } }
+    const anchors = Object.values(a.joints).map(j => j.position.clone())
+    const rest = a.root.levels.map(({ object }) => object.geometry.attributes.position.array.slice())
+    const uv = a.root.levels.map(({ object }) => object.geometry.attributes.uv.array.slice())
+    const step = () => a.updateKit(p, s, 1 / 60)
+    step()
+    p.vel.z = 9
+    for (s.tick = 1; s.tick <= 20; s.tick++) step()
+    const verify = level => {
+      const g = selectMesh(a, level).geometry
+      const { position, normal, skinIndex } = g.attributes
+      const body = new Set(g.index.array.subarray(g.groups[1].start))
+      const q = new THREE.Vector3(), v = new THREE.Vector3()
+      const regions = new Set()
+      for (let i = 0; i < position.count; i++) {
+        near(q.fromBufferAttribute(normal, i).length(), 1)
+        q.fromArray(rest[level], i*3)
+        const distance = q.distanceTo(v.fromBufferAttribute(position, i))
+        if (distance === 0) continue
+        const { x, y } = q.divideScalar(player.height)
+        assert.ok(distance < .055)
+        assert.ok(y > .35 && y < .73)
+        const joint = Object.keys(a.joints)[skinIndex.getX(i)]
+        assert.doesNotMatch(joint, /Hand|Foot|Toe|ForeArm/)
+        if (body.has(i)) {
+          assert.ok(y < .56 || Math.abs(x) > .035, 'print area remains fixed')
+          regions.add(y < .56 ? 'hem' : 'side')
+        } else regions.add(y < .5 ? 'shorts' : 'sleeve')
+      }
+      assert.equal(regions.size, 4)
+      assert.deepEqual(g.attributes.uv.array, uv[level])
+      return position.array.slice()
+    }
+    const sprint = [verify(0), verify(1)]
+    p.vel.z = 0
+    s.tick = 21
+    step()
+    const atStop = verify(0)
+    assert.notDeepEqual(atStop, sprint[0])
+    const buffer = a.root.levels[0].object.geometry.attributes.position
+    const version = buffer.version
+    for (let i = 0; i < 4; i++) a.updateKit(p, s, 1 / 120)
+    assert.equal(buffer.version, version)
+    assert.deepEqual(buffer.array, atStop)
+    for (s.tick = 22; s.tick < 80; s.tick++) step()
+    const peak = data => data.reduce((m, n, i) => Math.max(m, Math.abs(n - rest[0][i])), 0)
+    assert.ok(peak(buffer.array) < peak(atStop) * .5, 'braking transient settles into breeze')
+    assert.ok(peak(buffer.array) > 0)
+    for (const reset of [
+      () => { s.tick = 1 }, () => { s.tick += 13 }, () => { s.matchId = 'new' },
+      () => { p.pos.x += 3 }, () => { p.id += 'b' }, () => a.resetKit()
+    ]) {
+      reset()
+      step()
+      for (const level of [0,1]) {
+        assert.deepEqual(selectMesh(a, level).geometry.attributes.position.array, rest[level])
+      }
+      s.tick++
+      step()
+    }
+    Object.values(a.joints).forEach((j, i) => assert.ok(j.position.equals(anchors[i])))
+    a.dispose()
+    const disposed = buffer.version
+    s.tick++
+    step()
+    a.resetKit()
+    assert.equal(buffer.version, disposed)
+  }
+})
+
+test('C16 direct seek, rewind and repeated draws restore cloth on both meshes', async () => {
+  const { createMotion } = await import('../motion/index.mjs')
+  const { createReplay } = await import('../replay/index.mjs')
+  const { playDuel } = await import('../sim-qa/index.mjs')
+  const replay = createReplay({ seat: 0, send() {} })
+  await playDuel(42, 'outside', (_, s) => { if (s.tick % 3 === 0) replay.record(s) })
+  const player = home.players.find(p => p.id === 'CBA-orl')
+  function actor() {
+    const a = createAthlete(THREE, { player, club: home })
+    const motion = createMotion(THREE, a)
+    const advance = (s, dt) => {
+      const p = s.players.find(q => q.id === player.id)
+      const options = { replay: true }
+      motion.update(p, s, dt, options)
+      a.updateKit(p, s, dt, options)
+    }
+    function draw(ms) {
+      const s = replay.sample(ms, advance)
+      assert.ok(s)
+      advance(s, 1 / 60)
+      return [0, 1].map(level => {
+        const { position, normal } = selectMesh(a, level).geometry.attributes
+        return [position.array.slice(), normal.array.slice()]
+      })
+    }
+    return { draw, dispose() { motion.dispose(); a.dispose() } }
+  }
+  const linear = actor(), seek = actor()
+  linear.draw(0)
+  for (let ms = 25; ms < 500; ms += 25) linear.draw(ms)
+  const cut = linear.draw(500)
+  const after = linear.draw(700)
+  assert.deepEqual(seek.draw(500), cut)
+  assert.deepEqual(seek.draw(500), cut)
+  assert.deepEqual(linear.draw(500), cut)
+  assert.deepEqual(linear.draw(700), after)
+  assert.deepEqual(seek.draw(700), after)
+  seek.dispose()
+  linear.dispose()
+  replay.dispose()
 })
 
 test('body relief is shared until the last release, while both B09 maps remain caller-owned', () => {
@@ -500,7 +649,7 @@ if (process.env.B10_CHROMIUM) test('B09 crests, names and numbers on 22 rendered
     // Reuse the same 22 B09 atlases and verify real C06 poses in both views.
     const state = samples().live
     const camera = new T.OrthographicCamera(-16, 16, 16, -16, .1, 120)
-    for (const [i, { root, motion }] of lineup.entries()) {
+    for (const [i, { root, motion, updateKit }] of lineup.entries()) {
       scene.add(root)
       const p = state.players.find(p => p.id === root.name)
       p.pos = { x: (i % 11 - 5) * 2, z: p.team ? 3 : -3 }
@@ -512,6 +661,7 @@ if (process.env.B10_CHROMIUM) test('B09 crests, names and numbers on 22 rendered
         p.pos.x += p.vel.x / 60
         p.pos.z += p.vel.z / 60
         motion.update(p, state, 1 / 60)
+        updateKit(p, state, 1 / 60)
       }
     }
     const key = new T.DirectionalLight(0xffffff, 3.8)
@@ -548,12 +698,13 @@ if (process.env.B10_CHROMIUM) test('B09 crests, names and numbers on 22 rendered
         camera.position.z = distance
         for (let frame = 0; frame < 4; frame++) {
           state.tick++
-          for (const { root, motion } of lineup) {
+          for (const { root, motion, updateKit } of lineup) {
             const current = state.players.find(q => q.id === root.name)
             current.stride = (current.stride + .04) % 1
             current.pos.x += current.vel.x / 60
             current.pos.z += current.vel.z / 60
             motion.update(current, state, 1 / 60)
+            updateKit(current, state, 1 / 60)
           }
           renderer.render(scene, camera)
           const material = sub.root.levels[sub.root.getCurrentLevel()].object.material[1]

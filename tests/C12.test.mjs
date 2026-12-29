@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { createMatch, stepMatch, recordInjury, substitute } from '../match/index.mjs'
 import { clubs } from '../roster/index.mjs'
 import { stepBall } from '../ball/index.mjs'
@@ -54,7 +55,7 @@ for (const kind of ['kickoff','throw','goalKick','corner','direct','indirect','p
       const s = state(kind,team)
       s.attack = attack
       const ctx = frame(s)
-      const {takerId,pos} = s.restart
+      const {takerId,keeperId,pos} = s.restart
       assert.equal(s.selected[team],takerId)
       assert.ok(s.players.some(p => p.team === team && p.id === takerId))
       if (kind === 'kickoff') assert.deepEqual(pos,zero())
@@ -80,6 +81,7 @@ for (const kind of ['kickoff','throw','goalKick','corner','direct','indirect','p
       assert.equal(s.phase,'live')
       assert.equal(s.restart,null)
       assert.deepEqual(s.lastRestart,{kind,team,pos,takerId,tick:s.tick,t:0,otherTouched:false})
+      if (kind==='penalty') assert.equal(effectiveKeeper(s,1-team)?.id,keeperId)
       assert.equal(confirmRestart(s,ctx),false)
       assert.equal(s.events.filter(e=>e.reason === 'taken').length,1)
       stepMatch(s,decide(s,ctx),ctx)
@@ -428,6 +430,7 @@ test('a reserve keeper catches the same penalty before or after a stand-in was p
     step(s,inputs)
     const keeper = s.players.find(p=>p.team!==team && !p.red && p.position==='GK')
     assert.equal(s.selected[1-team],keeper.id)
+    assert.equal(effectiveKeeper(s,1-team)?.id,keeper.id)
     assert.deepEqual(keeper.pos,{x:52.5*s.attack[team],z:0})
     assert.ok(standIn.pos.x*s.attack[team]<36 && dist(standIn.pos,s.lastRestart.pos)>=9.15)
     while (s.phase==='live' && !s.lastTouch.save && s.tick<80) step(s)
@@ -804,6 +807,135 @@ function tiedAfterExtraTime() {
   assert.equal(s.phase,'shootout')
   return s
 }
+
+test('an emergency keeper stays identifiable through shootout release and a retake',()=>{
+  for (const team of [0,1]) {
+    const s = tiedAfterExtraTime()
+    if (team===1) shoot(s,false,true)
+    const defending = 1-team
+    const players = s.players.filter(p=>p.team===defending)
+    const natural = players.find(p=>p.position==='GK')
+    natural.red = true
+    s.personnel[defending].used = 5
+    const roster = s.players.map(p=>[p.id,p.position])
+    const {attempt,takerId} = s.shootout
+    const ctx = frame(s)
+    const {keeperId} = s.restart
+    assert.equal(effectiveKeeper(s,defending)?.id,keeperId)
+    assert.ok(players.some(p=>p.id===keeperId && !p.red))
+    assert.equal(s.selected[defending],keeperId)
+    assert.deepEqual(players.filter(p=>!p.red && p.pos.x===52.5).map(p=>p.id),[keeperId])
+    input(s,ctx,'rush',{edge:'press',aim:{x:0,z:1}},keeperId)
+    input(s,ctx,'shot',{held:0.1})
+    executeRestart(s,ctx)
+    stepBall(s,ctx)
+    assert.equal(confirmRestart(s,ctx),true)
+    assert.equal(s.restart,null)
+    assert.equal(effectiveKeeper(s,defending)?.id,keeperId)
+    assert.equal(s.lastRestart.dive,1)
+    assert.equal(s.lastRestart.takerId,takerId)
+    stepMatch(s,{type:'restart',team,reason:'encroachment',restart:{kind:'penalty',team}},ctx)
+    frame(s)
+    assert.equal(s.shootout.attempt,attempt)
+    assert.equal(s.restart.takerId,takerId)
+    assert.equal(s.restart.keeperId,keeperId)
+    assert.equal(s.restart.keeperZ,0)
+    assert.equal(s.restart.dive,undefined)
+    assert.deepEqual(s.players.map(p=>[p.id,p.position]),roster)
+  }
+})
+
+test('shootout exclusions replace a keeper without changing a prepared kick',()=>{
+  const s = tiedAfterExtraTime()
+  const ctx = frame(s)
+  const r = s.restart
+  const {keeperId,preparedTick,takerId} = r
+  input(s,ctx,'shot',{edge:'hold',held:0.3})
+  input(s,ctx,'rush',{edge:'press',aim:{x:0,z:-1}},keeperId)
+  executeRestart(s,ctx)
+  const charge = copy(r.charge)
+  const team = 1-r.team
+  s.shootout.eligible[team] = s.shootout.eligible[team].filter(id=>id!==keeperId)
+  s.shootout.excluded[team].push(keeperId)
+  frame(s)
+  assert.ok(s.shootout.eligible[team].includes(r.keeperId))
+  assert.equal(s.selected[team],r.keeperId)
+  assert.equal(r.dive,undefined)
+  assert.equal(r.keeperZ,0)
+  assert.equal(r.preparedTick,preparedTick)
+  assert.equal(r.takerId,takerId)
+  assert.deepEqual(r.charge,charge)
+})
+
+test('shootout keepers follow availability on both teams without changing positions',()=>{
+  const s = tiedAfterExtraTime()
+  const keepers = s.players.filter(p=>p.position==='GK')
+  const defenders = s.players.filter(p=>p.team===1 && p.position==='DF')
+  for (const p of keepers) recordInjury(s,{playerId:p.id,reason:'injured'})
+  recordInjury(s,{playerId:defenders[0].id,reason:'injured'})
+  // The first eligible outfielder on the kicking side is on duty as taker.
+  frame(s)
+  const first = effectiveKeeper(s,0)
+  assert.equal(first.id,s.restart.takerId)
+  assert.equal(s.restart.keeperId,defenders[1].id)
+  assert.equal(first.pos.x,41.5-0.52)
+  assert.equal(first.position,'DF')
+  assert.equal(defenders[1].position,'DF')
+  recordInjury(s,{playerId:keepers[1].id,cleared:true})
+  frame(s)
+  assert.equal(s.restart.keeperId,keepers[1].id)
+  assert.deepEqual(keepers[1].pos,{x:52.5,z:0})
+  assert.ok(dist(defenders[1].pos,zero())<9.15)
+})
+
+test('a waiting emergency keeper stays beside the penalty area until nominated to kick',()=>{
+  const s = tiedAfterExtraTime()
+  shoot(s,false,true)
+  shoot(s,false,true)
+  s.players.find(p=>p.team===0 && p.position==='GK').red = true
+  frame(s)
+  const waiting = effectiveKeeper(s,0)
+  assert.notEqual(waiting.id,s.restart.takerId)
+  assert.deepEqual(waiting.pos,{x:52.5,z:20.16})
+  assert.equal(waiting.position,'DF')
+})
+
+test('an incomplete fixture without evidence of a keeper vacancy does not nominate a defender',()=>{
+  const s = state('penalty')
+  s.players = [s.players.find(p=>p.team===0 && p.position==='FW'),
+    s.players.find(p=>p.team===1 && p.position==='DF')]
+  const ctx = frame(s)
+  assert.equal(s.restart.keeperId,undefined)
+  assert.equal(executeRestart(s,ctx),null)
+  assert.equal(ctx.contacts.length,0)
+})
+
+test('a late keeper substitution preserves the stand-in across release with no natural GK on the field',()=>{
+  const s = state('penalty')
+  s.lifecycle.started = true
+  s.tick = 605
+  const ctx = frame(s)
+  input(s,ctx,'shot',{edge:'hold',held:0.3})
+  executeRestart(s,ctx)
+  const {takerId,keeperId,preparedTick,charge} = s.restart
+  ctx.substitutionSignal = {tick:1}
+  assert.equal(substitute(s,1,keeperId,'VGR-cor',ctx).ok,true)
+  assert.equal(s.personnel[1].waiting.length,1)
+  assert.ok(!s.players.some(p=>p.team===1 && p.position==='GK'))
+  const next = frame(s)
+  const standIn = effectiveKeeper(s,1)
+  assert.equal(standIn.position,'DF')
+  assert.equal(s.restart.keeperId,standIn.id)
+  assert.equal(s.restart.takerId,takerId)
+  assert.equal(s.restart.preparedTick,preparedTick)
+  assert.equal(s.restart.charge,charge)
+  input(s,next,'shot')
+  executeRestart(s,next)
+  stepBall(s,next)
+  assert.equal(confirmRestart(s,next),true)
+  assert.equal(s.phase,'live')
+  assert.equal(effectiveKeeper(s,1)?.id,standIn.id)
+})
 
 test('C10 and C11 preserve the current shoot-out attempt on confirmed interference',()=>{
   const s = tiedAfterExtraTime()

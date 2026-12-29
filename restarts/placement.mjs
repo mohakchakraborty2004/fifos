@@ -1,4 +1,5 @@
 import { pitch, restartPosition } from '../pitch/index.mjs'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 
 /** @typedef {import('../contracts/index.mjs').V2} V2 */
 
@@ -79,8 +80,7 @@ function wallFor(r, opponents, sign) {
 
 /** A reserve may enter for an outfielder while the stand-in is still eligible. */
 export function assignPenaltyKeeper(s,r) {
-  const defender = p => p.team !== r.team && available(s,p)
-  const keeper = s.players.find(p => p.position === 'GK' && defender(p)) ?? s.players.find(defender)
+  const keeper = effectiveKeeper(s,1-r.team)
   if (!keeper) return false
   if (r.preparedTick == null || r.keeperId !== keeper.id) {
     r.keeperId = keeper.id
@@ -109,6 +109,7 @@ export function arrange(s,r,sign,players=s.players) {
   const {pos,kind,team} = r
   const free = kind === 'direct' || kind === 'indirect'
   const flag = {x:52.5*sign,z:side(pos.z)*34}
+  const waitingKeeper = s.phase === 'shootout' ? effectiveKeeper(s,team)?.id : undefined
   let seat = 0
   for (const p of players) {
     if (!available(s,p)) continue
@@ -127,7 +128,7 @@ export function arrange(s,r,sign,players=s.players) {
     }
     if (s.phase === 'shootout') {
       const angle = 2*Math.PI*seat/22
-      if (!opponent && p.position === 'GK') place(p,{x:52.5*sign,z:20.16},pos)
+      if (p.id === waitingKeeper) place(p,{x:52.5*sign,z:20.16},pos)
       else {
         place(p,{x:7*Math.cos(angle),z:7*Math.sin(angle)},pos)
         seat++

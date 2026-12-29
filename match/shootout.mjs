@@ -1,8 +1,10 @@
 // Exclusions persist. Preserve the goalkeeper and use the outfield order supplied
-// by the team, then the goalkeeper. Recheck dismissals between kicks.
+// by the team, then the goalkeeper. Recheck availability between kicks.
 function equalise(s) {
   const { eligible, excluded } = s.shootout
-  const active = s.players.filter(p => !p.red).map(p => p.id)
+  const active = s.players.filter(p => !p.red && !s.personnel[p.team].injuries.some(
+    i => i.playerId === p.id && i.clearedTick == null
+  )).map(p => p.id)
   for (const team of [0, 1]) {
     eligible[team] = eligible[team].filter(id => active.includes(id))
   }

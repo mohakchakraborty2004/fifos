@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { evaluateFouls, finalizeSanctions } from '../discipline/index.mjs'
 import { decide } from '../referee/index.mjs'
+import { prepareRestart } from '../restarts/index.mjs'
 import { createMatch, stepMatch, trackPenalty, substitute, recordInjury, endGoalHold, PHASE_SECONDS } from '../match/index.mjs'
 
 const dt = 1 / 60
@@ -202,9 +203,14 @@ function knockout() {
   return s
 }
 
-function kick(s, type) {
+function kick(s, type, keeperId) {
   const { team, attempt, takerId } = s.shootout
   assert.deepEqual(s.restart, { kind: 'penalty', team, takerId, pos: { x: 41.5, z: 0 } })
+  if (keeperId) {
+    prepareRestart(s, { ...context(s), commands: {} })
+    assert.equal(s.restart.keeperId, keeperId)
+    assert.equal(s.restart.takerId, takerId)
+  }
   take(s)
   tick(s)
   const d = { type, team, shootout: true, attempt, reason: type === 'goal' ? 'crossed' : 'saved' }
@@ -248,6 +254,66 @@ test('eligible rotation, replay from JSON, sudden death only after equal kicks',
   assert.equal(s.phase, 'fulltime')
   assert.equal(s.winner, 1)
   assert.deepEqual(s.shootout.score, [10, 11])
+})
+
+function verifyTwoRotations(s, team, keeper, size) {
+  const { eligible, excluded } = s.shootout
+  const [opponent, ...outfield] = s.players.filter(p => p.team !== team)
+  assert.deepEqual(eligible.map(side => side.length), [size, size])
+  assert.deepEqual(eligible.map(side => new Set(side).size), [size, size])
+  assert.deepEqual(excluded[team], [])
+  assert.deepEqual(excluded[1 - team], outfield.slice(size - 1).reverse().map(p => p.id))
+  assert.equal(eligible[1 - team].at(-1), opponent.id)
+  const expected = structuredClone(eligible)
+  for (let cycle = 0; cycle < 2; cycle++) {
+    for (let i = 0; i < 2 * size; i++) {
+      const side = (s.competition.shootoutKick + i) % 2
+      assert.equal(s.shootout.team, side)
+      const taker = kick(s, 'miss', side === team ? opponent.id : keeper.id)
+      assert.equal(taker, expected[side][Math.floor(i / 2)])
+    }
+    assert.deepEqual(s.shootout.eligible, expected)
+    assert.deepEqual(s.shootout.taken, [size * (cycle + 1), size * (cycle + 1)])
+  }
+}
+
+test('a keeper injury at the extra-time whistle affects both rotations only if still open', () => {
+  for (const team of [0, 1]) for (const first of [0, 1]) for (const cleared of [false, true]) {
+    const s = nearWhistle(4, 1)
+    s.competition.shootoutKick = first
+    const [keeper, defender] = s.players.filter(p => p.team === team)
+    defender.position = 'DF'
+    assert.ok(recordInjury(s, { playerId: keeper.id, reason: 'injury' }))
+    if (cleared) assert.ok(recordInjury(s, { playerId: keeper.id, cleared: true }))
+    tick(s)
+    const eligible = s.shootout.eligible[team]
+    assert.equal(eligible.includes(keeper.id), cleared)
+    assert.equal(eligible[0], defender.id)
+    if (cleared) assert.equal(eligible.at(-1), keeper.id)
+    verifyTwoRotations(s, team, cleared ? keeper : defender, cleared ? 11 : 10)
+  }
+})
+
+test('after a keeper dismissal the stand-in defends every opposing kick and takes their turn', () => {
+  for (const team of [0, 1]) for (const first of [0, 1]) for (const injured of [false, true]) {
+    const s = nearWhistle(4, 1)
+    s.competition.shootoutKick = first
+    s.personnel[team].used = s.competition.subs
+    const [keeper, firstDF, nextDF] = s.players.filter(p => p.team === team)
+    firstDF.position = nextDF.position = 'DF'
+    if (injured) recordInjury(s, { playerId: firstDF.id, reason: 'unable to continue' })
+    recordInjury(s, { playerId: nextDF.id, reason: 'assessment' })
+    recordInjury(s, { playerId: nextDF.id, cleared: true })
+    tick(s, { type: 'card', team, reason: 'violent', cards: [{ color: 'red', playerId: keeper.id }] })
+    const { eligible } = s.shootout
+    const size = injured ? 9 : 10
+    const standIn = injured ? nextDF : firstDF
+    assert.ok(!eligible[team].includes(keeper.id))
+    if (injured) assert.ok(!eligible[team].includes(firstDF.id))
+    assert.equal(eligible[team][0], standIn.id)
+    verifyTwoRotations(s, team, standIn, size)
+    assert.equal(standIn.position, 'DF')
+  }
 })
 
 test('dismissals during shootout equalise both sides even below seven', () => {

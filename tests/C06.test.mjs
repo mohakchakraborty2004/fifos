@@ -1606,3 +1606,50 @@ test('committed penalties launch from turf and reach the swept inner or outer gl
   t.diagnostic(JSON.stringify({impact,surface,streamed,peak}))
   assert.ok(impact<.01 && surface<.02 && streamed<.025 && peak<.26)
 })
+
+test('distance-driven jockey, sprint arm opposition and staggered braking in practice', {
+  skip:!existsSync(new URL('../sim-qa/locomotion-inputs.mjs',import.meta.url))
+}, async t => {
+  const {playLocomotion} = await import('../sim-qa/locomotion-inputs.mjs')
+  for (const route of ['jockey','stride']) {
+    const jockey = route==='jockey'
+    const id = jockey ? 'CBA-sar' : 'CBA-orl'
+    const frames = []
+    await playLocomotion(42,route,(_,s)=>frames.push(structuredClone(s)))
+    for (const [hz,phase] of [[30,0],[30,1],[60,0],[120,0]]) {
+      const player = s=>s.players.find(q=>q.id===id)
+      const m = modelFor(player(frames[0]))
+      const at = name=>m.joints[name].getWorldPosition(vector())
+      const arms = []
+      let grounded=0, air=0, peak=0, compressed=0, spread=0
+      for (const s of frames) {
+        if (hz===30 && s.tick%2!==phase) continue
+        const p = player(s)
+        m.draw(s,hz,{tickFraction:1},p)
+        close(m.root.position.distanceTo({...p.pos,y:0}),0)
+        const left=at('leftFoot'), right=at('rightFoot')
+        if (jockey && s.tick>=78 && s.tick<=112) {
+          const loaded = Math.min(left.y,right.y)-.045*m.root.userData.height < .02
+          if (loaded) grounded++
+          air = loaded ? 0 : air+1
+          peak=Math.max(peak,air)
+        }
+        if (jockey && s.tick>=134 && s.tick<=175) {
+          if (m.joints.hips.position.y<.85 && m.joints.leftForeArm.rotation.x<-.8) compressed++
+        }
+        if (!jockey && s.tick>=174 && s.tick<=205) {
+          arms.push(m.joints.leftArm.rotation.x-m.joints.rightArm.rotation.x)
+        }
+        if (!jockey && s.tick>=260) spread=Math.max(spread,left.distanceTo(right))
+      }
+      if (jockey) {
+        assert.ok(peak*60/hz<=5 && grounded>=10)
+        assert.ok(compressed>=10)
+      } else {
+        assert.ok(Math.max(...arms)>.6 && Math.min(...arms)<-.6)
+        assert.ok(spread<.45)
+      }
+      m.dispose()
+    }
+  }
+})

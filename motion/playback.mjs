@@ -13,6 +13,9 @@ function input(p, s, fraction) {
     // Shield and landing checks have a further reach of less than 1.7 m.
     if (!q.red && q.id !== id && Math.hypot(q.pos.x-pos.x,q.pos.z-pos.z) < 3.6) {
       players.push({team:q.team,pos:q.pos,vel:q.vel})
+    } else if (q.team===team && !q.red && q.id!==id && Math.hypot(q.pos.x-pos.x,q.pos.z-pos.z)<=21) {
+      // Teammate position is sufficient for an off-ball glance.
+      players.push({team:q.team,pos:q.pos})
     }
   }
   return JSON.stringify([

@@ -188,6 +188,10 @@ export function createLeg(THREE, joints, side, sign) {
     }
     // Finish the horizontal transfer before bearing weight. On descent,
     // take up the last bit of boot clearance as the ankle flattens.
+    if (limit && !reset && !contact && !locked) {
+      // Finish the free ankle turn before recording the heel-strike yaw.
+      heading = priorYaw+clamp(wrap(heading-priorYaw),-18*dt,18*dt)
+    }
     const landing = !reset && prior.y>target.y && target.y-sole < .010*reach
     if (!locked && !contact && (landing || target.y<=sole+.005) && Math.abs(pitch)<.055) {
       if (landing && target.y>sole+.005) {
@@ -204,9 +208,16 @@ export function createLeg(THREE, joints, side, sign) {
       pitch = 0
     }
     if (limit && !reset) {
-      if (!contact && !locked) heading = priorYaw+clamp(wrap(heading-priorYaw),-18*dt,18*dt)
       target.y = clamp(target.y, prior.y - 9*dt, prior.y + 9*dt)
-      target.sub(prior).clampLength(0, limit*dt).add(prior)
+      if (supporting && !locked && !contact && limit<10 && target.distanceTo(prior)>limit*dt) {
+        // Lift before driving off a loaded ankle. Limiting the diagonal
+        // vector alone flattens the release when the intended step is long.
+        const lift = clamp(target.y-prior.y,0,limit*dt*.4)
+        const y = prior.y+lift
+        target.y = prior.y
+        target.sub(prior).clampLength(0,Math.sqrt((limit*dt)**2-lift*lift)).add(prior)
+        target.y = y
+      } else target.sub(prior).clampLength(0, limit*dt).add(prior)
     }
     priorYaw = heading
     prior.copy(target)

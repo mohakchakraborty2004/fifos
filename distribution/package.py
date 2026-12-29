@@ -1,13 +1,14 @@
 """Pack a freshly exported FIFOS tree. Run only on a reviewed git archive."""
 from pathlib import Path
+import re
 import sys
 from zipfile import ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
-# Use exact paths for all data, notices and documentation. No recursive copies.
+# Required project files. All other paths pass through the non-recursive rules below.
 FILES = {
     'README.md', 'package.json', 'package-lock.json', 'server.mjs', 'index.html',
-    'distribution/package.py', 'distribution/server.env.example',
+    'distribution/package.py', 'distribution/test_package.py', 'distribution/server.env.example',
     'distribution/CREDITS.md', 'distribution/TESTS.md', 'tests/D05.test.mjs',
     'host/index.mjs', 'contracts/index.mjs', 'integration/simulation.mjs',
     'integration/main.mjs', 'integration/scene.mjs', 'integration/overview.mjs',
@@ -15,6 +16,8 @@ FILES = {
     'roster/index.mjs', 'roster/kits.mjs', 'roster/league.mjs',
     'roster/rivals.mjs', 'roster/squad.mjs', 'lobby/index.mjs', 'lobby/lobby.css',
     'sim-qa/README.md', 'online-qa/README.md', 'perf/README.md', 'visual-qa/README.md',
+    # This is the QA observer source, never its recorded output.
+    'online-qa/trace.mjs',
     'match/laws.md', 'discipline/README.md', 'offside/README.md',
     'restarts/README.md', 'runtime/README.md', 'runtime/demo.html',
     # The A01 test reads the design notes. Keep the linked drawing with them.
@@ -28,15 +31,36 @@ stadium strike sync tactics tests visual-qa
 """.split()
 
 
+# Keep browser source names aligned with server.mjs. Never copy a tool tree,
+# texture directory or capture folder wholesale, even inside a runtime module.
+SOURCE = re.compile(r'[A-Za-z0-9_-]+\.(?:mjs|css)')
+TEST = re.compile(r'[A-Za-z0-9_-]+\.test\.mjs')
+EXCLUDED = re.compile(r'private|credential|secret|password|token|trace|api[-_]?key|^cache[-_]', re.I)
+ATHLETE_NOTICES = {
+    'MAKEHUMAN.MD', 'PROVENANCE.MD', 'CREDITS.MD', 'ASSET_CREDITS.MD',
+    'LICENSE', 'LICENSE.MD', 'LICENSE.TXT', 'NOTICE', 'NOTICE.MD', 'NOTICE.TXT',
+}
+
+
 def sources():
     paths = set(FILES)
     for name in MODULES:
         folder = ROOT / name
         if folder.is_symlink():
             raise ValueError(f'Unexpected symlink: {folder}')
+        source = TEST if name == 'tests' else SOURCE
         for file in folder.glob('*'):
-            if file.suffix in {'.mjs', '.css'} and not file.name.startswith('.'):
+            if EXCLUDED.search(file.name):
+                continue
+            notice = name == 'athlete' and file.name.upper() in ATHLETE_NOTICES
+            if source.fullmatch(file.name) or notice:
                 paths.add(file.relative_to(ROOT).as_posix())
+    # Earlier v1 exports contain neither generated module. When present the
+    # pair and the asset author's original provenance travel together.
+    geometry = {'athlete/anatomy.mjs', 'athlete/surface.mjs'}
+    if geometry & paths:
+        paths.update(geometry)
+        paths.add('athlete/MAKEHUMAN.md')
     return sorted(paths)
 
 

@@ -6,10 +6,22 @@ seeded squad data in `roster/`. The v1 edition contains eight squads of
 together, including the fixed seed in `squad.mjs`.
 
 The project draws its own badges and menu artwork (`identity/`, `lobby/`),
-models players (`athlete/`, `motion/`) and builds the stadium (`stadium/`), pitch and turf
-(`pitch/`, `lighting/`) in code. The effects in `sound/` use synthesized
+animates players (`athlete/`, `motion/`) and builds the stadium, pitch and
+turf (`stadium/`, `pitch/`, `lighting/`) in code. The effects in `sound/` use synthesized
 Web Audio. No reference footage, recorded soundtrack or real team assets
 are required.
+
+## Player geometry
+
+The realism build uses MakeHuman v1.3.0, revision
+`1f508f6083b2f823dab15de924b3bde72e08d77c`. The athlete author processed
+MakeHuman's CC0 core `base.obj` and adult male targets offline using
+`wavefront` and `algos3d`. Builds with this geometry bundle it locally in
+`athlete/anatomy.mjs` and `athlete/surface.mjs`. See `athlete/MAKEHUMAN.md`
+in those builds for the author's source and processing notes. Playing
+requires no MakeHuman installation, add-ons or additional asset downloads.
+
+## Dependencies
 
 The lockfile pins the runtime dependencies below. npm installs these
 packages separately. Playwright and its test tools are development-only

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseEnv } from 'node:util'
 import { clubs, rosterVersion } from '../roster/index.mjs'
@@ -63,12 +63,38 @@ test('D05 production host pairs two seats and advances a shared match', { skip }
   for (const p of peers) assert.deepEqual(p.errors, [])
 })
 
+// Compare the integrated sources with the actual production server, including
+// optional visual paths that a particular browser or graphics tier may skip.
+async function checkVisualFiles(origin) {
+  const folders = ['athlete', 'ball', 'camera', 'identity', 'lighting', 'motion', 'pitch', 'stadium']
+  for (const folder of folders) {
+    const dir = new URL('../' + folder + '/', import.meta.url)
+    for (const name of await readdir(dir)) {
+      if (!/^[\w-]+\.mjs$/.test(name)) continue
+      const path = '/' + folder + '/' + name
+      const response = await fetch(new URL(path, origin), { redirect: 'error' })
+      assert.equal(response.status, 200, 'Missing release file ' + path)
+      assert.match(response.headers.get('content-type'), /^(text|application)\/javascript\b/)
+      const expected = await readFile(new URL(name, dir))
+      assert.ok(expected.equals(Buffer.from(await response.arrayBuffer())), 'Stale release file ' + path)
+    }
+  }
+}
+
 test('D05 unpacked game joins from two browser profiles and acknowledges play', { skip }, async t => {
   const origin = localOrigin()
   const response = await fetch(origin, { redirect: 'error' })
   assert.equal(response.status, 200, 'npm start must serve the game at /')
   assert.match(response.headers.get('content-type'), /^text\/html/)
   assert.equal((await fetch(new URL('/metrics', origin))).status, 404, 'Disable test mode')
+  await checkVisualFiles(origin)
+  for (const path of ['/.env', '/.git/config', '/.ao/session.json', '/distribution/package.py',
+    '/athlete/MAKEHUMAN.md', '/athlete/PROVENANCE.md', '/athlete/MakeHuman.exe',
+    '/athlete/tools/convert.mjs', '/athlete/credentials.mjs', '/athlete/private-trace.mjs',
+    '/online-qa/trace.mjs', '/online-qa/trace.jsonl', '/reference/footage.mp4']) {
+    const result = await fetch(new URL(path, origin), { method: 'HEAD', redirect: 'error' })
+    assert.equal(result.status, 404, 'Unexpected public route ' + path)
+  }
   const { chromium } = await import('playwright')
   const browser = await chromium.launch({ executablePath: process.env.FIFOS_QA_CHROMIUM })
   t.after(() => browser.close())

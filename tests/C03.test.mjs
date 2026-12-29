@@ -391,3 +391,91 @@ test('repeated cuts, loaded shield, stop and pivot, mirrored feet and live oppos
   assert.ok(duel.hits.some(h=>h.id==='back'))
   assert.ok(duel.lost>0)
 })
+
+test('rolling, descending and over-height passes meet the same reachable boot',live,async t=>{
+  function receive(height,vertical,marked,control=85) {
+    const {p,s,ctx} = setup()
+    p.facing = v(-0.6,0.8)
+    p.attributes.control = control
+    ctx.commands.mid = command(v(0,1))
+    if (marked) {
+      const marker = player('back',1)
+      marker.pos = v(1.05,0.82)
+      s.players.push(marker)
+      ctx.commands.back = command(v())
+    }
+    Object.assign(s.ball,{pos:{x:-0.48,y:height,z:0.22},vel:{x:12,y:vertical,z:0}})
+    for (const q of s.players) movePlayer(q,ctx.commands[q.id],ctx)
+    planTouches(s,ctx)
+    stepBall(s,ctx)
+    updatePossession(s,ctx)
+    if (!ctx.touches.length) return null
+    assert.equal(s.lastTouch.playerId,p.id)
+    const {x,y,z} = s.ball.vel
+    return {angle:Math.atan2(z,x)*180/Math.PI,x,y,possession:s.possession}
+  }
+  const roll = receive(0.11,0,false)
+  const bounce = receive(0.24,-1.5,false)
+  const pressed = receive(0.24,-1.5,true)
+  const novice = receive(0.24,-1.5,true,40)
+  t.diagnostic(JSON.stringify({roll,bounce,pressed,novice}))
+  assert.equal(roll.possession,0)
+  assert.ok(roll.angle>bounce.angle && bounce.angle>pressed.angle && pressed.angle>novice.angle)
+  assert.ok(Math.abs(pressed.y)<1.5)
+  assert.equal(receive(0.55,-1.5,false),null)
+})
+
+test('11v11 outside carry coasts straight or brakes after the input, with both seats seeing the same contact',live,async()=>{
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {createSync,encodeSnapshot} = await import('../sync/index.mjs')
+  const wire = obj=>JSON.parse(JSON.stringify(obj))
+  const packet = (s,base=null)=>wire(encodeSnapshot(s,base,-1,1000+s.tick*1000*dt))
+  const seen = new Set()
+  function verify(s,before) {
+    const h = s.lastTouch
+    const event = s.events.find(e=>e.tick===h.tick && e.playerId===h.playerId && e.kind===h.kind)
+    assert.equal(event.foot,h.foot)
+    assert.deepEqual(event.contactPoint,h.contactPoint)
+    assert.ok(h.contactPoint && ['L','R'].includes(h.foot))
+    for (const seat of [0,1]) {
+      const client = createSync({seat,send:assert.fail})
+      try {
+        assert.ok(client.receive(packet(before)))
+        assert.ok(client.receive(packet(s,before)))
+        const out = client.sample()
+        assert.deepEqual(out.lastTouch,wire(h))
+        assert.deepEqual(out.events,wire(s.events))
+      } finally { client.dispose() }
+    }
+    seen.add(h.foot)
+  }
+  const straight = []
+  let straightNext
+  for (const angle of [0,90,-90,180]) {
+    for (const cut of angle ? [198,199,200] : [199]) {
+      const game = createPractice({seed:42})
+      const s = game.getState()
+      const contacts = []
+      for (let tick=1;tick<=254;tick++) {
+        const a = (tick<cut ? 0 : tick===cut && angle===180 ? 135 : angle)*Math.PI/180
+        const move = tick>=19 && tick<=45 ? v(0.25,0.4) :
+          tick<112 ? v() : v(Math.cos(a),Math.sin(a))
+        const c = {...command(move),matchId:s.matchId,tick,seq:tick,aim:v(0.5,Math.sqrt(0.75)),assist:0.5}
+        if (tick>=3 && tick<=45) Object.assign(c,{action:'through',
+          edge:tick===3?'press':tick===45?'release':'hold',held:Math.min(tick-2,42)*dt})
+        const before = !angle && seen.size<2 ? structuredClone(s) : null
+        game.step(c)
+        const h = s.lastTouch
+        if (!angle) straight[tick] = structuredClone(s.ball)
+        else if (tick<cut) assert.deepEqual(s.ball,straight[tick])
+        if (h?.tick!==tick || h.kind!=='dribble') continue
+        if (before && !seen.has(h.foot)) verify(s,before)
+        if (tick>=cut && h.playerId==='CBA-orl') contacts.push(tick)
+      }
+      assert.ok(contacts.length>=2)
+      if (angle) assert.ok(contacts[0]<straightNext)
+      else straightNext = contacts[0]
+    }
+  }
+  assert.deepEqual(seen,new Set(['L','R']))
+})

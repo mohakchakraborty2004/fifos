@@ -157,7 +157,8 @@ function touch(p, command, s, hit, carrying) {
   const closed = Math.max(0, -hit.front, -x*p.facing.x - z*p.facing.z)
   const skill = p.balance * p.attributes.control / 99
   const bounce = clamp((hit.height-RADIUS)*3 + Math.abs(vel.y)*0.12)
-  const pressure = !strikes.has(command?.action) && !carrying && incoming > 2 &&
+  const windingUp = strikes.has(command?.action ?? 'none')
+  const pressure = !windingUp && !carrying && incoming > 2 &&
     s.players.some(q => q.team !== p.team && !q.red &&
       Math.hypot(p.pos.x-q.pos.x,p.pos.z-q.pos.z) < 1.5)
   const leak = (0.10 * (1 - skill) + 0.18 * closed + (sprint ? 0.17 : 0)
@@ -166,14 +167,13 @@ function touch(p, command, s, hit, carrying) {
   const forward = Math.max(0, p.vel.x*x + p.vel.z*z)
   const pace = clamp(forward / 8)
   // At top speed the next stride already supplies most of a long push.
-  const fast = carrying && !strikes.has(command?.action) ? clamp((forward - 5) / 3) : 0
+  const fast = carrying && !windingUp ? clamp((forward - 5) / 3) : 0
   const lead = sprint ? 3.2 - 1.5*pace - 0.4*fast : command?.shield ? 0.52 : 1.1 - 0.45*pace
   const speed = forward + lead * clamp(input)
   const turning = !moving || forward < 0.97*Math.hypot(p.vel.x,p.vel.z) ||
     (!sprint && x*p.facing.x + z*p.facing.z < 0 && hit.front > 0)
   // Let a straight roll travel freely while there's still room for the
   // next step. A wind-up needs a little extra space to swing through.
-  const windingUp = strikes.has(command?.action)
   const room = windingUp ? 0.55 : 0.48
   if (carrying && !sprint && !command?.shield && !turning && forward > 3 &&
       hit.distance < 0.7 && hit.dx*x + hit.dz*z > room &&
@@ -233,15 +233,15 @@ export function planTouches(s, ctx) {
     if (command?.action === 'slide' || command?.action === 'tackle') continue
     // A missed release must not silently turn into a successful dribble.
     if (command?.edge === 'release' && strikes.has(command.action)) continue
-    const previous = s.lastTouch?.playerId === p.id
-    const windingUp = strikes.has(command?.action)
+    const previous = s.lastTouch?.playerId === p.id ? s.lastTouch : null
+    const windingUp = strikes.has(command?.action ?? 'none')
     // The delay of a committed dribble is set by the step that made it.
     // Switching sprint during a cut cannot retroactively lengthen the step.
-    if (previous && (s.lastTouch?.kind !== 'dribble' || p.nextDribbleTick == null || windingUp)) {
-      const elapsed = (s.tick - s.lastTouch.tick) * ctx.dt
+    if (previous && (previous.kind !== 'dribble' || p.nextDribbleTick == null || windingUp)) {
+      const elapsed = (s.tick - previous.tick) * ctx.dt
       if (elapsed < strideDelay(command)) continue
     }
-    const carrying = previous && s.lastTouch?.kind === 'dribble' &&
+    const carrying = previous?.kind === 'dribble' &&
       s.ball.pos.y < 0.18 &&
       Math.hypot(s.ball.vel.x-p.vel.x,s.ball.vel.z-p.vel.z,s.ball.vel.y) <= 3.5
     const hit = interception(p, s.ball, ctx.dt, carrying && !windingUp)

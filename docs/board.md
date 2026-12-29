@@ -12,9 +12,9 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B02 | ball | 38c04db9 | B01 | verified | 39f50ab D02 travel, rebound and crossings |
 | B03 | movement | 0ed8e0aa | A02 | verified | c6f0359 D01 opposite movement and D02 |
 | B04 | input | d08ff89b | A02 | verified | 3b41230 11 rapid trials on 4b56b25, both J and K held times matched DOM timestamps |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | d89d8b1 D01 full journey and same-tick quit |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 5c7a12a host queue tests passed, network recheck pending |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
-| B07 | lighting | 53fb93e0 | B01 | ready for integration | e2b886c drill inspected, D03 views pending |
+| B07 | lighting | 53fb93e0 | B01 | ready for integration | ff34224 low lighting integrated, D04 comparison pending |
 | B08 | stadium | c860cc09 | B01–02 | ready for integration | ab77616 low crowd culling integrated, D04 profile pending |
 | B09 | identity | 93180a53 | A03 | ready for integration | 2abea7c D03 kit review pending |
 | B10 | athlete | f0f526a5 | A03 B09 | ready for integration | e611e23 live drill rendered, D03 pending |
@@ -40,7 +40,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 49e08ae 1–0, rematch and owner latency runs at 50, 100 and 180 ms on fb09d7b |
 | D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 4e80465 all 57 strict tests passed including reset and complete cutback |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | verified | 459881d second pass at fb09d7b verified retry notice, replay HUD and stands |
-| D04 | perf | cbdc3a77 | A02 B05 D01 | ready for integration | b7b01ed profile pending |
+| D04 | perf | cbdc3a77 | A02 B05 D01 | ready for integration | b474f95 deferred and raw comparison pending |
 | D05 | distribution | 49601609 | D01–04 | verified | 0e721b9 two release rehearsals 6/6 on 4b56b25 including virtual LAN |
 
 ## Reproduce

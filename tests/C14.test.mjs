@@ -224,7 +224,7 @@ test('B12 stats and recent events have stable home-away order for both seats', (
   const summary = view(s).broadcast.summary
   assert.deepEqual(view(s, 1).broadcast.summary, summary)
   assert.deepEqual(summary.rows.map(r => [r.home, r.label, r.away]), [
-    ['33%', 'Possession', '67%'], [1, 'Shots', 1], [1, 'Shots on target', 1], [1, 'Saves', 0],
+    ['33%', 'Control share', '67%'], [1, 'Shots', 1], [1, 'Shots on target', 1], [1, 'Saves', 0],
     [0, 'Corners', 0], [0, 'Fouls', 0], [2, 'Passes', 0], [1, 'Tackles', 1],
     [0, 'Yellow cards', 0], [0, 'Red cards', 0]
   ])
@@ -232,10 +232,36 @@ test('B12 stats and recent events have stable home-away order for both seats', (
   assert.deepEqual(s, before)
   for (const seat of [0, 1]) {
     const partial = { ...s, stats: [null, { possession: 0, goals: 0, possessionTicks: 200 }] }
-    assert.deepEqual(view(partial, seat).broadcast.summary.rows, [{ label: 'Possession', home: '—', away: '0%' }])
+    assert.deepEqual(view(partial, seat).broadcast.summary.rows, [{
+      label: 'Control share', home: '—', away: '0%',
+      detail: 'VGR 3.33 s\nShare of combined control time.\nLoose-ball time excluded.'
+    }])
     const missing = view({ ...s, stats: undefined }, seat).broadcast.summary
     assert.deepEqual(missing.rows, [])
     assert.deepEqual(missing.events, summary.events)
+  }
+})
+
+test('control share excludes loose time and distinguishes no control from one-sided control', () => {
+  const s = finalFrame()
+  s.tick = 1800
+  for (const seat of [0, 1]) {
+    for (const [home, away, percentages, expected, basis] of [
+      [60, 120, [33, 67], ['33%', '67%'], 'Share of 3.00 s under control.'],
+      [0, 0, [0, 0], ['—', '—'], 'No controlled time recorded.'],
+      [0, 1, [0, 100], ['0%', '100%'], 'Share of 0.02 s under control.'],
+      [1, 0, [100, 0], ['100%', '0%'], 'Share of 0.02 s under control.']
+    ]) {
+      const stats = [home, away].map((possessionTicks, team) => ({
+        ...s.stats[team], possessionTicks, possession: percentages[team]
+      }))
+      const { rows } = view({ ...s, stats }, seat).broadcast.summary
+      assert.equal(rows.length, 10)
+      assert.deepEqual([rows[0].home, rows[0].away], expected)
+      assert.deepEqual(rows[0].detail.split('\n'), [
+        `CBA ${(home / 60).toFixed(2)} s · VGR ${(away / 60).toFixed(2)} s`, basis, 'Loose-ball time excluded.'
+      ])
+    }
   }
 })
 
@@ -272,6 +298,10 @@ test('late lobby slot, repeated updates, replacement slot, rematch and exit pres
     assert.deepEqual(root.children, [])
     assert.deepEqual(slot.children, [action, host])
     const row = ui.stats.children[0]
+    assert.equal(ui.controlNote.hidden, false)
+    assert.equal(row.getAttribute('aria-describedby'), ui.controlNote.id)
+    assert.equal(row.title, ui.controlNote.textContent)
+    assert.match(row.title, /CBA 0.02 s · VGR 0.03 s/)
     ui.statScroll.scrollTop = 90
     ui.events.scrollTop = 10
     hud.update(structuredClone(s), { summaryRoot: slot })
@@ -287,6 +317,10 @@ test('late lobby slot, repeated updates, replacement slot, rematch and exit pres
     assert.equal(root.children[0], host)
     assert.equal(ui.summary.hidden, true)
     assert.equal(ui.statScroll.scrollTop, 0)
+    assert.equal(ui.stats.children.length, 0)
+    assert.equal(ui.events.children.length, 0)
+    assert.equal(ui.controlNote.hidden, true)
+    assert.equal(ui.controlNote.textContent, '')
     hud.update({ ...s, matchId: 'new' }, { summaryRoot: slot })
     hud.dispose()
     assert.deepEqual(slot.children, [action])

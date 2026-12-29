@@ -95,7 +95,7 @@ export function selectPlayers(s, inputs, ctx) {
   const restart = s.phase === 'live' ? null : s.restart
   const target = restart?.pos ?? ballTarget(s)
 
-  for (const team of [0, 1]) {
+  for (const team of /** @type {const} */ ([0, 1])) {
     const lock = sides[team]
     const input = inputs[team]?.matchId === s.matchId ? inputs[team] : null
     const press = input?.action === 'switch' && input.edge === 'press' &&

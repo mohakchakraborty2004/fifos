@@ -5,7 +5,7 @@ import { pitch, restartPosition } from '../pitch/index.mjs'
 /** @typedef {{team:Team,takerId:string,attempt:number}} Shootout */
 /** @typedef {import('../contracts/index.mjs').State & {lastRestart?:LastRestart|null,shootout?:Shootout|null,penaltyExtended?:boolean}} State */
 /** @typedef {{type:'goal'|'miss',team:Team,shootout:true,attempt:number,reason:string,cards?:Decision['cards']}} KickResult */
-/** @typedef {import('../contracts/index.mjs').Context} Context */
+/** @typedef {import('../contracts/index.mjs').Context & {prevLastTouch?:State['lastTouch']}} Context */
 /** @typedef {import('../contracts/index.mjs').Team} Team */
 
 // Only compare event times with a tolerance. Line tangency remains strict.
@@ -45,8 +45,9 @@ function firstExit(path) {
 
 /** @param {State} s @param {Context} ctx @param {number} t */
 function touchAtExit(s, ctx, t) {
-  // Physics may already have written a contact from beyond the line.
-  let last = s.lastTouch
+  // Physics may already have overwritten lastTouch beyond the line. An
+  // explicit null means no prior touch. Only older callers omit the snapshot.
+  let last = ctx.prevLastTouch === undefined ? s.lastTouch : ctx.prevLastTouch
   if (last?.tick === s.tick && last.t > t + timeEpsilon) last = null
   for (const touch of ctx.touches) {
     if (touch.t <= t + timeEpsilon && (!last || last.tick !== s.tick || touch.t >= last.t)) {
@@ -66,7 +67,8 @@ function boundary(s, ctx, exit) {
   const { t, pos } = exit
   const touch = touchAtExit(s, ctx, t)
   const direct = s.lastRestart?.otherTouched ? null : s.lastRestart
-  const lastTeam = touch?.team ?? direct?.team ?? s.possession
+  // If every contact was too late, post-physics possession can be too late too.
+  const lastTeam = touch?.team ?? direct?.team ?? (ctx.touches.length ? null : s.possession)
   if (!exit.goalLine) {
     const team = lastTeam === 0 ? 1 : 0
     return {

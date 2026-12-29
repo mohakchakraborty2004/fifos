@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { planTouches, updatePossession } from '../dribble/index.mjs'
 import { pitch } from '../pitch/index.mjs'
 import { decide } from '../referee/index.mjs'
 import { matchFactory } from '../sim-qa/match.mjs'
@@ -134,6 +135,90 @@ test('throw uses the last eligible touch and crossing location, even after a ret
   ctx.touches.push(s.lastTouch)
   assert.deepEqual(decide(s, ctx).restart, { kind: 'throw', team: 1, pos: { x: -1.5, z: 34 } })
   assert.equal(decide(...frame([point(0, 0, 34), point(1, 0, 34.11)])), null)
+})
+
+test('a reception outside either touchline cannot reverse the throw-in', async () => {
+  const make = await matchFactory(20260011)
+  for (const sign of [1, -1]) {
+    const { s, runner, marker, context, stepBall, adjudicate } = make()
+    const [passer, receiver] = sign === 1 ? [runner, marker] : [marker, runner]
+    place(receiver, 0, sign * 34.90).facing = xy(0, -sign)
+    launch(s, xyz(0, radius, sign * 34.04), xyz(0, 0, sign * 16))
+    s.lastTouch = { ...touch(passer.team, 0.9, 'pass'), tick: s.tick,
+      playerId: passer.id, pos: xyz(0, radius, sign * 32) }
+    const ctx = context()
+    ctx.prevLastTouch = structuredClone(s.lastTouch)
+    planTouches(s, ctx)
+    stepBall(s, ctx)
+    updatePossession(s, ctx)
+    const reception = s.lastTouch
+    assert.equal(reception.playerId, receiver.id)
+    assert.ok(Math.abs(reception.pos.z - sign * 34.15) < 0.001)
+    assert.equal(s.possession, receiver.team)
+    const ruling = adjudicate(ctx)
+    assert.ok(ruling.t < reception.t)
+    assert.deepEqual(s.restart, { kind: 'throw', team: receiver.team, pos: xy(0, sign * 34) })
+    assert.equal(s.lastTouch, reception)
+  }
+})
+
+test('the last touch at or before tangency supersedes the previous pass', () => {
+  const path = [point(0, 5, 34), point(1, 5, 34.22)]
+  for (const t of [0.3, 0.5, 0.50001]) {
+    const [s, ctx] = frame(path, touch(0, 0.8))
+    ctx.prevLastTouch = { ...touch(0, 0.9, 'pass'), tick: s.tick - 1 }
+    ctx.touches.unshift(touch(1, t, 'block'))
+    const ruling = decide(s, ctx)
+    assert.equal(ruling.t, 0.5)
+    assert.equal(ruling.restart.team, t <= 0.5 ? 0 : 1)
+  }
+})
+
+test('late touches cannot swap corners and goal kicks at either end', () => {
+  for (const sign of [-1, 1]) {
+    const attacker = sign === 1 ? 0 : 1
+    const path = [point(0, sign * 52.5, 7), point(1, sign * 52.72, 7)]
+    for (const team of [0, 1]) {
+      const [s, ctx] = frame(path, touch(1 - team, 0.8))
+      s.possession = 1 - team
+      ctx.prevLastTouch = { ...touch(team, 0.9), tick: s.tick - 1 }
+      const kind = team === attacker ? 'goalKick' : 'corner'
+      assert.deepEqual(decide(s, ctx).restart, {
+        kind, team: 1 - team, pos: pitch.restartAnchors[kind][sign === 1 ? 3 : 1]
+      })
+    }
+  }
+})
+
+test('a late save preserves the scorer and the direct keeper throw restriction', () => {
+  const [s, ctx] = frame(shot, touch(1, 0.8, 'save'))
+  ctx.prevLastTouch = { ...touch(0, 0.9), tick: s.tick - 1 }
+  const goal = decide(s, ctx)
+  assert.equal(goal.type, 'goal')
+  assert.equal(goal.playerId, ctx.prevLastTouch.playerId)
+  ctx.prevLastTouch.kind = 'throw'
+  assert.equal(decide(s, ctx).restart.kind, 'goalKick')
+})
+
+test('an explicit null snapshot clears attribution while an absent field uses eligible state', () => {
+  const [s, ctx] = frame(shot, null)
+  s.lastTouch = { ...touch(0, 0.9), tick: s.tick - 1 }
+  assert.equal(decide(s, ctx).playerId, 'home-9')
+  ctx.prevLastTouch = null
+  assert.equal(decide(s, ctx).playerId, undefined)
+  ctx.touches.push(touch(0, 0.2))
+  assert.equal(decide(s, ctx).playerId, 'home-9')
+})
+
+test('with no previous touch, possession gained beyond the line cannot decide the restart', () => {
+  const path = [point(0, 52.5, 6), point(1, 52.72, 6)]
+  const [s, ctx] = frame(path, null)
+  ctx.prevLastTouch = null
+  const original = decide(s, ctx)
+  s.lastTouch = touch(1, 0.8, 'dribble')
+  ctx.touches.push(s.lastTouch)
+  s.possession = 1
+  assert.deepEqual(decide(s, ctx), original)
 })
 
 test('switched ends determine scoring team, including own goals from a previous tick', () => {

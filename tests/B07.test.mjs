@@ -253,7 +253,9 @@ test('world cells survive patch changes and replay cuts on both tiers', () => {
     camera.lookAt(0, 0, 0)
     update({ ball: { pos: { x: 0, y: 0.11, z: 0 } } }, 0, camera)
     const { farStem, bladeFade } = blades.geometry.attributes
-    assert.ok(blades.visible && blades.count > 500 && blades.count < (quality === 'low' ? 3500 : 10000))
+    assert.ok(blades.visible && blades.count > 150 && blades.count < (quality === 'low' ? 3500 : 10000))
+    const stems = blades.count * blades.geometry.index.count / (quality === 'low' ? 3 : 9)
+    assert.ok(stems > 1000)
     assert.ok(farStem.array.subarray(0, blades.count).every(v => v === 1))
     assert.ok(bladeFade.array.subarray(0, blades.count).some(v => v > 0 && v < 1))
     look(-0.02)

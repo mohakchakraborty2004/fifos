@@ -9,6 +9,9 @@ export function createBlades(T, turf, low) {
     transparent: true, depthWrite: false, side: T.DoubleSide,
     forceSinglePass: true, toneMapped: !low
   })
+  if (grass.mesh.geometry.hasAttribute('bladeOffset')) {
+    grass.mesh.material.defines = { GROUPED_BLADES: 1 }
+  }
   const time = { value: 0 }
   const pressure = { value: new Float32Array(45 * 3) }
   const count = { value: 0 }
@@ -17,6 +20,9 @@ export function createBlades(T, turf, low) {
     shader.uniforms.pressure = pressure
     shader.uniforms.pressureCount = count
     shader.vertexShader = `
+      #ifdef GROUPED_BLADES
+        attribute vec2 bladeOffset;
+      #endif
       attribute float bladeFade;
       attribute float farStem;
       uniform float grassTime;
@@ -27,6 +33,13 @@ export function createBlades(T, turf, low) {
       .replace('#include <uv_vertex>', `
         #include <uv_vertex>
         vec3 base = instanceMatrix[3].xyz;
+        #ifdef GROUPED_BLADES
+          // The offsets are local metres, independent of blade width,
+          // lean, compression and screen-size compensation.
+          vec2 axis = normalize(instanceMatrix[0].xz);
+          vec2 offsetXZ = mat2(axis, vec2(-axis.y, axis.x)) * bladeOffset;
+          base.xz += offsetXZ;
+        #endif
         #ifdef USE_MAP
           vMapUv = base.xz / vec2(128.0, 96.0) + 0.5;
         #endif
@@ -49,6 +62,19 @@ export function createBlades(T, turf, low) {
         transformed.y *= mix(1.0, 0.5 + 0.043 / height, farStem) * (1.0 - 0.85 * compression);
         transformed.z = (transformed.z + position.y * 0.09 * breeze) * (1.0 - compression);
         vColor.rgb *= mix(0.56 + 0.98 * position.y, 0.58 + 0.79 * position.y, farStem);
+        #ifdef GROUPED_BLADES
+          vColor.rgb *= 0.9 + 0.2 * fract(dot(base.xz, vec2(17.31, 31.7)));
+        #endif
+      `)
+      .replace('#include <project_vertex>', `
+        #ifdef GROUPED_BLADES
+          vec4 mvPosition = instanceMatrix * vec4(transformed, 1.0);
+          mvPosition.xz += offsetXZ;
+          mvPosition = modelViewMatrix * mvPosition;
+          gl_Position = projectionMatrix * mvPosition;
+        #else
+          #include <project_vertex>
+        #endif
       `)
     // The alpha of the turf texture encodes the mowing direction.
     shader.fragmentShader = 'varying float bladeAlpha;\n' + shader.fragmentShader

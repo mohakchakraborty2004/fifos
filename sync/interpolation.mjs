@@ -3,6 +3,9 @@
 /** @typedef {{x:number,y?:number,z:number}} Vector */
 const FRAME_MS = 1000 / 20
 const TICK_MS = 1000 / 60
+// 550 ms at 20 Hz, still 183 ms at 60 Hz for the 150 ms maximum delay.
+// Keep only motion inputs here. Event payloads live in one presentation window.
+const MAX_FRAMES = 12
 
 /** @param {Body} out @param {Body} a @param {Body} b @param {number} weight */
 function interpolateBody(out, a, b, weight) {
@@ -23,7 +26,7 @@ function interpolateBody(out, a, b, weight) {
  * The server can pause. Never run beyond the newest observed position.
  */
 export function createBuffer() {
-  /** @type {{state:State,time:number,serverTime:number,arrival:number}[]} */
+  /** @type {{state:Pick<State,'players'|'ball'|'lastTouch'>,time:number,serverTime:number,arrival:number}[]} */
   const frames = []
   let offset = Infinity
   let jitter = 0
@@ -51,8 +54,9 @@ export function createBuffer() {
     }
     // Follow the earliest arrival, drifting slowly towards a higher latency.
     offset = Math.min(offset + 1, arrival - time)
-    frames.push({ state, time, serverTime, arrival })
-    if (frames.length > 12) frames.shift()
+    const { players, ball, lastTouch } = state
+    frames.push({ state: { players, ball, lastTouch }, time, serverTime, arrival })
+    if (frames.length > MAX_FRAMES) frames.shift()
   }
 
   /** @param {State} out @param {0|1} seat @param {number} now */
@@ -82,5 +86,5 @@ export function createBuffer() {
     }
   }
 
-  return { push, apply }
+  return { push, apply, get size() { return frames.length } }
 }

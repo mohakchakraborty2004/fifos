@@ -6,6 +6,7 @@ import { createDirectory } from '../rooms/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
 import { movePlayer } from '../movement/index.mjs'
 import { createReplay } from '../replay/index.mjs'
+import { createBuffer } from '../sync/interpolation.mjs'
 import { createSync, encodeSnapshot } from '../sync/index.mjs'
 
 const epoch = 1800000000000
@@ -524,6 +525,184 @@ test('A04 seat recovery discards speculative input and resumes at a fresh author
   assert.deepEqual(client.sample(), live)
   assert.equal(client.input(command), false)
 })
+
+// Exercise long streams of delivery without relying on wall-clock timing.
+// Arrival times, server times and simulation ticks intentionally differ.
+for (const mode of ['steady', 'sparse', 'burst']) {
+  test(`long ${mode} stream bounds presentation history and keeps playout time`, () => {
+    const { live } = samples()
+    live.players = [local(live), local(live, 1)]
+    let now = 0
+    const client = createSync({ seat: 0, send: assert.fail, now: () => now })
+    const buffer = createBuffer()
+    let lastX = -Infinity
+    let first
+    for (let i = 0; i < 1200; i++) {
+      const dt = mode === 'sparse' ? 36 : 3
+      live.tick += dt
+      const elapsed = i * dt * 1000 / 60
+      now = mode === 'burst' ? Math.floor(i / 10) * 500 : elapsed
+      local(live, 1).pos.x = i / 100
+      const e = { id: live.matchId + ':' + i, tick: live.tick, type: 'touch' }
+      first ??= e
+      live.events.push(e)
+      if (live.events.length > 64) live.events.shift()
+      const frame = { v: 1, type: 'snapshot', ack: i, serverTime: epoch + elapsed, state: live }
+      assert.ok(client.receive(frame))
+      buffer.push(live, frame.serverTime, now)
+      assert.equal(buffer.size, mode === 'sparse' ? 1 : Math.min(i + 1, 12))
+      if (i % 20 !== 19) continue
+      const shown = client.sample(now + 25)
+      assert.equal(shown.tick, live.tick)
+      // A 324-tick inclusive window at 20 Hz, or sparse official survivors.
+      assert.equal(shown.events.length, Math.min(i + 1, mode === 'sparse' ? 64 : 109))
+      assert.deepEqual(shown.events.slice(-64), live.events)
+      const x = local(shown, 1).pos.x
+      assert.ok(x > lastX && x <= i / 100)
+      if (mode === 'steady') assert.ok(Math.abs(x - (i - 0.5) / 100) < 1e-8)
+      if (mode === 'sparse') assert.equal(x, i / 100)
+      lastX = x
+    }
+    assert.equal(client.receive(event(first)), false)
+    assert.equal(local(client.sample(now - 500), 1).pos.x, lastX)
+    assert.equal(local(client.sample(now + 500), 1).pos.x, local(live, 1).pos.x)
+    client.dispose()
+  })
+}
+
+test('overflow pins official decisions, deduplicates late arrivals and respects recovery and rematch', () => {
+  const { live, load } = samples()
+  const make = (n, tick) => ({ id: live.matchId + ':' + n, tick, type: 'touch' })
+  live.events = Array.from({ length: 64 }, (_, n) => make(n, live.tick - 400))
+  const client = createSync({ seat: 0, send: assert.fail })
+  assert.ok(client.receive(full(live)))
+  // Run past both payload and ID capacity without sampling. Keep the 64
+  // official entries even when the envelope stream runs ahead of the frame.
+  const burst = Array.from({ length: 12000 }, (_, i) => make(i + 64, live.tick + Math.floor(i / 40)))
+  for (const e of burst) assert.ok(client.receive(event(e)))
+  const shown = client.sample()
+  assert.deepEqual(shown.events, [...live.events, ...burst.slice(-128)])
+  for (const index of [0, 6000, 11750, 11999]) assert.equal(client.receive(event(burst[index])), false)
+  const late = make(12064, live.tick + 180)
+  assert.ok(client.receive(event(late)))
+  assert.equal(client.receive(event(late)), false)
+  assert.deepEqual(client.sample(), shown)
+
+  const next = advance(live, 300)
+  const a = make(12065, next.tick)
+  const b = make(12066, next.tick)
+  assert.ok(client.receive(event(b)))
+  assert.ok(client.receive(event(a)))
+  next.events = [{ ...a, type: 'save' }, b]
+  assert.ok(client.receive(full(next)))
+  const confirmed = client.sample()
+  assert.deepEqual(confirmed.events.slice(-2), next.events)
+  assert.deepEqual(confirmed.events, [...burst.slice(-126), ...next.events])
+  confirmed.events.at(-1).type = 'goal'
+  assert.deepEqual(client.sample().events.slice(-2), next.events)
+  assert.ok(client.receive({ v: 1, type: 'welcome', room: { matchId: live.matchId } }))
+  assert.equal(client.sample(), null)
+  assert.ok(client.receive(full(next)))
+  assert.deepEqual(client.sample().events.slice(-2), next.events)
+  assert.equal(client.receive(event(late)), false)
+  // Even deltas with no events field must expire transient effects.
+  const tick = next.tick + 325
+  assert.ok(client.receive({ v: 1, type: 'delta', matchId: live.matchId,
+    baseTick: next.tick, tick, patch: {}, ack: 0, serverTime: epoch + 5000 }))
+  assert.deepEqual(client.sample().events, next.events)
+  assert.equal(client.receive(event(burst.at(-1))), false)
+  const matchId = 'another'
+  assert.ok(client.receive({ ...load, matchId }))
+  assert.ok(client.receive(full({ ...live, tick: 0, matchId, events: [] })))
+  assert.equal(client.receive(event(b)), false)
+  assert.ok(client.receive(event({ ...a, tick: 0, id: matchId + ':1' })))
+  assert.equal(client.sample().events.length, 1)
+})
+
+test('long stream keeps between-frame net hits seekable after live eviction, without duplicate playback', () => {
+  const { live } = samples()
+  const replay = createReplay({ seat: 1, send: assert.fail })
+  const client = createSync({ seat: 1, send: assert.fail })
+  const start = live.tick
+  const goal = start + 3000
+  const hit = { id: live.matchId + ':net', type: 'net', tick: goal - 149, t: 0.3 }
+  for (let tick = start; tick <= goal; tick += 3) {
+    live.tick = tick
+    if (tick === goal) {
+      live.phase = 'goal'
+      live.score = [1, 0]
+      live.events = [{ id: live.matchId + ':goal', tick, type: 'goal' }]
+    }
+    if (tick > start) {
+      for (let i = 0; i < 3; i++) {
+        const e = { id: live.matchId + ':' + (tick - i), tick: tick - i, type: 'touch' }
+        assert.ok(client.receive(event(e)))
+      }
+      if (tick === goal - 147 && client.receive(event(hit))) replay.recordEvent(hit)
+    }
+    assert.ok(client.receive({ v: 1, type: 'snapshot', ack: 0, serverTime: epoch + tick * 1000 / 60, state: live }))
+    replay.record(live)
+    if (tick === goal - 147) assert.deepEqual(client.sample().events.filter(e => e.type === 'net'), [hit])
+  }
+  assert.equal(client.receive(event(hit)), false)
+  assert.equal(client.sample().events.some(e => e.type === 'net'), false)
+  const nets = ms => replay.sample(ms).events.filter(e => e.type === 'net')
+  assert.deepEqual(nets(0), [])
+  assert.equal(replay.sample(1500).tick, goal)
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(nets(24.999), [])
+    assert.deepEqual(nets(25), [hit])
+    assert.deepEqual(nets(800), [])
+  }
+  assert.deepEqual(client.sample().score, [1, 0])
+  replay.dispose()
+  client.dispose()
+})
+
+// Optional full-length integration reproduction. Run in the assembled tree
+// with FIFOS_C01_MATCH=1 node --test --test-name-pattern=seed-42 tests/C01.test.mjs
+// Measure sampling separately from simulation. Wall times are diagnostics only.
+if (process.env.FIFOS_C01_MATCH === '1') {
+  test('seed-42 default AI match keeps presentation cost bounded through full time', async t => {
+    const { create, step } = await import('../integration/simulation.mjs')
+    const s = create({ matchId: 'history', seed: 42, clubs: ['CBA', 'VGR'] })
+    const now = () => s.tick * 1000 / 60
+    const client = createSync({ seat: 0, send: assert.fail, now })
+    const frame = () => assert.ok(client.receive({
+      v: 1, type: 'snapshot', state: s, ack: -1, serverTime: epoch + now()
+    }))
+    frame()
+    let peak = 0
+    while (s.phase !== 'fulltime' && s.tick < 100000) {
+      const phase = s.phase
+      step(s, [null, null], [false, false])
+      for (const e of s.events) if (e.tick === s.tick) client.receive(event(e))
+      const checkpoint = s.tick % 10000 === 0 || s.phase === 'fulltime'
+      if (s.tick % 3 && phase === s.phase && !checkpoint) continue
+      frame()
+      if (!checkpoint) continue
+      for (let i = 0; i < 15; i++) client.sample()
+      global.gc?.()
+      const times = Array.from({ length: 151 }, () => {
+        const before = performance.now()
+        client.sample()
+        return performance.now() - before
+      }).sort((a, b) => a - b)
+      const shown = client.sample().events
+      peak = Math.max(peak, shown.length)
+      t.diagnostic(JSON.stringify({ tick: s.tick, generated: s.eventSeq, official: s.events.length,
+        shown: shown.length, eventBytes: Buffer.byteLength(JSON.stringify(shown)),
+        medianMs: +times[75].toFixed(3), p95Ms: +times[143].toFixed(3) }))
+      const ids = new Set(shown.map(e => e.id))
+      assert.equal(ids.size, shown.length)
+      assert.ok(s.events.every(e => ids.has(e.id)))
+    }
+    assert.equal(s.phase, 'fulltime')
+    assert.ok(peak <= 192)
+    assert.deepEqual(client.sample().score, s.score)
+    client.dispose()
+  })
+}
 
 // Isolated §8 harness. Real B04, B03 and A02, scripted B05/rules fixture.
 // Seeded uniform [-12,12) ms one-way jitter. In the loss runs, drop one in

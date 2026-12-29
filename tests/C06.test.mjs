@@ -2082,3 +2082,28 @@ test('a closing shuffle keeps distinct lanes, alternates support and tracks hip 
     assert.ok(flight<=5 && span>.07 && slip<.02 && Math.min(...support)>10)
   }
 })
+
+test('named carrier cuts reach the accepted foot on both meshes and clear the displayed endpoint',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {inspectTurnContacts}=await import('../sim-qa/turn-display.mjs')
+  if (!inspectTurnContacts) return t.skip('requires skinned contact probe')
+  let count=0, peak=0, overlap=0
+  for(const [angle,rate] of [[-45,{fps:60}],[90,{fps:30,odd:true}],[-90,{fps:30,odd:true}],
+      [-135,{fps:30}],[180,{fps:120}]]) {
+    const hits=inspectTurnContacts({mode:'practice',gear:'jog',angle,from:199,to:255},rate)
+    for (const hit of hits) {
+      if (!hit.drawn || !hit.foot) continue
+      count++
+      for(const [i,pair] of hit.impact.entries()) {
+        const error=Math.abs(pair[Number(hit.foot==='R')])
+        const inside=-Math.min(...hit.endpoint[i])
+        peak=Math.max(peak,error)
+        overlap=Math.max(overlap,inside)
+        assert.ok(error<=10 && inside<=10,JSON.stringify({angle,tick:hit.tick,rate,error,inside}))
+      }
+    }
+  }
+  if (!count) return t.skip('legacy dribbles have no anatomical foot')
+  t.diagnostic(JSON.stringify({count,peak,overlap}))
+})

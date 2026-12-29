@@ -108,6 +108,9 @@ function createSolver(THREE, { root, joints }) {
     let planted = !reset && retain && brace===undefined ? standing.anchor(support) : undefined
     if (kind==='slide' && support.distanceTo(origin)>standing.reach*.62) planted = undefined
     if (!repeat) supportYaw = brace ?? planted ?? reception.anchor(standing,kicking,support)
+    if (kind==='dribble' && named && !reset && planted===undefined && !repeat && speed<=3) {
+      standing.land(support,.072)
+    }
     const fore = (point.x - origin.x) * sin(yaw) + (point.z - origin.z) * cos(yaw)
     const transfer = !reset && carry.ready(kicking) && named === kicking && fore < -.16
     if (transfer) {
@@ -142,7 +145,7 @@ function createSolver(THREE, { root, joints }) {
     const power = shots.has(kind) ? 1 : passes.has(kind) || kind === 'kick' ? .74 :
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     contact = {
-      exchange, skip, tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
+      named:!!named, exchange, skip, tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
       extended:named===kicking && Math.abs(side)>.71 && fore<0, missed:event.outcome === 'miss', rear:fore < -.4 && Math.abs(side)<.26,
       slidePlant:kind==='slide' && planted!==undefined,
       cycle:clamp(.51*speed-1.24,1.8,3.8), previousCycle:contact?.cycle,
@@ -449,7 +452,7 @@ function createSolver(THREE, { root, joints }) {
         runningStep(leg,origin,contact.landingYaw,travel,first,drive*blend,contact.cycle)
       }
     }
-    const stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
+    let stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
       preparing ? age : 0,reset,dribble,kicking,accel,contact?.rear)
     // A heel trap sets the other boot from the actual collision. The
     // displayed ball can already be several centimetres past this point.
@@ -464,6 +467,9 @@ function createSolver(THREE, { root, joints }) {
     const moving = p.position!=='GK' && !hands && !header && !throwing && !p.impact
     if (moving) gait.sample(p,s,yaw,cadence,dt,reset,activity,forward,lateral,turn,brake,range,age,contact)
     carry.backstep(p,s.ball,yaw,forward,lateral,front,across,age,reset || !moving,contact)
+    if (moving && dribble && contact.named) {
+      stretch = carry.roll(p,yaw,front,across,spin,age,kicking,s.ball,stretch,lateral)
+    }
     pivot.sample(p,yaw,spin,dt,reset,moving,gait.room,range,age,contact)
     const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
     for (const leg of legs) {
@@ -473,8 +479,9 @@ function createSolver(THREE, { root, joints }) {
       const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||
         (contact?.running && age<.57) ? 15 : firstStep ? 3.4 :
         pivot.stance>.018 && speed<5.4 && !strike ? (speed<3.6 ? 5.7 : 9.6) : 0
-      const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) &&
-        !(moving && dribble && gait.marking>.85 && age>.065)
+      const replant = moving && dribble && ((gait.marking>.85 && age>.065) ||
+        (contact.named && (carry.planted===leg || (speed>3 && age>.04 && age<.11))))
+      const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) && !replant
       if (p.position === 'GK') gloves.brace(leg)
       const settling = s.phase==='shootout' && gloves.returning && p.keeper?.mode==='set' && !p.keeper.penaltySide && !s.restart
       const resetSpeed = settling ? (leg.loaded ? 2.4 : 4.2) : 0

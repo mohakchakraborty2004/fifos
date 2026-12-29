@@ -17,8 +17,10 @@ function input(p, s, fraction) {
   }
   return JSON.stringify([
     {id, team, number, position, pos, vel, facing, stride, balance, recovery, impact,
-      keeper:keeper && {mode:keeper.mode,sign:keeper.sign,hand:keeper.hand,target:keeper.target}},
+      keeper:keeper && {mode:keeper.mode,sign:keeper.sign,hand:keeper.hand,target:keeper.target,
+        dive:keeper.dive,penaltySide:keeper.penaltySide,committed:keeper.committed}},
     {matchId, tick, phase, possession, lastTouch, players,
+      restart:s.restart?.keeperId===id ? {keeperId:id,dive:s.restart.dive} : undefined,
       ball:{pos:ball.pos,vel:ball.vel,heldBy:ball.heldBy},
       events:s.events.filter(e => e.playerId === id)},fraction
   ])

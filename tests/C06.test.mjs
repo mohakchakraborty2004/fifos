@@ -1518,3 +1518,91 @@ test('slide starts from the loaded sole, rolls off and folds behind the leading 
     m.dispose()
   }
 })
+
+test('committed penalties launch from turf and reach the swept inner or outer glove', async t => {
+  const {create,step} = await import('../integration/simulation.mjs')
+  const {createSync,encodeSnapshot} = await import('../sync/index.mjs')
+  const {command,xy} = await import('../sim-qa/support.mjs')
+  let impact = 0, surface = 0, peak = 0, streamed = 0
+  for (const team of [0,1]) for (const sign of [-1,1]) for (const width of [.45,.8]) {
+    for (const wrong of [false,true]) {
+      const s = create({clubs:['CBA','VGR'],matchId:'test',seed:42})
+      const dir = s.attack[team]
+      s.phase = 'restart'
+      s.restart = {kind:'penalty',team,pos:xy(41.5*dir,0)}
+      const p = s.players.find(q=>q.team!==team && q.position==='GK')
+      const m = modelFor(p)
+      const meshes = surfaces(m.root)
+      const probes = meshes.map(gloveProbe)
+      const at = name => m.joints[name].getWorldPosition(vector())
+      const leading = sign===dir ? 'left' : 'right'
+      const side = width>.6 ? leading : leading==='left' ? 'right' : 'left'
+      let time, base, prior, parry, dive
+      const clients = wrong ? [] : [0,1].map(seat=>({
+        sync:createSync({send(){},seat,now:()=>time}), view:modelFor(p), seen:false
+      }))
+      for (let tick=1;tick<=76;tick++) {
+        const input = [0,1].map(i=>command(s,i,
+          tick===11 && i!==team ? {action:'rush',edge:'press',aim:xy(0,sign)} :
+          tick===16 && i===team ? {action:'shot',edge:'release',held:.5,
+            aim:xy(.6*dir,sign*width*(wrong ? -1 : 1))} : {}))
+        step(s,input,[true,true])
+        time = tick*1000/60
+        const packet = tick%3 ? null : encodeSnapshot(s,base,0,time)
+        if (packet) base = structuredClone(s)
+        for (const client of clients) {
+          const {sync,view} = client
+          if (packet) assert.ok(sync.receive(packet))
+          const out = sync.sample(time)
+          if (!out) continue
+          view.draw(out,60,{tickFraction:1},out.players.find(q=>q.id===p.id))
+          if (!client.seen && out.lastTouch?.save) {
+            client.seen = true
+            for (const mesh of surfaces(view.root)) {
+              streamed = Math.max(streamed,Math.abs(skinGap(mesh,[side+'Hand'],out.lastTouch.pos)-.11))
+            }
+          }
+        }
+        m.draw(s,120,{replay:true,tickFraction:1})
+        const steps = probes.map(probe=>probe(tick))
+        if (p.keeper?.mode==='dive' && !dive) {
+          dive = tick
+          close(at(leading+'Foot').y,m.root.userData.height*.045,.002)
+        }
+        if (dive) peak = Math.max(peak,...steps)
+        close(m.root.position.distanceTo({...p.pos,y:0}),0)
+        const pair = p.keeper && vector().copy(p.keeper.hand).add(m.root.position)
+        if (s.lastTouch?.tick===tick && s.lastTouch.save) {
+          assert.ok(!wrong && dive)
+          parry = s.lastTouch
+          const centre = prior.clone().lerp(pair,parry.t)
+          centre.z += sign*(width>.6 ? .11 : -.11)
+          close(centre.distanceTo(parry.pos),.235,.0001)
+          const target = vector().copy(parry.pos).lerp(centre,.11/.235)
+          assert.ok(at(side+'Arm').distanceTo(target)<m.root.userData.height*.409)
+          for (const mesh of meshes) {
+            const gap = skinGap(mesh,[side+'Hand'],parry.pos)-.11
+            impact = Math.max(impact,Math.abs(gap))
+            surface = Math.max(surface,skinGap(mesh,[side+'Hand'],target))
+            // The outgoing rebound is already separated at the integer tick.
+            assert.ok(skinGap(mesh,[side+'Hand'],s.ball.pos)>.105)
+          }
+        }
+        prior = pair
+      }
+      assert.ok(dive)
+      if (wrong) {
+        assert.equal(parry,undefined)
+        assert.equal(s.score[team],1)
+      } else assert.equal(parry?.kind,'parry')
+      for (const {view,sync,seen} of clients) {
+        assert.ok(seen)
+        view.dispose()
+        sync.dispose()
+      }
+      m.dispose()
+    }
+  }
+  t.diagnostic(JSON.stringify({impact,surface,streamed,peak}))
+  assert.ok(impact<.01 && surface<.02 && streamed<.025 && peak<.26)
+})

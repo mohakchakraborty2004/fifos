@@ -22,25 +22,56 @@ export function createGloves(THREE, root, joints) {
   const normal = new THREE.Vector3()
   let contactTick, bank = 0
   const lead = new THREE.Vector3()
-  const pose = { aim, track, lean: 0, roll: 0, drop: 0 }
+  const previous = new THREE.Vector3()
+  const palm = new THREE.Vector3()
+  const rotation = new THREE.Euler()
+  const height = joints.hips.position.y / .53
+  let commitment = 0, flight = 0, travel = 0, struck = 0, recovery = 0
+  const plant = new THREE.Vector3()
+  let support, push, planted, stepping, launchWeight, launchFlight
+  const pose = { brace, aim, track, launch, fold, flight:0, lean: 0, roll: 0, drop: 0 }
 
-  function track(p, point, yaw, held, save, throwing, age, blend, ball, tick) {
-    const tracking = p.keeper?.mode === 'reach' || p.keeper?.mode === 'dive'
+  function track(p, point, yaw, held, save, throwing, age, blend, ball, tick, fraction, dt, stopped, choice) {
+    const g = p.keeper
+    const driving = g?.mode === 'dive' && !(stopped && g.penaltySide)
+    const tracking = g?.mode === 'reach' || driving
     if (blend === 1) {
       glove.set(0,0,0)
-      near = bank = 0
-      contactTick = undefined
+      near = bank = commitment = flight = travel = recovery = struck = 0
+      contactTick = planted = undefined
     }
-    const driving = p.keeper?.mode === 'dive'
+    const chosen = !stopped && g?.penaltySide
+    const elapsed = driving && Number.isFinite(g.dive) ? .48-g.dive : 0
+    stepping = choice
+    support = -(chosen || choice || 0)*(g?.sign ?? Math.sign(sin(yaw)))
+    push = stepping ? 1 : chosen ? 1-smooth(elapsed/.105) : 0
+    if (!push) planted = undefined
+    if (driving && chosen && g.committed) {
+      // C08 commits before the save is known. Load the outside foot, then
+      // spend the extra lateral reach on flight, even for a wrong guess.
+      const span = (g.committed.z-p.pos.z)*g.penaltySide
+      travel = Math.max(travel,clamp((span/height-.62)/.54,0,1))
+      commitment = smooth(elapsed/.16)
+      flight = travel*smooth((elapsed-.04)/.21)
+      launchWeight = commitment
+      launchFlight = flight
+      recovery = 0
+    } else if (commitment) {
+      recovery += dt
+      const release = smooth((recovery-.04)/.34)
+      commitment = launchWeight*(1-release)
+      flight = launchFlight*(1-release)
+    } else travel = 0
+    pose.flight = flight
     // Keep the launched trunk moving through a parry as C08 switches to
     // recovery. Ease back into the set position on the trailing foot.
     diving += (Number(driving) - diving) * blend
     goalSign = p.keeper?.sign ?? Math.sign(sin(yaw))
     touch = !held && save ? 1 - smooth((age - .034) / .16) : 0
-    trackingWeight += (Number(tracking) - trackingWeight) * blend
+    trackingWeight += (Number(tracking) - trackingWeight) * blend * (chosen && blend<1 ? .79 : 1)
     // C08 stores paired glove offsets in pitch axes. B02 owns the held
     // position, including the first frame after a catch and the release.
-    const hands = held ? 1 : Math.max(throwing, Math.abs(save), trackingWeight)
+    const hands = held ? 1 : Math.max(throwing, Math.abs(save), trackingWeight, stopped ? commitment : 0)
     let gloveSide = 0, gloveLean = 0
     if (hands > .001) {
       if (held) glove.copy(ball)
@@ -50,9 +81,10 @@ export function createGloves(THREE, root, joints) {
         glove.z += cos(yaw) * .31 * throwing
       } else if (p.keeper?.hand) glove.copy(p.keeper.hand).add(root.position)
       else glove.copy(point)
+      previous.copy(paired)
       paired.copy(glove)
       const intercept = p.keeper?.target
-      if (tracking && !held && !save && intercept && intercept.t > 0) {
+      if (tracking && !held && !save && !g.penaltySide && intercept && intercept.t > 0) {
         lead.copy(intercept).sub(glove).clampLength(0,.08)
         // Ease the forecast out as the physical glove catches up. The
         // predicted ball path can run behind the committed dive.
@@ -71,7 +103,14 @@ export function createGloves(THREE, root, joints) {
         if (contactTick !== tick || contactTick == null) {
           contactTick = tick
           lead.copy(paired)
-          lead.z -= near*goalSign*.11
+          struck = near
+          if (commitment) {
+            // Recover the actual sphere at the fractional touch. The inner
+            // glove can meet a narrower shot before the leading glove.
+            if (blend !== 1 && dt) lead.lerp(previous,1-fraction)
+            struck = -goalSign*Math.sign(point.z-lead.z) || near
+          }
+          lead.z -= struck*goalSign*.11
           normal.subVectors(lead,point).normalize()
           hit.copy(point).addScaledVector(normal,.11)
         }
@@ -97,26 +136,75 @@ export function createGloves(THREE, root, joints) {
     return hands
   }
 
+  function brace(leg) {
+    if (!push || leg.sign !== support) return
+    if (stepping) {
+      // The line shuffle moves the root before B03 starts striding.
+      // Step out on the chosen side and set the push foot when travel slows.
+      plant.set(root.position.x,leg.sole+.055,root.position.z+stepping*.19)
+      planted = support
+    } else if (planted !== support) {
+      plant.copy(leg.target)
+      plant.y = leg.sole
+      planted = support
+    }
+    if (!stepping) plant.y = leg.sole
+    leg.pose(plant,pose.yaw,0,push)
+  }
+
+  function launch(yaw) {
+    if (!flight) return
+    const {hips,spine,chest} = joints
+    const angle = pose.yaw-yaw
+    const shift = flight*height
+    hips.position.x += shift*(.061*sin(angle)+near*.31*cos(angle))
+    hips.position.z += shift*(.061*cos(angle)-near*.31*sin(angle))
+    hips.position.y += shift*(.031-.12*smooth(recovery/.18))
+    hips.rotation.z -= near*flight*.84
+    spine.rotation.z += near*flight*.39
+    chest.rotation.z += near*flight*.14
+  }
+
+  function fold(side, sign) {
+    if (!flight) return
+    const tuck = sign===near
+    function bend(name,pitch,roll=0) {
+      q.setFromEuler(rotation.set(pitch,0,roll))
+      joints[side+name].quaternion.slerp(q,flight)
+    }
+    bend('UpLeg',tuck ? -.72 : -.22,sign*.08)
+    bend('Leg',tuck ? 1.15 : .45)
+    bend('Foot',.38)
+    bend('Toe',0)
+  }
+
   function aim(side, sign, yaw, weight) {
     const arm = joints[side + 'Arm']
     const forearm = joints[side + 'ForeArm']
     const hand = joints[side + 'Hand']
     const a = forearm.position.length()
     // Include half the glove length in the distal segment.
-    const extend = sign === near ? Math.max(touch, pose.dive) : 0
+    const extend = Math.max(commitment,sign === near ? Math.max(touch, pose.dive) : 0)
     const b = hand.position.length() * (1.29-.29*extend)
-    // Only the leading glove intercepts a one-handed parry. Keep the
-    // other wrist on C08's paired trajectory while the torso follows through.
+    // The free wrist follows C08 while the striking hand meets the ball.
     const trailing = touch && near && sign !== near
     direction.copy(trailing ? paired : glove)
     direction.x += sign * .125 * Math.cos(yaw)
     direction.z -= sign * .125 * Math.sin(yaw)
     if (extend) {
       // Wrist-to-fingertip length is .089 body heights on B10.
-      axis.copy(surface).sub(arm.getWorldPosition(elbow)).normalize()
-      lead.copy(surface).addScaledVector(axis,-hand.position.length()*.089/.15)
+      palm.copy(surface)
+      const contact = commitment ? (sign===struck ? touch : 0) : touch
+      if (commitment) {
+        palm.copy(paired)
+        palm.z -= sign*goalSign*.11
+        palm.x += goalSign*.12
+        if (contact) palm.lerp(hit,contact)
+      }
+      axis.copy(palm).sub(arm.getWorldPosition(elbow)).normalize()
+      lead.copy(palm).addScaledVector(axis,-hand.position.length()*.089/.15)
       // The side of the palm is thicker than the fingertips.
-      if (touch) lead.addScaledVector(normal,touch*(.011+.021*clamp(1+normal.dot(axis),0,1)))
+      if (contact) lead.addScaledVector(normal,contact*(.011+.017*commitment+.021*clamp(1+normal.dot(axis),0,1)))
       direction.lerp(lead,extend)
       axis.applyQuaternion(arm.parent.getWorldQuaternion(inverse).invert())
     }

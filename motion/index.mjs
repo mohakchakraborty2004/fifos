@@ -130,7 +130,7 @@ function createSolver(THREE, { root, joints }) {
   const between = {pos:{}, vel:{}, facing:{}}
   const frame = {}
   const incoming = { pos:{}, vel:{} }
-  /** @param {import('../contracts/index.mjs').Player & {impact?:import('./dynamics.mjs').Impact,keeper?:{mode:string,hand:import('../contracts/index.mjs').V3,sign?:number,target?:{x:number,y:number,z:number,t:number}}}} p
+  /** @param {import('../contracts/index.mjs').Player & {impact?:import('./dynamics.mjs').Impact,keeper?:{mode:string,dive?:number,penaltySide?:number,committed?:{z:number},hand:import('../contracts/index.mjs').V3,sign?:number,target?:{x:number,y:number,z:number,t:number}}}} p
    * @param {import('../contracts/index.mjs').State} s
    * @param {number} dt Rendered seconds since last update.
    * @param {number} [tickFraction] Ball time within this tick, 1 for the endpoint.
@@ -157,6 +157,8 @@ function createSolver(THREE, { root, joints }) {
       const startStride = stride
       const travel = (p.stride - stride + 1) % 1
       frame.matchId = s.matchId
+      frame.phase = s.phase
+      frame.restart = s.restart
       frame.end = s.tick
       frame.players = s.players
       frame.ball = s.ball
@@ -311,7 +313,9 @@ function createSolver(THREE, { root, joints }) {
     const throwing = contact?.kind === 'throw' ? envelope : 0
     const bump = contact && !contact.foot && !header && !save && !throwing ? envelope * contact.side : 0
     const held = s.ball.heldBy === p.id
-    const hands = gloves.track(p, point, yaw, held, save, throwing, age, blend(24), ball, contact?.tick)
+    const hands = gloves.track(p, point, yaw, held, save, throwing, age, blend(24), ball, contact?.tick, contact?.fraction, dt,
+      s.phase === 'goal' || s.phase === 'stoppage' || s.phase === 'fulltime',
+      s.restart?.keeperId === p.id && s.restart.dive)
     const follow = smooth((age - 1 / HZ) / .12)
     const kickSide = kicking?.sign ?? 1
     let wind = 0
@@ -391,6 +395,7 @@ function createSolver(THREE, { root, joints }) {
       const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble)) ||
         (contact?.running && age<.57) ? 15 : 0
       const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29)
+      if (p.position === 'GK') gloves.brace(leg)
       leg.constrain(dt,limit,reset,root,swing || response.down || response.slide || held)
     }
 
@@ -479,9 +484,11 @@ function createSolver(THREE, { root, joints }) {
       offset.copy(sampled)
       displayedDrop = drop
     }
+    gloves.launch(yaw)
     for (const leg of legs) {
       leg.solve(root, hips, drop, timedStrike && leg===kicking ? offset : undefined)
       const { side, sign } = leg
+      gloves.fold(side,sign)
       const arm = joints[side + 'Arm']
       const elbow = joints[side + 'ForeArm']
       previousArm.copy(arm.quaternion)
@@ -507,7 +514,7 @@ function createSolver(THREE, { root, joints }) {
     releaseUpper(p.impact,s.tick,reset)
     const onset = contact?.tick===p.impact?.tick
     ground(response, speed, p, s.players, yaw, onset ? kicking?.sign : 0, reset, compression,
-      onset && contact?.slidePlant)
+      onset && contact?.slidePlant,gloves.flight)
     tick = s.tick
     match = s.matchId
     player = p.id

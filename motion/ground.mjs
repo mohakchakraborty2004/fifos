@@ -134,10 +134,13 @@ export function createGround(THREE, root, joints) {
     }
   }
 
-  return function ground(response, speed, player, players, yaw, lead, reset, compression, pushOff) {
+  return function ground(response, speed, player, players, yaw, lead, reset, compression, pushOff, flight) {
     const {down, rise, side, fore, slide} = response
     if (reset || !down) onset = undefined
-    if (!down) return
+    if (!down) {
+      if (flight) joints.hips.position.y -= Math.min(0,minimum())
+      return
+    }
     if (slide) {
       slidePose(response, player, players, lead, compression, pushOff)
       joints.hips.position.y -= minimum()

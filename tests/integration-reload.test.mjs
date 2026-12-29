@@ -242,3 +242,102 @@ test('compact full time allows immediate rematch despite a late input', {
     assert.ok(stats.every(team => Object.values(team).every(n => n === 0)))
   }
 })
+
+test('stale probes keep a physical charge only across continuous control', {
+  skip: !url && 'Requires the loopback FIFOS_QA_URL', timeout: 45000
+}, async t => {
+  const { chromium } = await import('playwright')
+  const browser = await chromium.launch({executablePath:process.env.FIFOS_QA_CHROMIUM,
+    args:['--disable-webgl']})
+  t.after(() => browser.close())
+  const home = await browser.newPage()
+  const away = await browser.newPage()
+  const errors = []
+  function observe(page) {
+    const trace = {commands:[],fresh:[],probes:0,ack:-1,kicks:new Set()}
+    let waiting = false, pong = false
+    page.on('pageerror',error=>errors.push(error.message))
+    page.on('websocket',socket=>{
+      socket.on('framesent',({payload})=>{
+        const msg = JSON.parse(payload)
+        if (msg.type === 'ping' && !Number.isInteger(msg.time)) {
+          trace.probes++
+          waiting = true
+          pong = false
+        }
+        if (msg.command) {
+          if (waiting) errors.push('input before fresh snapshot')
+          trace.commands.push(msg.command)
+        }
+      })
+      socket.on('framereceived',({payload})=>{
+        const msg = JSON.parse(payload)
+        if (msg.type === 'error') errors.push(msg.code)
+        if (msg.type === 'pong' && !Number.isInteger(msg.time)) pong = true
+        if (msg.ack == null) return
+        trace.ack = msg.ack
+        const update = msg.state ?? msg.patch
+        trace.phase = update.phase ?? trace.phase
+        // The AI may play the next pass before the other browser recovers.
+        if (update.restart?.kind === 'kickoff') trace.taker = update.restart.takerId
+        for (const e of update.events ?? []) {
+          if (e.type === 'kick' && e.playerId === trace.taker) trace.kicks.add(e.id)
+        }
+        if (waiting && pong) {
+          waiting = false
+          trace.fresh.push(trace.commands.length)
+        }
+      })
+    })
+    return trace
+  }
+  const a = observe(home), b = observe(away)
+  await start(home,away)
+  await until(()=>a.ack>0 && b.ack>0)
+  async function charge(page,trace) {
+    const start = trace.commands.length
+    await page.keyboard.down('KeyJ')
+    await until(()=>trace.commands.slice(start).some(c=>c.edge==='press' && c.seq<=trace.ack))
+    return start
+  }
+  function stall(page) {
+    return page.evaluate(()=>{
+      const end = performance.now()+1750
+      while (performance.now()<end) {}
+    })
+  }
+  async function recover(trace,n) {
+    await until(()=>trace.fresh.length>n && trace.commands[trace.fresh[n]]?.seq<=trace.ack)
+    return trace.commands[trace.fresh[n]]
+  }
+  // Release while blocked. Chromium can deliver the keyup after the backlog.
+  const first = await charge(home,a)
+  await Promise.all([stall(home), sleep(350).then(()=>home.keyboard.up('KeyJ'))])
+  assert.equal((await recover(a,0)).action,'cancel')
+  assert.equal(a.commands.slice(first).filter(c=>c.edge==='release').length,0)
+  assert.equal(a.phase,'kickoff')
+  // Only release the next charge after the fresh hold has been consumed.
+  const second = await charge(home,a)
+  await stall(home)
+  const resumed = await recover(a,1)
+  assert.equal(resumed.action,'pass')
+  assert.equal(resumed.edge,'hold')
+  assert.ok(resumed.held>1.3)
+  // Away also holds J, but loses the kickoff context while blocked.
+  const defending = await charge(away,b)
+  await Promise.all([stall(away),sleep(300).then(()=>home.keyboard.up('KeyJ'))])
+  assert.equal((await recover(b,0)).action,'cancel')
+  await away.keyboard.up('KeyJ')
+  await until(()=>a.phase==='live' && a.kicks.size>0 && b.ack>b.commands[b.fresh[0]].seq+2)
+  const action = a.commands.slice(second)
+  assert.equal(action.filter(c=>c.edge==='press').length,1)
+  assert.equal(action.filter(c=>c.edge==='release').length,1)
+  assert.equal(a.kicks.size,1)
+  assert.equal(b.commands.slice(defending).filter(c=>c.edge==='release').length,0)
+  for (const [trace,expected] of [[a,2],[b,1]]) {
+    assert.equal(trace.probes,expected)
+    assert.equal(trace.commands.filter(c=>c.action==='cancel').length,1)
+  }
+  assert.deepEqual(errors,[])
+  t.diagnostic(JSON.stringify({hold:resumed.held,kicks:a.kicks.size,errors}))
+})

@@ -4,7 +4,7 @@
 /** @typedef {string|number} Code */
 /**
  * @typedef {{code:Code, overlap:number, held:number, start?:number, end?:number,
- *   sentHold?:boolean, finesse:boolean, lob:boolean, aerial:boolean}} Tap
+ *   sentHold?:boolean, resumed?:boolean, finesse:boolean, lob:boolean, aerial:boolean}} Tap
  */
 /** @typedef {{key:string,button?:number,axis?:number}} Binding */
 
@@ -109,7 +109,8 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   /** @type {Record<string, Binding>} */
   const controls = structuredClone(defaults)
   let restoring = Object.keys(defaults).every(name => Object.hasOwn(bindings, name))
-  /** @type {Map<Code, Tap|null>} */
+  // A blocked control remains physically down until its own up transition.
+  /** @type {Map<Code, Tap|null|'blocked'>} */
   const down = new Map()
   /** @type {Tap[]} */
   const pending = []
@@ -123,13 +124,25 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   let blurred = false
   let disposed = false
   let cancelling = false
+  let cancelPressed = false
+  let suspended = false
+  let freshSince = -Infinity
+  let padId = ''
+  let padInterrupted = false
 
   /** @param {string} name @param {Code} code */
   const matches = (name, code) => controls[name].key === code || controls[name].button === code
   /** @param {string} name */
   function pressed(name) {
     const { key, button } = controls[name]
-    return down.has(key) || (button !== undefined && down.has(button))
+    return (down.has(key) && down.get(key) !== 'blocked') ||
+      (button !== undefined && down.has(button) && down.get(button) !== 'blocked')
+  }
+
+  /** @param {Code} code */
+  function block(code) {
+    down.set(code, 'blocked')
+    if (matches('cancel', code) && active && (suspended || active.tap.resumed)) cancel()
   }
 
   // Each press has a unique identity, even for two taps between samples.
@@ -138,7 +151,7 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     down.set(code, null)
     if (matches('cancel', code)) {
       cancel()
-      cancelling = true
+      cancelPressed = true
     } else if (attack.some(name => matches(name, code)) || defence.some(name => matches(name, code))) {
       const token = {
         code, start, overlap: 0, held: 0,
@@ -153,8 +166,15 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   /** @param {Code} code @param {number} [end] */
   function release(code, end) {
     const tap = down.get(code)
-    if (tap && tap.start !== undefined && end !== undefined && end >= tap.start) {
-      tap.end = end
+    if (tap && tap !== 'blocked') {
+      if (end !== undefined && end < freshSince && tap.start !== undefined && tap.start >= freshSince) return
+      if (tap === active?.tap && (suspended || (end !== undefined && end < freshSince))) {
+        // A delayed keyup can arrive after resume, even after the first hold.
+        // Neutralize only this charge, preserving any genuinely fresh presses.
+        active = undefined
+        cancelling = true
+      }
+      if (tap.start !== undefined && end !== undefined && end >= tap.start) tap.end = end
     }
     down.delete(code)
   }
@@ -168,6 +188,40 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   function clearKeys() {
     cancel()
     for (const code of down.keys()) if (typeof code === 'string') down.delete(code)
+  }
+
+  /** Stop delivery during a freshness probe. Listeners keep tracking physical ups. */
+  function suspend() {
+    if (disposed || suspended) return
+    suspended = true
+    pending.length = 0
+    cancelPressed = false
+    pollPad(true, target?.performance?.now())
+    if (active && down.get(active.tap.code) !== active.tap) cancel()
+    for (const [code, tap] of down) {
+      if (tap && tap !== active?.tap) down.set(code, 'blocked')
+    }
+  }
+
+  /**
+   * Resume on the first fresh authoritative frame. The caller must verify
+   * uninterrupted match, phase, restart, possession and selection throughout
+   * the gap. freshAt uses this window's performance.now() milliseconds.
+   * @param {{continuous?:boolean,freshAt?:number}} [options]
+   */
+  function resume({ continuous = false, freshAt = target?.performance?.now() } = {}) {
+    if (disposed || !suspended) return
+    if (freshAt !== undefined && Number.isFinite(freshAt)) freshSince = Math.max(freshSince, freshAt)
+    pollPad(true, target?.performance?.now())
+    if (!continuous || blurred || target?.document?.hidden || editing(target?.document?.activeElement)) {
+      cancel()
+      for (const code of down.keys()) down.set(code, 'blocked')
+    } else if (active) {
+      // The press already went out. A fresh up must take the next slot,
+      // even if the probe prevented every intermediate hold sample.
+      active.tap.resumed = true
+    }
+    suspended = false
   }
 
   // Swap occupied controls so a new binding can never mask an existing one.
@@ -226,12 +280,31 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
 
   /** @param {KeyboardEvent} event */
   function keydown(event) {
-    if (blurred || event.isComposing || event.defaultPrevented || event.metaKey ||
+    if (blurred || target?.document?.hidden || event.isComposing || event.defaultPrevented || event.metaKey ||
         event.altKey || editing(event.target) || editing(target?.document?.activeElement)) return
     const code = event.code
     if (!Object.values(controls).some(binding => binding.key === code)) return
     event.preventDefault?.()
-    if (!event.repeat && !down.has(code)) press(code, eventTime(event))
+    if (event.repeat || down.has(code)) return
+    const time = eventTime(event)
+    if (suspended || (time !== undefined && time < freshSince)) block(code)
+    else press(code, time)
+  }
+
+  function visibility() {
+    if (target?.document?.hidden) clearKeys()
+  }
+
+  /** @param {GamepadEvent} [event] */
+  function disconnectPad(event) {
+    const pad = event?.gamepad
+    if (pad && padId !== `${pad.index}:${pad.id}`) return
+    padInterrupted = true
+    if (typeof active?.tap.code === 'number') cancel()
+    for (let i = pending.length - 1; i >= 0; i--) {
+      if (typeof pending[i].code === 'number') pending.splice(i, 1)
+    }
+    for (const code of down.keys()) if (typeof code === 'number') down.set(code, 'blocked')
   }
 
   const handlers = {
@@ -242,7 +315,9 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     focusin: event => { if (editing(event.target)) clearKeys() },
     blur: () => { blurred = true; clearKeys() },
     focus: () => { blurred = false },
+    gamepaddisconnected: disconnectPad,
   }
+  target?.document?.addEventListener?.('visibilitychange', visibility)
   const listeners = /** @type {[string, EventListener][]} */ (Object.entries(handlers))
   for (const [type, handler] of listeners) target?.addEventListener(type, handler)
 
@@ -255,6 +330,9 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     } catch (error) {
       if (!(error instanceof Error) || error.name !== 'SecurityError') throw error
     }
+    const id = pad ? `${pad.index}:${pad.id}` : ''
+    if (padId && padId !== id) disconnectPad()
+    padId = id
     const buttons = pad?.buttons ?? []
     for (const code of down.keys()) {
       if (typeof code !== 'number') continue
@@ -269,13 +347,11 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
         fresh.push(i)
       }
     }
-    if (!muted) for (const code of fresh) press(code, now)
-    if (!pad) {
-      if (typeof active?.tap.code === 'number') cancel()
-      for (let i = pending.length - 1; i >= 0; i--) {
-        if (typeof pending[i].code === 'number') pending.splice(i, 1)
-      }
+    for (const code of fresh) {
+      if (muted || padInterrupted) block(code)
+      else press(code, now)
     }
+    if (pad) padInterrupted = false
     return pad?.axes ?? []
   }
 
@@ -284,8 +360,9 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
    * @returns {Pick<Command, 'action'|'edge'|'held'>}
    */
   function actionEdge(attacking, dt, now) {
-    if (cancelling) {
-      cancelling = false
+    if (suspended) return { action: 'none', edge: 'hold', held: 0 }
+    if (cancelling || cancelPressed) {
+      cancelling = cancelPressed = false
       return { action: 'cancel', edge: 'press', held: 0 }
     }
     /** @type {Command['edge']} */
@@ -320,7 +397,7 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     // A real hold can begin and end between two polls. Represent it once,
     // without synthesizing a stream of catch-up samples or stretching a tap.
     if (edge === 'hold') {
-      if (released && (tap.sentHold || measured === undefined || measured < 2 * stepSeconds)) {
+      if (released && (tap.resumed || tap.sentHold || measured === undefined || measured < 2 * stepSeconds)) {
         edge = 'release'
         active = undefined
       } else {
@@ -336,15 +413,16 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
    * @returns {Command}
    */
   function sample({ tick, matchId, attacking, forward = { x: 0, z: -1 }, dt = 1 / 60 }) {
-    const muted = disposed || blurred || editing(target?.document?.activeElement)
+    const inactive = disposed || blurred || !!target?.document?.hidden || editing(target?.document?.activeElement)
+    const muted = inactive || suspended
     const now = target?.performance?.now()
     const axes = disposed ? [] : pollPad(muted, now)
     // Invalidate queued presses BEFORE resolving their contextual meaning.
     // Keep down identities until physical release, including on a second flip.
-    if (muted || (context !== undefined && context !== attacking)) cancel()
+    if (inactive || (context !== undefined && context !== attacking)) cancel()
     if (match !== undefined && match !== matchId) {
       clearKeys()
-      cancelling = false
+      cancelling = cancelPressed = false
     }
     match = matchId
     context = attacking
@@ -375,11 +453,12 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
 
   function dispose() {
     for (const [type, handler] of listeners) target?.removeEventListener(type, handler)
+    target?.document?.removeEventListener?.('visibilitychange', visibility)
     disposed = true
     cancel()
-    cancelling = false
+    cancelling = cancelPressed = false
     down.clear()
   }
 
-  return { sample, getBindings: () => structuredClone(controls), rebind, dispose }
+  return { sample, suspend, resume, getBindings: () => structuredClone(controls), rebind, dispose }
 }

@@ -1,3 +1,4 @@
+import { chargePower, sameControl } from './controls.mjs'
 import { receiveEvent } from './events.mjs'
 import { DT, WS_PATH } from '../contracts/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
@@ -110,6 +111,7 @@ function releaseInput() {
   removeEventListener('keydown',networkInput)
   removeEventListener('keyup',networkInput)
   lastSample = 0
+  suspended = null
   input?.dispose()
   input = null
 }
@@ -117,15 +119,19 @@ function releaseInput() {
 // frames can arrive in a burst. A pong on this ordered socket separates
 // the backlog from the next authoritative update generated after our ping.
 const maxFrameGap = 1300
-let frameAt, probe, sequenceMatch, serverOffset = Infinity
+let frameAt, probe, suspended, sequenceMatch, serverOffset = Infinity
 function waitForFrame() {
-  releaseInput()
+  if (probe != null || suspended) return
   power = 0
-  if (probe != null) return
+  if (input) {
+    input.suspend()
+    suspended = {continuous:true}
+  }
   probe = Date.now()+.5
   transmit({v:1,type:'ping',time:probe})
 }
 function resetViews() {
+  resetRenderBudget()
   frameAt = probe = null
   serverOffset = Infinity
   releaseInput()
@@ -248,7 +254,7 @@ function receive(msg) {
     room = msg.room
     if (room.phase === 'lobby' && latest) begin(seat)
     if (room.phase === 'lobby') editor?.update(room)
-    if (room.phase === 'paused') releaseInput()
+    if (['paused','forfeit','fulltime'].includes(room.phase)) releaseInput()
     const result = room.phase === 'fulltime' && latest ? {status:{phase:'fulltime',score:latest.score}} : {}
     lobby.update({room,seat,...result})
     if (['lobby','loading','countdown','fulltime','forfeit','paused'].includes(room.phase)) {
@@ -268,6 +274,15 @@ function receive(msg) {
     if (input && (now-frameAt > maxFrameGap || now-received > maxFrameGap)) waitForFrame()
     frameAt = received
     const state = msg.type === 'snapshot' ? msg.state : {...latest,...msg.patch,tick:msg.tick}
+    if (suspended) {
+      // Check every accepted frame, including those queued before the pong.
+      // A turnover and recovery between endpoints still invalidates the hold.
+      suspended.continuous &&= sameControl(latest,state,seat)
+      if (probe == null && now-received <= maxFrameGap) {
+        input.resume({continuous:suspended.continuous,freshAt:performance.now()})
+        suspended = null
+      }
+    }
     if (sequenceMatch !== state.matchId) {
       sequenceMatch = state.matchId
       sequence = 0
@@ -300,7 +315,7 @@ function resetLocal() {
 function sample(dt) {
   const command = input.sample({tick:latest.tick+1,matchId:latest.matchId,attacking,dt,
     forward:scene.forward()})
-  power = command.edge === 'hold' ? Math.min(1,command.held/.85) : 0
+  power = chargePower(latest,seat,command)
   return command
 }
 
@@ -317,7 +332,7 @@ function step() {
 // No accumulated movement or hold samples are replayed after a stalled render.
 let lastSample = 0
 function networkInput() {
-  if (local || !sync || !latest || !input || latest.phase === 'fulltime' ||
+  if (local || !sync || !latest || !input || suspended || probe != null || latest.phase === 'fulltime' ||
       room?.phase === 'paused' || room?.phase === 'forfeit' ||
       socket.readyState !== WebSocket.OPEN || panelOpen()) {
     lastSample = 0
@@ -332,11 +347,37 @@ function networkInput() {
   if (sync.input(command)) sequence++
 }
 
+// Protect input polling on a slow online client. Keep High materials and
+// effects, reduce only the drawing buffer. Explicit scene draws, practice and
+// offline play are independent of this network budget.
+let onlineWidth = Infinity, yieldUntil = 0, slowFrames = 0
+function resetRenderBudget() {
+  if (Number.isFinite(onlineWidth)) scene.resize()
+  onlineWidth = Infinity
+  yieldUntil = slowFrames = lastFrame = 0
+}
+
 function render(force = false) {
   if (!latest || (!force && scene.ready?.() === false)) return
   const now = performance.now()
   if (!local && latest.phase !== 'fulltime' && room?.phase !== 'paused' &&
       (probe != null || frameAt == null || now-frameAt > maxFrameGap)) return
+  if (!local && !force && scene.quality === 'high' && latest.phase !== 'fulltime') {
+    if (now < yieldUntil) return
+    if (lastFrame && now-lastFrame > 650) {
+      // Allow queued socket and DOM events to run before submitting again.
+      // One unusually long frame can be a shader warmup or tab switch.
+      if (++slowFrames >= 2 && onlineWidth > 640) {
+        onlineWidth = onlineWidth > 960 ? 960 : 640
+        scene.resize(onlineWidth)
+        slowFrames = 0
+      }
+      yieldUntil = now+100
+      lastFrame = 0
+      return
+    }
+    if (lastFrame) slowFrames = 0
+  }
   const replayFrame = replay.sample(now)
   const frame = replayFrame ?? sync?.sample(now) ?? latest
   if (!replayFrame && document.activeElement === element('skip')) focusField()
@@ -405,6 +446,7 @@ function replaceCanvas() {
 }
 
 function changeView(quality) {
+  resetRenderBudget()
   const canvas = scene ? replaceCanvas() : element('field')
   try {
     scene = createScene(canvas,{quality})
@@ -427,7 +469,7 @@ let scene
 connect()
 changeView('auto')
 addEventListener('resize',() => {
-  scene.resize()
+  scene.resize(onlineWidth)
   if (!latest) backdrop()
 })
 setInterval(networkInput,Math.ceil(DT*1000))

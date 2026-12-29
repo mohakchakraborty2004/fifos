@@ -115,8 +115,9 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     const length = Math.hypot(d.x,d.z) || 1
     return {x:d.x/length,z:d.z/length}
   }
-  function resize() {
-    renderer.setPixelRatio(capped ? Math.min(1,960/innerWidth) : Math.min(devicePixelRatio,quality === 'low' ? 1 : 1.5))
+  function resize(maxWidth = Infinity) {
+    const ratio = capped ? Math.min(1,960/innerWidth) : Math.min(devicePixelRatio,quality === 'low' ? 1 : 1.5)
+    renderer.setPixelRatio(Math.min(ratio,maxWidth/innerWidth))
     renderer.setSize(innerWidth,innerHeight,false)
     for (const lens of [liveCamera,replayCamera]) {
       lens.aspect = innerWidth/innerHeight

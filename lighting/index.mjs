@@ -29,6 +29,49 @@ function contactShadow(THREE) {
   return mesh
 }
 
+// Low: project soft footprints along the key instead of skinning everyone
+// a second time and filtering a depth map across the whole screen. The
+// geometry and radial mask are borrowed from the ball contact mesh.
+function groundShadows(THREE, contact, key) {
+  const material = contact.material.clone()
+  material.opacity = 0.23
+  const mesh = new THREE.InstancedMesh(contact.geometry, material, 22 + 1)
+  mesh.name = 'Ground shadows'
+  mesh.count = 0
+  mesh.frustumCulled = false
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  const dx = -key.position.x / key.position.y
+  const dz = -key.position.z / key.position.y
+  const stamp = new THREE.Object3D()
+  stamp.rotation.set(-Math.PI / 2, Math.atan2(-dz, dx), 0, 'YXZ')
+
+  function project(pos, height) {
+    stamp.position.set(pos.x + dx * height, 0.009, pos.z + dz * height)
+    stamp.updateMatrix()
+    mesh.setMatrixAt(mesh.count++, stamp.matrix)
+  }
+
+  function update({ players, ball }) {
+    mesh.count = 0
+    // A lofted ball still needs a landing cue as contact fades.
+    const height = ball.pos.y
+    if (height > BALL_RADIUS) {
+      const size = Math.min(0.8, (height - BALL_RADIUS) * 2)
+      stamp.scale.set(size, size, 1)
+      project(ball.pos, height)
+    }
+    stamp.scale.set(2.4, 1.2, 1)
+    if (players) {
+      for (const player of players) {
+        if (mesh.count === mesh.instanceMatrix.count) break
+        if (!player.red) project(player.pos, 0.82)
+      }
+    }
+    mesh.instanceMatrix.needsUpdate = true
+  }
+  return { mesh, update }
+}
+
 /**
  * Install one fixed floodlight rig on the B01 grass mesh. Call dispose before
  * disposing the pitch. The caller retains ownership of its original material.
@@ -45,7 +88,7 @@ export function createLighting(THREE, scene, { renderer, grass, quality }) {
     toneMapping: renderer.toneMapping, exposure: renderer.toneMappingExposure,
     shadows: shadowMap.enabled, type: shadowMap.type
   }
-  const anisotropy = Math.min(low ? 2 : 8, capabilities.getMaxAnisotropy() || 1)
+  const anisotropy = low ? 1 : Math.min(8, capabilities.getMaxAnisotropy() || 1)
   const turf = createTurf(THREE, low, anisotropy)
   const contact = contactShadow(THREE)
   const sky = new THREE.HemisphereLight(0xe4efff, 0xc3bca4, 1.62)
@@ -53,36 +96,43 @@ export function createLighting(THREE, scene, { renderer, grass, quality }) {
   fill.position.set(45, 54, -52)
   const key = new THREE.DirectionalLight(0xfff6e8, 1.85)
   key.position.set(-32, 88, 45)
-  key.castShadow = true
+  key.castShadow = !low
+  const ground = low ? groundShadows(THREE, contact, key) : null
 
-  // Keep the entire field in one light-space grid. Never move or resize it
-  // with the camera, including on cuts between opposite penalty boxes.
-  const resolution = Math.min(capabilities.maxTextureSize, low ? 1024 : 2048)
   const shadow = key.shadow
-  shadow.mapSize.set(resolution, resolution)
-  Object.assign(shadow.camera, {
-    left: -72, right: 72, top: 72, bottom: -72, near: 1, far: 180
-  })
-  shadow.camera.updateProjectionMatrix()
-  shadow.normalBias = 0.018
-  shadow.bias = -0.00006
-  shadow.intensity = 0.72
+  if (ground) {
+    scene.add(ground.mesh)
+  } else {
+    // Keep the entire field in one light-space grid. Never move or resize it
+    // with the camera, including on cuts between opposite penalty boxes.
+    const resolution = Math.min(capabilities.maxTextureSize, 2048)
+    shadow.mapSize.set(resolution, resolution)
+    Object.assign(shadow.camera, {
+      left: -72, right: 72, top: 72, bottom: -72, near: 1, far: 180
+    })
+    shadow.camera.updateProjectionMatrix()
+    shadow.normalBias = 0.018
+    shadow.bias = -0.00006
+    shadow.intensity = 0.72
+    shadowMap.type = THREE.PCFSoftShadowMap
+  }
 
   renderer.toneMapping = THREE.NeutralToneMapping
   renderer.toneMappingExposure = 1.07
-  shadowMap.enabled = true
-  shadowMap.type = THREE.PCFSoftShadowMap
+  shadowMap.enabled = !low
   grass.material = turf
-  grass.receiveShadow = true
+  grass.receiveShadow = !low
   scene.add(sky, key, fill, contact)
 
   /**
    * Use the presented position directly, including on replay seeks.
-   * @param {{ball:{pos:{x:number,y:number,z:number}}}} s
+   * @param {{ball:{pos:{x:number,y:number,z:number}},
+   *   players?: Array<{pos:{x:number,z:number},red?:boolean}>}} s
    * @param {number} dt
    * @param {import('three').Camera} camera
    */
   function update(s, dt, camera) {
+    ground?.update(s)
     const { x, y, z } = s.ball.pos
     const lift = Math.max(0, y - BALL_RADIUS)
     contact.visible = lift < 1.5
@@ -104,6 +154,11 @@ export function createLighting(THREE, scene, { renderer, grass, quality }) {
     shadowMap.type = original.type
     renderer.toneMapping = original.toneMapping
     renderer.toneMappingExposure = original.exposure
+    if (ground) {
+      scene.remove(ground.mesh)
+      ground.mesh.dispose()
+      ground.mesh.material.dispose()
+    }
     shadow.dispose()
     turf.map.dispose()
     turf.normalMap?.dispose()

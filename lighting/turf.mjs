@@ -85,16 +85,20 @@ function blades(THREE, anisotropy) {
   return map
 }
 
-/** @returns {import('three').MeshStandardMaterial} */
+/** @returns {import('three').MeshStandardMaterial | import('three').MeshBasicMaterial} */
 export function createTurf(THREE, low, anisotropy) {
-  const material = new THREE.MeshStandardMaterial({
-    map: field(THREE, anisotropy),
-    normalMap: low ? null : blades(THREE, anisotropy),
+  const map = field(THREE, anisotropy)
+  // Low has a flat surface under a fixed rig. Match its broadcast colour
+  // with a single linear RGB multiplier measured against the lit grass.
+  const material = low ? new THREE.MeshBasicMaterial({
+    map, color: new THREE.Color(0.81, 0.995, 0.73), toneMapped: false
+  }) : new THREE.MeshStandardMaterial({
+    map, normalMap: blades(THREE, anisotropy),
     normalScale: new THREE.Vector2(0.52, 0.52),
     roughness: 0.94
   })
   // Anchor both maps to metres, independent of apron size, plane rotation
-  // and supplied UVs. Retain Three's standard lighting and shadow shaders.
+  // and supplied UVs.
   material.onBeforeCompile = shader => {
     shader.vertexShader = shader.vertexShader.replace('#include <uv_vertex>', `
       #include <uv_vertex>
@@ -104,6 +108,7 @@ export function createTurf(THREE, low, anisotropy) {
         vNormalMapUv = turf / 4.0;
       #endif
     `)
+    if (low) return
     // The alpha channel carries blade colour variation. Its mean converges
     // to 0.5 in the coarse mips so distance never changes the overall tint.
     shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `

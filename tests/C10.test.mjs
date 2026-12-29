@@ -2,7 +2,7 @@ import test from 'node:test'
 import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { restartPosition } from '../pitch/index.mjs'
-import { evaluateFouls, finalizeSanctions } from '../discipline/index.mjs'
+import { evaluateFouls, finalizeSanctions, settlePeriodSanctions } from '../discipline/index.mjs'
 
 const point = (x, z = 0) => ({ x, z })
 const ball = (x, z = 0) => ({ x, y: 0.11, z })
@@ -701,4 +701,91 @@ test('C11 goal carries a single prior reckless caution into B12 before the phase
     assert.equal(run(), null)
     assert.equal(offender.yellow, 1)
     assert.equal(s.events.filter(e => e.type === 'card').length, 1)
+  })
+
+test('period expiry drains pending and queued sanctions once, including a second caution', () => {
+  const s = match({ possession: 0 })
+  const ctx = {}
+  tick(s, [challenge({ reckless: true })])
+  s.tick += 120
+  assert.equal(tick(s), null)
+  assert.equal(s.advantage, null)
+  assert.equal(s.discipline.cards.length, 1)
+  const advantage = tick(s, [challenge({ playerId: 'K', reckless: true, t: 0.9 })])
+  assert.equal(advantage.type, 'advantage')
+  // An existing caution must count when the queued sanction is administered.
+  s.players[1].yellow = 1
+  const ruling = { type: 'play', team: 0, reason: 'continue', t: 0.2 }
+  assert.equal(finalizeSanctions(s, ruling, ctx), ruling)
+  const settled = settlePeriodSanctions(s, ruling, ctx)
+  assert.deepEqual(settled.cards.map(c => [c.playerId, c.color]), [
+    ['B', 'yellow'], ['B', 'red'], ['K', 'yellow']
+  ])
+  assert.equal(settled.cards[1].reason, 'second caution')
+  assert.deepEqual(settled, { ...ruling, cards: settled.cards })
+  assert.equal(s.players[1].red, false)
+  assert.equal(s.advantage, null)
+  assert.deepEqual(s.discipline.cards, [])
+  assert.equal(settlePeriodSanctions(s, settled, ctx), settled)
+  assert.equal(settlePeriodSanctions(s, null, ctx), null)
+})
+
+test('expiry respects a prior goal or penalty cutoff and never restores an already settled card', () => {
+  for (const decision of [
+    { type: 'goal', team: 0, reason: 'goal', t: 0.5 },
+    { type: 'restart', team: 0, reason: 'encroachment', t: 0.5,
+      restart: { kind: 'penalty', team: 0, pos: point(41.5), takerId: 'A' } }
+  ]) {
+    const s = match({ possession: 0, penaltyExtended: true })
+    tick(s, [challenge({ reckless: true, t: 0.7 })])
+    assert.equal(settlePeriodSanctions(s, decision, {}), decision)
+    assert.equal(s.penaltyExtended, true)
+    assert.equal(s.advantage, null)
+    tick(s, [challenge({ reckless: true, t: 0.3 })])
+    const resolved = finalizeSanctions(s, decision, {})
+    assert.deepEqual(colors(resolved), ['yellow'])
+    assert.equal(settlePeriodSanctions(s, resolved, {}), resolved)
+    assert.equal(settlePeriodSanctions(s, null, {}), null)
+  }
+})
+
+test('one and 180 ticks before half or full time, B12 records the deferred booking before transition',
+  requires('match/index.mjs', 'contracts/samples.mjs', 'referee/index.mjs'), async () => {
+    const { samples } = await import('../contracts/samples.mjs')
+    const { createMatch, stepMatch } = await import('../match/index.mjs')
+    const { decide } = await import('../referee/index.mjs')
+    for (const period of [1, 2]) for (const ticks of [1, 180]) {
+      const { live } = samples()
+      const s = createMatch(live)
+      const dt = 1 / 60
+      Object.assign(s, { players: live.players, phase: 'live', period, restart: null,
+        possession: 0, clock: 2700 - ticks * dt * 2700 / s.settings.halfSeconds })
+      const offender = s.players.find(p => p.team === 1 && p.position === 'DF')
+      const e = challenge({ playerId: offender.id, victimId: live.selected[0], reckless: true })
+      const ctx = { dt, touches: [], evidence: [e], path: [], prevBall: s.ball.pos,
+        emit(type, data) { s.events.push({ type, tick: s.tick, ...data }) } }
+      while (s.tick < ticks) {
+        s.tick++
+        const foul = evaluateFouls(s, ctx)
+        const ruling = finalizeSanctions(s, decide(s, ctx, null, foul), ctx)
+        ctx.evidence = []
+        if (s.tick !== ticks) {
+          stepMatch(s, ruling, ctx)
+          continue
+        }
+        assert.equal(!!s.advantage, ticks === 1)
+        assert.equal(s.discipline.cards.length, ticks === 180 ? 1 : 0)
+        const decision = settlePeriodSanctions(s, ruling, ctx)
+        assert.equal(decision.type, ticks === 1 ? 'advantage' : 'card')
+        assert.deepEqual(colors(decision), ['yellow'])
+        assert.equal(settlePeriodSanctions(s, decision, ctx), decision)
+        stepMatch(s, decision, ctx)
+      }
+      assert.equal(s.phase, period === 1 ? 'halftime' : 'fulltime')
+      assert.equal(offender.yellow, 1)
+      assert.equal(s.stats[1].yellowCards, 1)
+      assert.equal(s.stats[1].fouls, 1)
+      assert.deepEqual(s.events.map(e => e.type), ['card', period === 1 ? 'half' : 'fulltime'])
+      assert.equal(settlePeriodSanctions(s, null, ctx), null)
+    }
   })

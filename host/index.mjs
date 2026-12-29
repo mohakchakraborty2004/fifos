@@ -306,9 +306,9 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
           resetVotes(room)
           return lobby(room)
         }
-        p.tacticsSeq = msg.seq
         const result = match.message(seat, msg)
         check(result?.ok !== false, 'INVALID_TACTICS', result?.reason || 'Change unavailable.')
+        p.tacticsSeq = msg.seq
         return
       }
       case 'skip':

@@ -76,6 +76,8 @@ function send(msg) {
     if (msg.type === 'skip') return true
     const result = message(latest,0,msg)
     if (result?.ok === false) notice(result.reason)
+    // The local loop is paused while the lineup dialog is open.
+    else if (result?.ok && msg.type === 'tactics') editor.update(latest)
     return true
   }
   if (msg.type === 'rematch' || msg.type === 'changeTeams') {

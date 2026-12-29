@@ -14,14 +14,14 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B02 | ball | 38c04db9 | B01 | verified | 743dcf7 panel rotation and 08249af shared flight, D02 strict and seek checks |
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
 | B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 030c00b heartbeat, paused clock and real silent loss, 1cf9f44 overlapping resume and paired history |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | f9d4187 accepted tactics only, 030c00b heartbeat, 1cf9f44 overlapping resume and paired history |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
 | B07 | lighting | 53fb93e0 | B01 | verified | 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
 | B08 | stadium | c860cc09 | B01–02 | verified | 6aa1582 supporter groups and reactions, connected nets, real goal tail seeks and kickoff reset |
 | B09 | identity | 93180a53 | A03 | verified | a6213a6 22 players shared fabric maps, one disposal per map |
 | B10 | athlete | f0f526a5 | A03 B09 | verified | cc9bac9 close hair over 46f4e9d, 184 roster entries and near/far transitions checked |
 | B11 | camera | 09dac2c5 | A01 B01 B07 B08 | verified | ef1a13b live framing with c3559a2 Pitchside, control and strict tests |
-| B12 | match | b8591aa0 | A03 C11 | verified | d528248 D02, official passes, fresh rematch stats and control-share audit |
+| B12 | match | b8591aa0 | A03 C10 C11 | verified | 6940bca period-end cards, eligibility and stats, d528248 control-share audit |
 | C01 | sync | a148b098 | B03 B05 | verified | 38ee6a4 predicted impacts and both seats confirmed |
 | C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e real retries through heartbeat detection, old tab and expiry isolated from local play |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
@@ -31,8 +31,8 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C07 | tactics | 9fc7342a | C13 B03 C12 | verified | 82be763 nominated keeper included, AI shootout complete |
 | C08 | keeper | 5089bfa9 | B02–03 | verified | 0285072 tests on 2ca5090 receding rebound and real penalty checks |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
-| C10 | discipline | 8ec83ee6 | C05 B02 | verified | 82ba626 D02 retake and delay |
-| C11 | referee | 06f101cc | B01–02 C09–10 | verified | c64c329 D02 rulings |
+| C10 | discipline | 8ec83ee6 | C05 B02 | verified | 81588cb outstanding sanctions at period end, 82ba626 D02 retake and delay |
+| C11 | referee | 06f101cc | B01–02 C09–10 | verified | c64c329 rulings and 3e2d8f2 slide and shot tests across period boundaries |
 | C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | b7908b0 shorter charge on both seats, consumed-command cases pass alongside 9e313a9 |
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
 | C14 | hud | f63ae291 | A03 B11 | verified | f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
@@ -305,3 +305,19 @@ Run `C02_REALTIME=1 node --test tests/integration-heartbeat.test.mjs` for two re
 **Offline switching.** The seed-42 offline browser check advances the real loop with two-second test halves. At halftime it replaces CBA-dem with CBA-fel. On the old build a Q press at tick 646 carried sequence 321, then the Menu reset it to 1 at 650 and CBA-ban stayed selected. Local commands now use the next simulation tick. Q switched between CBA-yul and CBA-ban at 646, 650, 654, 658 and 662 across repeated Menu and Lineup exits. Reset and a new match each started at 1. Online sequence and ACK handling are unchanged.
 
 **Joint verification.** The [strict command](#runtime-acceptance) passed 795 checks with zero failures and 33 opt-ins. The added coverage since the matched 789/29 run consists of five B05 passes, one real heartbeat pass and four browser opt-ins. With the loopback QA URL and Chromium configured, `node --test --test-concurrency=1 tests/integration-{recovery,reload,render,seek}.test.mjs` passed 15/15, including all 14 integration opt-ins. Compact rematch votes took 1,138 ms. Live reload restored with consumed ACK 12 and validated input sequence 16, followed by sequence 17. The five D01 room, loading, same-tick quit, reload and real grace checks passed separately. The D01 reload accepted sequence 9 after ACK 5 and validated sequence 8. Prior production and long network measurements remain scoped to their earlier revisions.
+
+## Lineup and period-end review
+
+**Online tactics.** On `a57256e` the host rejected a live edit but recorded its sequence. Reloading then submitting the first legal halftime change produced `STALE_SEQ`. With B05 `f9d4187`, the resumed seat and match both retained −1 after the rejection. Sequence 1 succeeded at halftime, and two independent Chromium contexts saw the new width. The host tests also cover both seats, duplicate rejection and a clean rematch.
+
+**Offline lineup.** On the same baseline the substitution succeeded but the open editor still displayed 0/5. It now refreshes from the changed match immediately. At halftime Chromium saw 1/5 substitutions and 0/3 windows used, CBA-fel on the pitch and off the bench, CBA-dem off the pitch and the repeat action disabled, all before the dialog closed. No simulation tick elapsed.
+
+**Deferred cards.** On `a57256e` a reckless challenge with one tick left lost its pending caution. With 180 ticks left, the caution was still queued at the whistle. Both paths failed at halftime and full time. B12 `6940bca` now calls C10 `81588cb` at the period boundary before updating personnel and statistics. The static imports from match through discipline and pitch are acyclic. C11 continues to decide goals and restarts.
+
+Run `node --test tests/integration-sanctions.test.mjs` to exercise the four cases with 13 added game seconds, plus last-tick goal and penalty controls. The tests supply challenge evidence and ball paths to the real referee pipeline. Each booking preceded the half or full-time event, counted once in personnel and stats and caused no restart. A second reckless challenge after the break dismissed the player. A goal stood through the hold and a penalty extended the period. B12 also checks extra time, shootout eligibility, retakes and live rebounds.
+
+C11 `3e2d8f2` repeats the four timings with power-shot and slide commands through the full simulation, then checks a previously booked defender and a goal after advantage. These tests use `sim-qa/match.mjs` and `sim-qa/support.mjs`. The joint B05, B12, C10, C11, C17, sanctions, penalties and simulation run passed 173/173.
+
+**Verification.** The [strict command](#runtime-acceptance) passed 816 checks with zero failures. Its 34 opt-ins comprised 15 integration, 14 D01 and 5 D05 tests. The first Chromium run passed 15/16 with one timeout. Reproducing the retry order showed that the late-welcome test itself held back `ALREADY_CONNECTED`, preventing the retry. Its observer now waits for that response to reach recovery and holds the successful welcome. The recovery file passed 8/8 on rerun with the original deadlines. Reload, rendering and replay passed 8/8, including both compact rematch votes within 1,291 ms. The separate D01 rooms, loading, quit, reload and grace checks passed 5/5 on the B05 correction. The longer network profiles were not rerun.
+
+The production-only install from the test ZIP contained both sim-qa helpers and passed 43/43 C11 and integration sanctions checks. The production server served the new import and its dependencies byte-for-byte. D05 passed 6/6 against this unpack, including manual and invite joins, two WebGL processes and the fallback with WebGL disabled.

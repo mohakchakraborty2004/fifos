@@ -28,6 +28,8 @@ World units are metres and seconds. Y points up, X toward the away goal in perio
 | C09, C10, C11 | `evaluateOffside(s,ctx)`, `evaluateFouls(s,ctx)`, `decide(s,ctx,offside,foul)`, `finalizeSanctions(s,decision,ctx)`. C11 alone rules on a goal. C10 consumes delay and confirmed penaltyRetake evidence. |
 | B12 | `stepMatch(s,decision,ctx)` applies cards, goals, intervals, shootout attempts and final result. `substitute(s,seat,outId,inId,ctx)` returns {ok,reason?}. `endGoalHold(s)` follows a successful mutual skip. |
 
+B12 determines when a period ends, accounting for added time, goals and penalty extensions. At the boundary, before personnel and statistics are updated, it calls C10 `settlePeriodSanctions(s,decision,ctx)`. This consumes pending or queued sanctions once and returns the ruling with applicable cards, a card-only decision or null. A card alone creates no restart. C11 retains authority over goals and restarts.
+
 B01 exposes `pitch` and `restartPosition(kind,point)`. The outside edges are x ±52.5 and z ±34. Frame axes are x ±52.44, z ±3.72 and bar y 2.50 with radius 0.06. The net is 2 m deep. The entire ball must cross, so equality at x ±52.61 remains in play. B02 exports `netDisplacement(event,worldPoint,ageSeconds)`. The shootout uses the +X goal for both teams. A retake retains the attempt. A shootout goal or miss changes only shootout totals.
 
 ## Transport
@@ -41,6 +43,8 @@ B05 sends a WebSocket control ping every 10 seconds, including while paused or w
 Use JSON v1 on /ws. The 20 Hz stream uses epoch milliseconds. B05 includes `inputSeq` on every full snapshot, starting at −1 and recording the highest validated input sequence for this match and seat. Deltas omit it. Older hosts may omit it on full snapshots too. The next command uses one plus the maximum of the same-match local sequence, inputSeq if present and ack. Only consumed commands advance ack. Never replay a cleared queue. A new match starts a new stream. C01 `encodeSnapshot(state,previousOrNull,ack,serverTime)` consumes an immutable baseline. A delta requires a matching matchId and baseTick and replaces top-level keys. A newer revision can supersede an equal tick for administrative changes. Reject old sequences and duplicate event IDs. `createSync({send,seat})` returns receive, input, sample(performance.now()) and dispose. C02 `createRecovery({send,connect,storage,onStatus})` receives current socket messages, onOpen, onClose, leave and dispose. Recovery lasts 45 seconds. Both clients must acknowledge load before stepping. On live resume or a gap over 1.3 seconds the browser drops queued controls, sends a ping and waits for an accepted frame after the matching pong before sampling again.
 
 C17 `applyTactics(roomOrState,seat,msg,ctx)` validates lobby {matchId:null,seq,xi,formation,width} or match {matchId,seq,formation,width} or {matchId,seq,outId,inId}. `applyLineups(s,room,ctx)` runs at tick zero. Only B12 may change substitution counters. C16 `voteSkip(s,seat)` returns true once after both votes.
+
+During a match the public seat's `tacticsSeq` and the restored `lineup[seat].seq` both track the last accepted change. Rejections leave that sequence available for a legal retry. Local play refreshes the open lineup editor immediately after a successful change because the dialog pauses simulation ticks.
 
 ## Browser
 

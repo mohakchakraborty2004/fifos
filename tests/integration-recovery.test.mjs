@@ -177,14 +177,22 @@ test('a late real resume reply cannot replace local play',options,async t => {
       if (JSON.parse(data).type === 'resume') {
         const receive = this.onmessage
         this.onmessage = event => {
+          // A retry can reach the host before the opener closes. Blocking
+          // ALREADY_CONNECTED here would also block the next real retry.
+          const msg = JSON.parse(event.data)
+          if (!deferred.length && msg.type !== 'welcome') {
+            if (msg.code === 'ALREADY_CONNECTED') window.retryObserved = true
+            return receive(event)
+          }
           deferred.push(() => receive(event))
-          if (JSON.parse(event.data).type === 'welcome') window.flushWelcome = () => deferred.forEach(fn => fn())
+          if (msg.type === 'welcome') window.flushWelcome = () => deferred.forEach(fn => fn())
         }
         WebSocket.prototype.send = send
       }
       return send.call(this,data)
     }
   })
+  await next.waitForFunction(() => window.retryObserved)
   await original.close()
   await next.waitForFunction(() => !!window.flushWelcome)
   await button(next,'Start Practice').click()
@@ -193,6 +201,65 @@ test('a late real resume reply cannot replace local play',options,async t => {
   assert.ok(await saved(next) === null)
   assert.ok(await button(next,'Reset').isVisible())
   assert.equal(await next.locator('#players > *').count(),22)
+})
+
+test('rejected tactics during live play leave the first legal edit available after reload',options,async t => {
+  const browser = await launch(t)
+  const [home,away] = await Promise.all([browser.newPage(),browser.newPage()])
+  for (const page of [home,away]) {
+    page.setDefaultTimeout(10000)
+    await page.addInitScript(() => {
+      window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+          super(...args)
+          window.connection = this
+          this.addEventListener('message',({data}) => {
+            const msg = JSON.parse(data)
+            if (msg.type === 'welcome') {
+              window.errorCode = undefined
+              window.tacticsSeq = msg.room.seats[msg.seat].tacticsSeq
+              if (msg.seat === 0 && msg.room.phase === 'lobby') {
+                super.send(JSON.stringify({v:1,type:'settings',settings:{halfSeconds:4}}))
+              }
+            }
+            if (msg.state) window.view = msg.state
+            if (msg.patch && msg.matchId === window.view?.matchId) Object.assign(window.view,msg.patch)
+            if (msg.type === 'error') window.errorCode = msg.code
+          })
+        }
+      }
+    })
+  }
+  await Promise.all([home.goto(url),away.goto(url)])
+  const room = await create(home)
+  await button(away,'Join Room').click()
+  await away.getByLabel('Room code').fill(room.trim())
+  await away.getByLabel('Nickname').fill('Leo')
+  await button(away,'Join Room').click()
+  await button(home,'Ready').click()
+  await button(away,'Ready').click()
+  await home.locator('#first').filter({hasText:'Kick-off'}).waitFor()
+  await home.keyboard.press('KeyJ',{delay:200})
+  await home.waitForFunction(()=>window.view?.phase==='live')
+  // A change submitted just before play resumes can land in live play.
+  const matchId = await home.evaluate(() => {
+    const {matchId} = window.view
+    window.connection.send(JSON.stringify({v:1,type:'tactics',matchId,seq:1,formation:'4-3-3',width:'wide'}))
+    return matchId
+  })
+  await home.waitForFunction(()=>window.errorCode==='INVALID_TACTICS')
+  await home.reload()
+  await home.waitForFunction(id=>window.view?.matchId===id,matchId)
+  assert.equal(await home.evaluate(()=>window.view.lineup[0].seq),-1)
+  await home.waitForFunction(()=>window.view.phase==='halftime')
+  await button(home,'Lineup').click()
+  await home.locator('dialog[open] #width').selectOption('wide')
+  await button(home,'Apply tactics').click()
+  await home.waitForFunction(()=>window.errorCode || window.view.lineup[0].seq===1)
+  assert.equal(await home.evaluate(()=>window.errorCode),undefined)
+  assert.equal(await home.evaluate(()=>window.tacticsSeq),-1)
+  await away.waitForFunction(()=>window.view?.lineup[0].seq===1)
+  for (const page of [home,away]) assert.equal(await page.evaluate(()=>window.view.lineup[0].width),'wide')
 })
 
 test('offline switches survive substitutions, Menu and Lineup and reset with the match',options,async t => {
@@ -240,7 +307,14 @@ test('offline switches survive substitutions, Menu and Lineup and reset with the
   await button(page,'Lineup').click()
   await page.locator('[data-id="CBA-dem"]').click()
   await page.locator('[data-id="CBA-fel"]').click()
+  const substitutionTick = await page.evaluate(()=>window.state.tick)
   await button(page,'Substitute').click()
+  const dialog = page.locator('dialog[open]')
+  assert.equal(await dialog.locator('#counts').textContent(),'1/5 substitutions · 0/3 windows used')
+  assert.ok(await dialog.locator('.pitch [data-id="CBA-fel"]').isVisible())
+  assert.equal(await dialog.locator('.pitch [data-id="CBA-dem"], .bench [data-id="CBA-fel"]').count(),0)
+  assert.ok(await button(page,'Substitute').isDisabled())
+  assert.equal(await page.evaluate(()=>window.state.tick),substitutionTick)
   await page.keyboard.press('Escape')
   await page.locator('#field:focus').waitFor()
   assert.equal(await page.evaluate(()=>window.state.personnel[0].used),1)

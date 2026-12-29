@@ -59,8 +59,9 @@ export function createBuffer() {
   let cursor = -Infinity
   let ballStart = -Infinity
 
-  /** @param {State} state @param {number} serverTime @param {number} arrival @param {0|1} [seat] */
-  function push(state, serverTime, arrival, seat = 0) {
+  /** @param {State} state @param {number} serverTime @param {number} arrival @param {0|1} [seat]
+   * @param {string[]} [placements] Players repositioned even if the distance is small. */
+  function push(state, serverTime, arrival, seat = 0, placements) {
     const time = state.tick * TICK_MS
     const prev = frames.at(-1)
     if (prev && arrival - prev.arrival > 500) {
@@ -72,6 +73,7 @@ export function createBuffer() {
       jitter = 0
     } else if (prev) {
       if (selected !== state.selected[seat]) flight.reset()
+      if (placements) for (const id of placements) starts.set(id, time)
       // A former local player must not rewind to a pre-switch position.
       // Match C06's 1.8 m placement cut without disturbing unrelated tracks.
       for (const p of state.players) {

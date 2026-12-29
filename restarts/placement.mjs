@@ -124,9 +124,9 @@ export function refreshFreeKickWall(s,previousKeeperId) {
  * @param {import('./index.mjs').State} s
  * @param {Restart} r
  * @param {string} [previousKeeperId]
+ * @param {import('../contracts/index.mjs').Team} [team]
  */
-export function refreshDefenders(s,r,previousKeeperId) {
-  const team = r.team === 0 ? 1 : 0
+export function refreshDefenders(s,r,previousKeeperId,team=r.team === 0 ? 1 : 0) {
   const keeper = effectiveKeeper(s,team)
   const defenders = s.players.filter(p=>p.team===team && p.id!==keeper?.id &&
     p.position!=='GK' && available(s,p))
@@ -134,7 +134,7 @@ export function refreshDefenders(s,r,previousKeeperId) {
   const standIn = defenders.find(p=>p.id===previousKeeperId)
   if (standIn) delete standIn.keeper
   if (keeper && changed) {
-    guardGoal(keeper,r,s.attack[r.team],standIn)
+    guardGoal(keeper,r,-s.attack[team],standIn)
     // Substitution transfers the outgoing player's selection to the reserve.
     // Follow the outfield spot instead, before a same-tick restore can see it.
     for (const [pick,other] of [[s.selected,s.nextSelected],[s.nextSelected,s.selected]]) {

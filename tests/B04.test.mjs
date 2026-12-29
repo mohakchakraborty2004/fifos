@@ -9,7 +9,7 @@ function seat(bindings) {
   const pad = { connected: true, axes: [0, 0, 0, 0], buttons: [] }
   const target = Object.assign(new EventTarget(), {
     navigator: { getGamepads: () => [null, pad] },
-    document: { activeElement: null },
+    document: Object.assign(new EventTarget(), { activeElement: null }),
   })
   const input = createInput({ target, bindings })
   let tick = 0
@@ -359,5 +359,144 @@ test('turnover, cancel, blur and match reset flush a measured backlog', () => {
     assert.equal(sample(1200).action, stop === 'reset' ? 'none' : 'cancel')
     s.target.dispatchEvent(new Event('focus'))
     for (const t of [1300, 1400, 1500]) assert.equal(sample(t).action, 'none')
+  }
+})
+
+test('same kickoff after a 1750ms draw stall preserves only the published press', () => {
+  const s = timedSeat()
+  s.key('KeyJ', true, 100)
+  assert.equal(s.sample(110).edge, 'press')
+  s.key('KeyK', true, 120)
+  s.input.suspend()
+  s.input.suspend()
+  assert.equal(s.sample(1500).action, 'none')
+  s.input.resume({ continuous: true, freshAt: 1860 })
+  s.key('KeyJ', false, 1900)
+  const release = s.sample(1901)
+  assert.deepEqual([release.action, release.edge, release.held], ['pass', 'release', 1.8])
+  s.key('KeyK', false, 1910)
+  assert.equal(s.sample(1920).action, 'none')
+})
+
+test('delayed stale keys cannot commit a charge or become a fresh press', () => {
+  const s = timedSeat()
+  s.key('KeyJ', true, 100)
+  s.sample(110)
+  s.input.suspend()
+  s.input.resume({ continuous: true, freshAt: 2000 })
+  assert.equal(s.sample(2001).edge, 'hold')
+  s.key('KeyJ', false, 2010, 1800)
+  s.key('KeyK', true, 2020, 1810)
+  s.key('KeyD', true, 2025, 1820)
+  const c = s.sample(2030)
+  assert.deepEqual([c.action, c.edge, c.move], ['cancel', 'press', zero])
+  s.key('KeyK', true, 2035)
+  assert.equal(s.sample(2040).action, 'none')
+  s.key('KeyK', false, 2050)
+  s.key('KeyK', true, 2060)
+  assert.equal(s.sample(2070).action, 'shot')
+})
+
+test('stale-only presses, modifiers and completed buffered taps are discarded', () => {
+  const s = seat()
+  s.key('KeyJ')
+  s.key('KeyJ', false)
+  s.input.suspend()
+  s.key('KeyK')
+  s.key('KeyK', false)
+  s.key('KeyR')
+  s.key('ShiftLeft')
+  s.key('KeyD')
+  s.input.resume({ continuous: true })
+  const c = s.frame()
+  assert.deepEqual([c.action, c.sprint, c.move], ['none', false, zero])
+  s.key('KeyK', true, { repeat: true })
+  assert.equal(s.frame().action, 'none')
+  s.key('KeyK')
+  assert.equal(s.frame().action, 'shot')
+})
+
+for (const cause of ['released before probe', 'released during probe', 're-press',
+  'phase change', 'unknown', 'blur', 'hidden', 'cancel', 'turnover']) {
+  test(`probe interruption neutralizes a charge once after ${cause}`, () => {
+    const s = seat()
+    s.key('KeyK')
+    assert.equal(s.frame().action, 'shot')
+    if (cause === 'released before probe') s.key('KeyK', false)
+    s.input.suspend()
+    if (cause === 'released during probe' || cause === 're-press') s.key('KeyK', false)
+    if (cause === 're-press') s.key('KeyK')
+    if (cause === 'cancel') s.key('Space')
+    if (cause === 'blur') {
+      s.target.dispatchEvent(new Event('blur'))
+      s.target.dispatchEvent(new Event('focus'))
+    }
+    if (cause === 'hidden') {
+      s.target.document.hidden = true
+      s.target.document.dispatchEvent(new Event('visibilitychange'))
+      s.target.document.hidden = false
+    }
+    if (cause === 'unknown') s.input.resume()
+    else s.input.resume({ continuous: cause !== 'phase change' })
+    const attacking = cause !== 'turnover'
+    const c = s.frame(attacking)
+    assert.deepEqual([c.action, c.edge, c.held], ['cancel', 'press', 0])
+    s.key('KeyK', true, { repeat: true })
+    assert.equal(s.frame(attacking).action, 'none')
+    s.key('KeyK', false)
+    assert.equal(s.frame(attacking).action, 'none')
+    s.key('KeyK')
+    assert.equal(s.frame(attacking).action, attacking ? 'shot' : 'tackle')
+  })
+}
+
+test('pad held across both probe boundaries can release, stale pad presses stay blocked', () => {
+  const s = seat()
+  s.button(0)
+  assert.equal(s.frame().action, 'pass')
+  s.input.suspend()
+  s.button(1)
+  s.button(7)
+  s.input.resume({ continuous: true })
+  const hold = s.frame()
+  assert.deepEqual([hold.action, hold.edge, hold.sprint], ['pass', 'hold', false])
+  s.button(0, false)
+  assert.equal(s.frame().edge, 'release')
+  assert.equal(s.frame().action, 'none')
+  s.button(1, false)
+  s.frame()
+  s.button(1)
+  assert.equal(s.frame().action, 'shot')
+})
+
+test('observed pad release, replacement or disconnect during a probe cannot fire', () => {
+  for (const change of ['up', 're-press', 'replacement', 'disconnect']) {
+    const s = seat()
+    s.button(1)
+    s.frame()
+    s.input.suspend()
+    if (change === 'up' || change === 're-press') s.button(1, false)
+    if (change === 're-press') {
+      assert.equal(s.frame().action, 'none')
+      s.button(1)
+    }
+    if (change === 'replacement') s.pad.id = 'other'
+    if (change === 'disconnect') s.pad.connected = false
+    s.input.resume({ continuous: true })
+    assert.equal(s.frame().action, 'cancel')
+    assert.equal(s.frame().action, 'none')
+  }
+})
+
+test('reset and disposal still retire the prior seat during a probe', () => {
+  for (const dispose of [true, false]) {
+    const s = seat()
+    s.key('KeyJ')
+    s.frame()
+    s.input.suspend()
+    if (dispose) s.input.dispose()
+    s.input.resume({ continuous: true })
+    s.key('KeyJ', false)
+    assert.equal(s.frame(true, { matchId: dispose ? 'friendly' : 'next' }).action, 'none')
   }
 })

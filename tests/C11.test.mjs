@@ -48,6 +48,20 @@ test('prior foul wins over later offside and goal, including its penalty and car
   assert.deepEqual(decide(...frame(), { ...offside, t: foul.t }, foul), foul)
 })
 
+test('a recall at t=0 passes the original restart and both C10 cards through once', () => {
+  const recall = {
+    type: 'restart', team: 0, t: 0, reason: 'advantage recalled', offenceTick: 60,
+    restart: { kind: 'direct', team: 0, pos: { x: 1, z: 2 } },
+    cards: [
+      { playerId: 'VGR-blu', color: 'yellow', reason: 'reckless challenge' },
+      { playerId: 'CBA-orl', color: 'red', reason: 'serious foul play' }
+    ]
+  }
+  const before = structuredClone(recall)
+  assert.equal(decide(...frame(), offside, recall), recall)
+  assert.deepEqual(recall, before)
+})
+
 test('a later offside or foul cannot erase a goal and conceding team kicks off', () => {
   const [s, ctx] = frame()
   const result = decide(s, ctx, { ...offside, t: 0.51 }, { ...foul, t: 0.7 })
@@ -428,6 +442,130 @@ function extendedPenalty(path) {
   s.ball.vel = { x: 2, y: 0, z: 0 }
   return [s, ctx]
 }
+
+function trackedPenalty(path = [point(0, 51), point(1, 51.3)]) {
+  const [s, ctx] = extendedPenalty(path)
+  s.penaltyExtended = false
+  ctx.pendingPenalty = { tick: s.lastRestart.tick }
+  return [s, ctx]
+}
+
+test('a pending penalty survives moving saves and frame rebounds across ticks', () => {
+  const [s, ctx] = trackedPenalty([point(0, 52.3), point(0.5, 52.4), point(1, 52.2)])
+  assert.equal(decide(s, ctx), null)
+  s.tick++
+  ctx.touches = [{ ...touch(1, 0.3, 'save'), tick: s.tick }]
+  assert.equal(decide(s, ctx), null)
+  assert.equal(s.lastRestart.otherTouched, true)
+  s.tick++
+  ctx.penaltyExtended = true
+  ctx.touches = []
+  assert.equal(decide(s, ctx), null)
+  ctx.path = shot
+  const goal = decide(s, ctx)
+  assert.equal(goal.type, 'goal')
+  assert.equal(goal.penaltyComplete, true)
+  assert.deepEqual(s.score, [0, 0])
+})
+
+test('after a save a legal follow-up can score only before the extension', () => {
+  for (const playerId of ['home-9', 'home-8', 'away-4']) {
+    for (const extended of [false, true]) {
+      const [s, ctx] = trackedPenalty(shot)
+      ctx.penaltyExtended = extended
+      ctx.touches.push(touch(1, 0.2, 'save'), { ...touch(playerId === 'away-4' ? 1 : 0, 0.3), playerId })
+      const result = decide(s, ctx)
+      assert.equal(result.penaltyComplete, true)
+      assert.equal(result.type, extended ? 'play' : 'goal')
+      assert.equal(result.t, extended ? 0.3 : 0.5)
+    }
+  }
+})
+
+test('the first legal crossing beats later contact on the projected expiry tick', () => {
+  const [s, ctx] = trackedPenalty(shot)
+  ctx.penaltyExtended = true
+  ctx.touches.push({ ...touch(1, 0.7), playerId: 'away-2' })
+  const result = decide(s, ctx, null, { ...foul, t: 0.8 })
+  assert.equal(result.type, 'goal')
+  assert.equal(result.penaltyComplete, true)
+  assert.equal(result.cards, undefined)
+  assert.equal(s.lastRestart.otherTouched, false)
+})
+
+test('retake, illegal second touch and outfield play are ordered against each other', () => {
+  const [s, ctx] = trackedPenalty(shot)
+  ctx.penaltyExtended = true
+  ctx.touches.push(touch(0, 0.3))
+  assert.equal(decide(s, ctx, null, foul), foul)
+  const result = decide(s, ctx, null, { ...foul, t: 0.4 })
+  assert.equal(result.restart.kind, 'indirect')
+  assert.equal(result.penaltyComplete, true)
+  assert.equal(result.cards, undefined)
+  ctx.touches[1].playerId = 'home-8'
+  const played = decide(s, ctx, null, { ...foul, t: 0.4 })
+  assert.equal(played.reason, 'penaltyPlayed')
+  assert.equal(played.penaltyComplete, true)
+  assert.equal(played.cards, undefined)
+})
+
+test('a defensive foul stopping an extended kick orders a retake with the same sanctions', () => {
+  const [s, ctx] = trackedPenalty()
+  const stop = { ...foul, restart: { kind: 'direct', team: 0, pos: { x: 34, z: 2 } } }
+  assert.deepEqual(decide(s, ctx, null, stop), { ...stop, penaltyComplete: true })
+  ctx.penaltyExtended = true
+  assert.deepEqual(decide(s, ctx, null, stop), {
+    ...stop, restart: { kind: 'penalty', team: 0, pos: { x: 41.5, z: 0 }, takerId: 'home-9' }
+  })
+  const attackingFoul = { ...stop, team: 1, restart: { ...stop.restart, team: 1 } }
+  assert.deepEqual(decide(s, ctx, null, attackingFoul), { ...attackingFoul, penaltyComplete: true })
+})
+
+test('only an extended catch cuts off later goal and foul evidence at contact time', () => {
+  const [s, ctx] = trackedPenalty(shot)
+  s.lastTouch = touch(1, 0.3, 'save')
+  s.ball.heldBy = s.lastTouch.playerId
+  ctx.touches.push(s.lastTouch)
+  assert.equal(decide(s, ctx).type, 'goal')
+  ctx.penaltyExtended = true
+  assert.deepEqual(decide(s, ctx, null, { ...foul, t: 0.4 }), {
+    type: 'play', team: 0, reason: 'caught', t: 0.3, penaltyComplete: true
+  })
+})
+
+test('a tracked catch or rest completes once without reviving stale penalty metadata', () => {
+  const [s, ctx] = trackedPenalty()
+  s.ball.heldBy = 'away-1'
+  assert.deepEqual(decide(s, ctx), { type: 'play', team: 0, reason: 'caught', penaltyComplete: true })
+  s.ball.heldBy = null
+  s.ball.vel.x = 0
+  assert.equal(decide(s, ctx), null) // airborne apex
+  s.ball.pos.y = radius
+  s.lifecycle = { pendingPenalty: ctx.pendingPenalty }
+  delete ctx.pendingPenalty
+  assert.deepEqual(decide(s, ctx), { type: 'play', team: 0, reason: 'settled', penaltyComplete: true })
+  ctx.pendingPenalty = null
+  assert.equal(decide(s, ctx), null)
+  ctx.pendingPenalty = { tick: s.tick - 1 }
+  assert.equal(decide(s, ctx), null)
+  ctx.pendingPenalty.tick = s.tick
+  s.lastRestart.kind = 'direct'
+  assert.equal(decide(s, ctx), null)
+})
+
+test('ordinary play resolves tracking without replacing advantage, cards or a later foul', () => {
+  const [s, ctx] = trackedPenalty()
+  ctx.touches.push({ ...touch(1, 0.3), playerId: 'away-2' })
+  assert.deepEqual(decide(s, ctx), {
+    type: 'play', team: 0, reason: 'penaltyPlayed', t: 0.3, penaltyComplete: true
+  })
+  for (const type of ['advantage', 'card']) {
+    const ongoing = { type, team: 0, t: 0.4, reason: 'reckless', cards: foul.cards }
+    assert.deepEqual(decide(s, ctx, null, ongoing), { ...ongoing, penaltyComplete: true })
+  }
+  const later = { ...offside, t: 0.4 }
+  assert.deepEqual(decide(s, ctx, later), { ...later, penaltyComplete: true })
+})
 
 test('period extension signals completion on goal or out, but keeps retakes open', () => {
   const goal = decide(...extendedPenalty(shot))

@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {create,step} from '../integration/simulation.mjs'
 import {stepMatch} from '../match/index.mjs'
+import {createMatch as createHostMatch} from '../host/match.mjs'
+import {createLoop} from '../runtime/index.mjs'
 import {present} from '../hud/presentation.mjs'
 import {createSync,encodeSnapshot} from '../sync/index.mjs'
 import {createReplay} from '../replay/index.mjs'
@@ -9,29 +11,164 @@ import {clubs} from '../roster/index.mjs'
 import {matchFactory} from '../sim-qa/match.mjs'
 import {command,place,launch,xy,xyz,radius} from '../sim-qa/support.mjs'
 
-test('a dangerous slide in the area leads to a playable penalty and a single strike',async()=>{
-  const {s,runner,marker,tick} = (await matchFactory(20260060))()
+async function slidePenalty({period=1,remaining,held=.5,z=.8}={}) {
+  const {s,runner,marker,tick} = (await matchFactory(20260060))({knockout:period>2})
   place(runner,38.6,5)
   place(marker,40,5).vel = xy(-8)
-  launch(s,xyz(38.86,radius,5))
+  s.period = period
+  if (remaining!=null) s.clock = (period<=2?2700:900)-(remaining+1)/8
+  if (period%2===0) {
+    s.attack = [-1,1]
+    for (const p of s.players) for (const v of [p.pos,p.home,p.facing,p.vel]) v.x *= -1
+  }
+  launch(s,xyz(38.86*s.attack[0],radius,5))
   tick(undefined,{action:'slide',edge:'press'})
   assert.equal(marker.red,true)
   assert.equal(s.phase,'stoppage')
   assert.equal(s.restart.kind,'penalty')
   while (s.phase==='stoppage' && s.tick<90) tick()
   assert.equal(s.phase,'restart')
-  tick({action:'shot',edge:'release',held:.5,aim:xy(.6,.8)})
+  tick({action:'shot',edge:'release',held,aim:xy(.6*s.attack[0],z)})
   assert.equal(s.phase,'live')
   assert.equal(s.lastRestart.kind,'penalty')
   assert.equal(s.lastTouch.playerId,s.lastRestart.takerId)
   assert.equal(s.lastTouch.kind,'shot')
   assert.equal(s.ball.applied.length,1)
   assert.equal(s.events.filter(e=>e.type==='kick').length,1)
-  assert.ok(s.ball.vel.x>0)
+  assert.ok(s.ball.vel.x*s.attack[0]>0)
+  return {s,tick}
+}
+
+test('a dangerous slide in the area leads to a playable penalty and a single strike',async()=>{
+  const {s,tick} = await slidePenalty()
   while (s.phase==='live' && s.tick<120) tick()
   assert.equal(s.phase,'goal')
   assert.deepEqual(s.score,[1,0])
   assert.equal(s.events.filter(e=>e.type==='goal').length,1)
+})
+
+for (const period of [1,2,3,4]) {
+  test('period '+period+' waits for a goal or catch when time expires during a penalty',async()=>{
+    for (const [held,z,outcome] of [[.5,.8,'goal'],[.1,.45,'catch']]) {
+      const {s,tick} = await slidePenalty({period,remaining:6,held,z})
+      while (s.tick<37) tick()
+      assert.equal(s.clock-s.added,period<=2?2700:900)
+      assert.equal(s.phase,'live')
+      assert.equal(s.penaltyExtended,true)
+      assert.equal(s.lastTouch.kind,'shot')
+      while (s.phase==='live' && s.tick<90) tick()
+      assert.equal(s.penaltyExtended,false)
+      if (outcome==='goal') {
+        assert.equal(s.phase,'goal')
+        assert.equal(s.tick,60)
+        while (s.phase==='goal' && s.tick<250) tick()
+      } else {
+        assert.equal(s.tick,69)
+        assert.equal(s.lastTouch.kind,'catch')
+        assert.equal(s.lastTouch.playerId,'VGR-ave')
+      }
+      const goals = Number(outcome==='goal')
+      const shootout = period===4 && !goals
+      assert.equal(s.phase,shootout?'shootout':period%2?'halftime':'fulltime')
+      if (shootout) {
+        assert.equal(s.shootout.attempt,1)
+        assert.deepEqual(s.shootout.score,[0,0])
+      } else assert.equal(s.restart,null)
+      assert.equal(s.lifecycle.pendingPenalty,null)
+      assert.deepEqual(s.score,[goals,0])
+      assert.equal(s.stats[0].shots,1)
+      assert.equal(s.stats[0].shotsOnTarget,1)
+      assert.equal(s.stats[0].goals,goals)
+      assert.equal(s.stats[1].saves,1-goals)
+      assert.deepEqual(s.events.filter(e=>['kick','goal','save','half','fulltime'].includes(e.type) ||
+        e.reason==='shootout').map(e=>e.type),
+        ['kick',goals?'goal':'save',shootout?'restart':period%2?'half':'fulltime'])
+    }
+  })
+}
+
+test('expiry at the award, release or crossing counts one goal and suppresses only the final kickoff',async()=>{
+  // The foul is at tick 1. After 30 stopped ticks the release is the first
+  // live tick and the goal crosses on the 29th.
+  for (const remaining of [0,1,29,30]) {
+    const {s,tick} = await slidePenalty({remaining})
+    assert.equal(s.tick,32)
+    assert.equal(s.penaltyExtended,remaining<=1)
+    while (s.tick<60) tick()
+    assert.equal(s.phase,'goal')
+    assert.deepEqual(s.score,[1,0])
+    assert.equal(s.lifecycle.pendingPenalty,null)
+    assert.equal(s.restart?.kind,remaining===30?'kickoff':undefined)
+    while (s.tick<240) tick()
+    assert.equal(s.phase,remaining===30?'kickoff':'halftime')
+    assert.equal(s.events.filter(e=>e.type==='goal').length,1)
+  }
+})
+
+test('a moving parry before expiry keeps the penalty active until the first outfield play',async()=>{
+  const {s,tick} = await slidePenalty({remaining:30,z:0})
+  while (s.tick<57) tick()
+  assert.equal(s.lastTouch.kind,'parry')
+  assert.equal(s.penaltyExtended,false)
+  while (s.phase==='live' && s.tick<240) tick()
+  assert.equal(s.phase,'halftime')
+  assert.equal(s.tick,206)
+  assert.equal(s.lastTouch.tick,s.tick)
+  assert.equal(s.lastTouch.kind,'dribble')
+  assert.equal(s.stats[1].saves,1)
+  assert.deepEqual(s.score,[0,0])
+})
+
+test('a completed catch cannot extend a later whistle from the old penalty origin',async()=>{
+  const {s,tick} = await slidePenalty({remaining:50,held:.1,z:.45})
+  while (s.tick<69) tick()
+  assert.equal(s.lastTouch.kind,'catch')
+  assert.equal(s.phase,'live')
+  assert.equal(s.lifecycle.pendingPenalty,null)
+  while (s.tick<81) tick()
+  assert.equal(s.phase,'halftime')
+  assert.equal(s.penaltyExtended,false)
+})
+
+test('in-flight penalty survives authority cloning without leaking its tracker to either seat',async()=>{
+  const {s} = await slidePenalty({remaining:6})
+  const restored = structuredClone(s)
+  assert.deepEqual(restored.lifecycle.pendingPenalty,{tick:s.lastRestart.tick})
+  let loop
+  const packets = [[],[]]
+  const host = createHostMatch({
+    config:{},simulation:{create:()=>s,step},codec:{encodeSnapshot},
+    seats:[{socket:1},{socket:2}],createLoop(options){return loop=createLoop(options)},
+    send(socket,packet){packets[socket-1].push(packet)},changed(){},failed:assert.fail
+  })
+  for (const seat of [0,1]) host.restore(seat)
+  while (s.tick<60) {
+    loop.advance(1/60)
+    step(restored)
+    // Request a full restore during the extension as well as regular deltas.
+    if (s.tick===38) for (const seat of [0,1]) host.restore(seat)
+    assert.deepEqual(s,restored)
+  }
+  host.stop()
+  assert.equal(s.lifecycle.pendingPenalty,null)
+  assert.deepEqual(s.score,[1,0])
+  for (const [seat,stream] of packets.entries()) {
+    const client = createSync({seat,send:assert.fail})
+    assert.ok(stream.some(m=>m.type==='delta'))
+    assert.ok(stream.some(m=>m.type==='snapshot' && m.state.tick===38 && m.state.penaltyExtended))
+    assert.equal(stream.filter(m=>m.type==='event' && m.event.type==='goal').length,1)
+    for (const packet of stream) {
+      // Host event envelopes bypass the snapshot codec.
+      assert.doesNotMatch(JSON.stringify(packet),/"(?:pendingPenalty|penaltyComplete)"\s*:/)
+      if (packet.type==='event') client.receive(packet)
+      else assert.ok(client.receive(packet))
+    }
+    const view = client.sample()
+    assert.equal(view.tick,s.tick)
+    assert.deepEqual(view.score,s.score)
+    assert.equal(view.events.filter(e=>e.type==='goal').length,1)
+    client.dispose()
+  }
 })
 
 for (const mode of ['manual','AI']) {

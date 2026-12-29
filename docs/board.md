@@ -1,6 +1,6 @@
 # FIFOS 1.0 integration board
 
-**Release held for review.** See the [current gameplay and rendering checks](#live-motion-and-rendering) and [seat rotation](#seat-rotation-and-penalty-controls). See [penalties and restarts](#penalty-choices-throw-entry-and-late-goal-kicks) and [duel and contact timing](#duel-and-contact-timing) for the corrections after `eb5ccfb`. Earlier evidence includes the [clock and restart corrections](#clock-and-restart-corrections) following `c6e3fd9`. The [heartbeat and local play corrections](#heartbeat-and-local-play) follow the [room recovery update](#room-recovery-update) at `d6816a5`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
+**Release held for review.** See [period expiry and advantage recall](#period-expiry-and-advantage-recall) for the corrections after `2466128`. See the [current gameplay and rendering checks](#live-motion-and-rendering) and [seat rotation](#seat-rotation-and-penalty-controls). See [penalties and restarts](#penalty-choices-throw-entry-and-late-goal-kicks) and [duel and contact timing](#duel-and-contact-timing) for the corrections after `eb5ccfb`. Earlier evidence includes the [clock and restart corrections](#clock-and-restart-corrections) following `c6e3fd9`. The [heartbeat and local play corrections](#heartbeat-and-local-play) follow the [room recovery update](#room-recovery-update) at `d6816a5`. D03 delivered the support comparison on `1ed76f1`. The earlier MP4 reference remains [f2af6d0](#joint-visual-candidate). The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. See the [final checks and limitations](#candidate-checks-and-limitations) for the scope of each result.
 
 The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix below. Each owner supplies the listed directory and `tests/ID.test.mjs`. Ready for integration means an owner revision is available for integrated checks, including those already in the tree. Verified applies only to the acceptance evidence listed. A module smoke alone does not qualify.
 
@@ -21,8 +21,8 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B09 | identity | 93180a53 | A03 | verified | 42865dd bindings and seams, 22 players shared fabric maps, one disposal per map |
 | B10 | athlete | f0f526a5 | A03 B09 | verified | 29ccdda jersey and shorts motion, d6984ae faces, sleeves and boots after 1509ffc, cc9bac9 close hair over 46f4e9d, 184 roster entries and near/far transitions checked |
 | B11 | camera | cc1f5feb | A01 B01 B07 B08 | verified | 2c3ed9e volume on both tiers and becd5f5 documentation. Prior 09dac2c5 framing and Pitchside verified at 3654c3d |
-| B12 | match | b8591aa0 | A03 C10 C11 | verified | 6940bca period-end cards, eligibility and stats, d528248 control-share audit |
-| C01 | sync | a148b098 | B03 B05 | verified | d6c56b8 displayed ball timing, a520e92 restart placement, fd5072e bounded presentation, delayed replay and predicted impacts |
+| B12 | match | b8591aa0 | A03 C10 C11 | verified | d469ee2 penalty expiry, 6940bca period-end cards, eligibility and stats, d528248 control-share audit |
+| C01 | sync | a148b098 | B03 B05 | verified | fdc87ea private penalty projection, d6c56b8 displayed ball timing, a520e92 restart placement, fd5072e bounded presentation, delayed replay and predicted impacts |
 | C02 | recovery | 95f049b6 | A04 B05 | verified | 15091f2 bounded retries over 2c02c7a owner rotation, 656bdbc save then confirm resume, c98685e real retries through heartbeat detection, old tab and expiry isolated from local play |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | e4f0ae8 shared charge transfer and linear chip, both seats checked |
@@ -31,8 +31,8 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C07 | tactics | 9fc7342a | C13 B03 C12 | verified | ab9b255 AI penalty preparation, 7ca6749 live Q runs, nominated keeper included, AI shootout complete |
 | C08 | keeper | 5089bfa9 | B02–03 | verified | 5a889d6 shootout order, 643bcd8 penalty direction through contact, 0285072 tests on 2ca5090 receding rebound and real penalty checks |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
-| C10 | discipline | 8ec83ee6 | C05 B02 | verified | 7519fb0 header advantage, 81588cb outstanding sanctions at period end, 82ba626 D02 retake and delay |
-| C11 | referee | 06f101cc | B01–02 C09–10 | verified | 3e526a7 touch at first crossing, 3e2d8f2 slide and shot tests across period boundaries |
+| C10 | discipline | 8ec83ee6 | C05 B02 | verified | a9e7185 recall misconduct, 7519fb0 header advantage, 81588cb outstanding sanctions at period end, 82ba626 D02 retake and delay |
+| C11 | referee | 06f101cc | B01–02 C09–10 | verified | 916a446 penalty settlement, 3e526a7 touch at first crossing, 3e2d8f2 slide and shot tests across period boundaries |
 | C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | e666672 latched dive, 1684fad swept throw entry, 87e8898 delayed goal kick and d6b1b0f docs, b7908b0 shorter charge on both seats, consumed-command cases pass alongside 9e313a9 |
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
 | C14 | hud | f63ae291 | A03 B11 | verified | cdcc15d live and final penalties on both seats, f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
@@ -414,3 +414,10 @@ The preview and comparison reference remains `feea11b`. The comparison uses iden
 
 - The isolated penalty keeper adjustment preserved all 22 players’ joint positions across the eight recorded routes. The post-goal replant changed only the recovering keeper, starting at ticks 446 and 268 after the cutback and outside goals. The other six routes remained identical. The chip replay finished within 0.263 mm of the live stance in the motion test. A forced close camera can still reveal the cut to midfield at kickoff when a 30 Hz sample skips that transition.
 - B01 varied the height and curl of close stems. Default Broadcast instance matrices, colors and fades were identical for 88 camera samples per tier across both seats. The isolated pitch and lighting suite passed 30/30 including Chromium. This update retains the existing blade shader and turf materials.
+
+## Period expiry and advantage recall
+
+- On `2466128`, the seed-20260060 dangerous slide left six live ticks. Halftime stopped the shot at tick 37. With the correction, the shot scores at tick 60 and halftime follows at 240 without a kickoff. The clean catch ends the period at 69. A moving parry at 57 remains live until an outfield touch at 206. The checks include both halves, extra time, retakes and ordinary play after a catch before expiry.
+- A recall preserves the original direct free kick at (1, 2). A separate serious slide at (−3, 1) at the whistle sends off CBA-orl and preserves VGR-blu’s caution. Personnel, statistics and events record both once. Moving the second slide past the whistle leaves only the original caution.
+- An authoritative clone matched tick by tick from release through the goal. Both seats received full restores, deltas and a single goal event without the tracker or completion signal. The seed-42 one-second-half AI knockout matched the prior public state on all 2,374 ticks through a 4–1 shootout.
+- Node 22 passed 985 checks with 59 optional checks skipped. The focused set passed 317/317. Separate loopback checks covered offline keeper input, reload and a lost swap welcome (3/3).

@@ -3,7 +3,7 @@ import { voteSkip } from '../replay/index.mjs'
 import { DT, TICK_HZ } from '../contracts/index.mjs'
 import { clubs } from '../roster/index.mjs'
 import { applyLineups, applyTactics } from '../lineup/index.mjs'
-import { createMatch, stepMatch, substitute, endGoalHold } from '../match/index.mjs'
+import { createMatch, trackPenalty, stepMatch, substitute, endGoalHold } from '../match/index.mjs'
 import { prepareRestart, executeRestart, confirmRestart } from '../restarts/index.mjs'
 import { selectPlayers } from '../selection/index.mjs'
 import { planAI } from '../tactics/index.mjs'
@@ -108,6 +108,7 @@ function play(s, inputs, connected, carry, ctx) {
   }
   stepBall(s,ctx)
   confirmRestart(s,ctx)
+  trackPenalty(s,ctx)
   updatePossession(s,ctx)
 }
 

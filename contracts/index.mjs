@@ -164,6 +164,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
 /**
  * @typedef {Object} Context Per tick. Only physics integrates ball and writes touches and lastTouch.
  * @property {number} tick Authoritative simulation tick
+ * @property {{tick:number}|null} [pendingPenalty] Private origin of an unresolved non-shootout penalty
+ * @property {boolean} [penaltyExtended] B12 projected extension on this tick, before the referee rules
  * @property {boolean} [disciplineEnabled]
  * @property {(s:State,seat:Team,outId:string,inId:string,ctx:Context)=>{ok:boolean,reason?:string}} [substitute]
  * @property {number} dt

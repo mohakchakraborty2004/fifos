@@ -44,6 +44,59 @@ test('codec detaches plain JSON, replaces whole arrays, omits unchanged data and
   }
 })
 
+test('both seats keep pendingPenalty private and preserve control bytes across full and delta frames', () => {
+  const { live } = samples()
+  live.lifecycle = { lastTick: live.tick, goalIds: [], shotTeam: null }
+  live.penaltyExtended = false
+  const shot = advance(live)
+  shot.lastRestart = { kind: 'penalty', team: 0, pos: { x: 41.5, z: 0 }, tick: shot.tick, t: 0.4,
+    otherTouched: false }
+  const moving = advance(shot)
+  moving.lifecycle.lastTick = moving.tick
+  moving.penaltyExtended = true
+  const settled = advance(moving)
+  const retake = advance(settled)
+  retake.phase = 'restart'
+  retake.restart = { kind: 'penalty', team: 0, pos: { x: 41.5, z: 0 } }
+  const again = advance(retake)
+  again.phase = 'live'
+  again.restart = null
+  again.lastRestart.tick = again.tick
+  const goal = advance(again)
+  goal.phase = 'goal'
+  goal.score[0]++
+  goal.lifecycle.goalIds.push('goal-1')
+
+  const pending = { tick: shot.tick }
+  const sequence = [[live, null], [shot, pending], [moving, pending], [settled, null],
+    [retake, null], [again, { tick: again.tick }], [goal, null]]
+  for (const seat of [0, 1]) {
+    const client = createSync({ seat, send: assert.fail })
+    let prior = null, control = null
+    for (const [state, pendingPenalty] of sequence) {
+      const authority = structuredClone(state)
+      authority.lifecycle.pendingPenalty = pendingPenalty
+      const before = JSON.stringify([authority, prior])
+      Object.freeze(authority.lifecycle)
+      Object.freeze(authority)
+      const ack = state.tick + seat
+      const now = epoch + state.tick * 1000 / 60
+      const expected = encodeSnapshot(state, control, ack, now)
+      const frame = encodeSnapshot(authority, prior, ack, now)
+      assert.equal(JSON.stringify(frame), JSON.stringify(expected))
+      assert.equal(JSON.stringify(encodeSnapshot(authority, null, ack, now)),
+        JSON.stringify(encodeSnapshot(state, null, ack, now)))
+      assert.equal(JSON.stringify([authority, prior]), before)
+      assert.ok(client.receive(frame))
+      assert.deepEqual(client.sample(), state)
+      // B05 keeps a private clone. A reconstructed wire baseline lacks the tracker.
+      prior = seat ? state : authority
+      control = state
+    }
+    client.dispose()
+  }
+})
+
 test('player impacts survive JSON snapshots, deltas and unchanged frames until authoritative deletion', () => {
   const { live } = samples()
   const wire = msg => JSON.parse(JSON.stringify(msg))

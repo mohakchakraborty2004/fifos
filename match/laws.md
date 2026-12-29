@@ -10,6 +10,7 @@ Import named exports from `match/index.mjs`. Run `node --test tests/B12.test.mjs
 The standalone tests supply the players, restart confirmations, rulings and event sink.
 
 - `createMatch({matchId, seed, settings, clubs, competition?})` creates fresh JSON state with two club IDs, an empty player list and a centre kick-off. Glue installs the lineups, runs the opening 180-tick countdown and restores `kickoff`. Rematches require a new state and ID.
+- Call `trackPenalty(s, ctx)` immediately after C12 confirms restarts and before the referee rules. It exposes `ctx.pendingPenalty` and the projected `ctx.penaltyExtended` for the current tick. The private `s.lifecycle.pendingPenalty` holds the confirmed origin tick or null. Preserve it in authority clones and omit it from network snapshots, deltas and events.
 - `stepMatch(s, decision, ctx)` runs after the referee once per tick. Glue increments `s.tick` before simulation and mirrors the anchors when `s.attack` flips. C12 clears `restart` and sets `live` when taken, except in shoot-outs. Only physics writes touches and integrates the ball. The event sink assigns ID and tick and appends the event. The lifecycle never increments the tick.
 - Supply one winning decision or null. A live `goal` carries the **scoring** team, including own goals. The lifecycle emits the score event. Do not replay old anonymous decisions after a new kick-off. If provided, decision `matchId`, `tick` and goal `id` protect against stale input. An advantage's provisional restart has no effect until recall.
 - `PHASE_SECONDS` gives the gameplay durations below. `endGoalHold(s)` accepts a mutual skip during the celebration, returns a boolean and leaves the normal transition to the next step. It never advances the clock by the skipped time.
@@ -19,7 +20,7 @@ The standalone tests supply the players, restart confirmations, rulings and even
 | --- | --- |
 | setup, countdown | External. No clock progression. |
 | kickoff, restart | Wait for C12. A referee turnover replaces the pending restart. |
-| live | A half lasts 2,700 game seconds, an extra period 900. A penalty awarded at expiry sets `s.penaltyExtended` through retakes and moving rebounds. It clears on a goal, another restart or a ruling with `penaltyComplete: true`. |
+| live | A half lasts 2,700 game seconds, an extra period 900. The clock holds at expiry for an awarded or unresolved penalty, including retakes. |
 | stoppage | 0.5 seconds before restart preparation. |
 | goal | 3 seconds before the conceding side kicks off, or before the period ends at expiry. |
 | halftime, extra | 5 seconds at each interval. `extra` precedes period 3. Ends change on entry to each new period. |
@@ -31,6 +32,14 @@ Each running tick adds `ctx.dt * 2700 / halfSeconds` game seconds to `clock`.
 Once the period has started, all dead time before expiry also increases `added`.
 This compensates even routine restart delays in full. Opening kicks and intervals are excluded.
 The host owns production limits, disconnects and networking timers.
+
+Under [Law 14.1](https://www.theifab.com/laws/latest/the-penalty-kick/), a moving rebound
+off the defending keeper or frame may still score. C11 signals completion with
+`penaltyComplete: true` on a catch, a stopped ball or play by another participant.
+Before expiry, this clears tracking while ordinary play continues. Goals and restart
+rulings also clear the attempt. A retake starts a new attempt on its own confirmed
+release. During an extension, completion ends the period. A confirmed goal still gets
+its normal hold, with no pending kick-off. Shoot-outs use their own attempt state.
 
 ## Official team statistics
 

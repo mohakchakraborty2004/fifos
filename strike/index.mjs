@@ -1,13 +1,16 @@
 /**
  * @typedef {import('../contracts/index.mjs').V2} V2
  * @typedef {import('../contracts/index.mjs').State} State
- * @typedef {import('../contracts/index.mjs').Player} Player
+ * @typedef {import('../contracts/index.mjs').Player & {
+ *   pendingStrike?: { tick: number, command: Command }
+ * }} Player
  * @typedef {import('../contracts/index.mjs').Command} Command
  * @typedef {import('../contracts/index.mjs').Context} Context
  */
 
 const MASS = 0.43
 const RADIUS = 0.11
+const TAP_WINDOW = 0.15 // seconds, matching B04's short input window
 const FULL_CHARGE = 0.7 // seconds
 const AIR_RANGE = 0.065 // approximate loft/cross carry in metres per (m/s)^2
 const MAX_IMPULSE = 16 // N s, including any reversal of incoming momentum
@@ -104,7 +107,10 @@ function receiver(s, p, c, start, aim, speed, opponents) {
   return best
 }
 
-/** @param {State} s @param {Player} p @param {Command} c @param {Context} ctx */
+/**
+ * @param {State} s @param {Player} p @param {Command} c @param {Context} ctx
+ * @returns {boolean} True only if contact is still pending on an approaching ball.
+ */
 function plan(s, p, c, ctx) {
   const ball = s.ball
   const head = c.action === 'header'
@@ -123,10 +129,17 @@ function plan(s, p, c, ctx) {
   const relative = delta(at, offset(p.pos, p.vel, seconds))
   const height = profile?.height ?? 1.8
   const reach = head ? 0.65 : 0.92 + 0.13 * timing
-  if (length(relative) > reach || dot(relative, facing) < -0.5) return
   const low = head ? height - 0.52 : volley ? 0.28 : RADIUS
   const high = head ? height + 0.45 : volley ? 1.36 : 0.56
-  if (y < low || y > high) return
+  if (length(relative) > reach || dot(relative, facing) < -0.5 || y < low || y > high) {
+    // At most one short tap may wait for an incoming ball. Check relative
+    // motion now, then test actual reach again on each subsequent tick.
+    const velocity = delta(ball.vel, p.vel)
+    const closing = dot(relative, velocity) < 0
+    const vertical = (y > high && ball.vel.y < 0) || (y < low && ball.vel.y > 0)
+    return (closing || vertical) && length(relative) <= reach + length(velocity) * TAP_WINDOW
+      && Math.max(low - y, y - high) <= Math.abs(ball.vel.y) * TAP_WINDOW
+  }
 
   const opponents = s.players.filter(q => q.team !== p.team && !q.red)
   let pressure = 0
@@ -185,30 +198,46 @@ function plan(s, p, c, ctx) {
     impulse: { x: dx * scale, y: dy * scale, z: dz * scale }, spin,
     id: 'strike:' + s.matchId + ':' + p.id + ':' + c.seq
   })
+  return false
 }
 
 /**
- * Consume B04 release edges after B03 movement. Only B02 can confirm a
- * touch. No queued trajectory, state mutations, or speculative kick events.
+ * Consume B04 release edges after B03 movement. A short tap can wait in
+ * player state until receiving the ball. Only B02 confirms a touch.
+ * No queued trajectory or speculative kick events.
  * @param {State} s
  * @param {Context} ctx
  * @returns {void}
  */
 export function planStrikes(s, ctx) {
-  if (s.ball.heldBy != null || ctx.contacts.some(k => k.kind === 'throw')) return
   const restart = s.phase === 'kickoff' || s.phase === 'restart' || s.phase === 'shootout'
-  if (!restart && s.phase !== 'live' && s.phase !== 'extra') return
-  for (const p of s.players) {
-    const c = ctx.commands[p.id]
-    if (!c || c.edge !== 'release' || !Object.hasOwn(strikes, c.action)) continue
-    if (p.red || p.recovery > 0 || c.matchId !== s.matchId) continue
+  const live = s.phase === 'live' || s.phase === 'extra'
+  const blocked = s.ball.heldBy != null || ctx.contacts.some(k => k.kind === 'throw')
+  for (const p of /** @type {Player[]} */ (s.players)) {
+    const pending = p.pendingStrike
+    if (pending) delete p.pendingStrike
+    const input = ctx.commands[p.id]
+    if (blocked || (!live && !restart) || !input || p.red || p.recovery > 0) continue
     // Context may be built just before or just after advancing the tick.
-    if (c.tick < s.tick || c.tick > s.tick + 1) continue
-    const last = s.lastTouch
-    if (last?.playerId === p.id && last.kind === c.action && last.tick >= c.tick - 1) continue
+    if (input.matchId !== s.matchId || input.tick < s.tick || input.tick > s.tick + 1) continue
     if (restart && s.restart && (p.team !== s.restart.team ||
       (s.restart.takerId != null && p.id !== s.restart.takerId))) continue
+
+    // Only idle input continues a tap. Cancel, a fresh action or an
+    // opposing touch discards it immediately.
+    const last = s.lastTouch
+    const receiving = live && (s.possession == null || s.possession === p.team)
+    const waiting = pending && input.action === 'none'
+    if (waiting && (!receiving || pending.command.matchId !== s.matchId ||
+      (s.tick - pending.tick) * ctx.dt > TAP_WINDOW ||
+      (last && last.team !== p.team && last.tick >= pending.tick))) continue
+    const c = waiting ? pending.command : input
+    if (c.edge !== 'release' || !Object.hasOwn(strikes, c.action)) continue
+    if (last?.playerId === p.id && last.kind === c.action && last.tick >= c.tick - 1) continue
     if (ctx.contacts.some(k => k.playerId === p.id && Object.hasOwn(strikes, k.kind))) continue
-    plan(s, p, c, ctx)
+    const approaching = plan(s, p, c, ctx)
+    if (approaching && receiving && c.held <= TAP_WINDOW) {
+      p.pendingStrike = waiting ? pending : { tick: s.tick, command: structuredClone(c) }
+    }
   }
 }

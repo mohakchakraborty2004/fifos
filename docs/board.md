@@ -9,39 +9,39 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | A03 | roster | 8c789e4e | — | verified | a6d9126 184 players, both opening XIs on D01 |
 | A04 | rooms | d825f04e | — | verified | 4da2112 D01 invalid and simultaneous join, resume |
 | B01 | pitch | 3834652f | — | verified | aee4e96 ball and referee geometry D02 |
-| B02 | ball | 38c04db9 | B01 | verified | 08249af shared flight and explicit boot contact, D02 strict and network checks |
+| B02 | ball | 38c04db9 | B01 | verified | 743dcf7 panel rotation and 08249af shared flight, D02 strict and seek checks |
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
-| B04 | input | d08ff89b | A02 | verified | 3b41230 11 rapid trials on 4b56b25, both J and K held times matched DOM timestamps |
+| B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
 | B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 899d3be capped forfeit history, full snapshot floor and queue tests |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
 | B07 | lighting | 53fb93e0 | B01 | ready for integration | 86c3b6e instanced grass verified at replay distance |
 | B08 | stadium | c860cc09 | B01–02 | ready for integration | 1ec1694 connected net, real goal tail seeks and kickoff reset |
 | B09 | identity | 93180a53 | A03 | ready for integration | a6213a6 22 players shared fabric maps, one disposal per map |
 | B10 | athlete | f0f526a5 | A03 B09 | ready for integration | aff9041 broadcast LOD and MakeHuman provenance included |
-| B11 | camera | 09dac2c5 | A01 B01 | ready for integration | 01f144c Pitchside replay at 42°, real cutback, goal and net visible |
+| B11 | camera | 09dac2c5 | B01 B07 B08 | verified | c3559a2 cleared a late goal obstruction, all four replay rates passed |
 | B12 | match | b8591aa0 | A03 C11 | verified | d528248 D02, official passes, fresh rematch stats and control-share audit |
 | C01 | sync | a148b098 | B03 B05 | verified | 38ee6a4 predicted impacts and both seats confirmed |
 | C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e 45 s timeout on 4fb2fa4, reload sequence floor and stale tick checks passed |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
-| C04 | strike | 2b559c51 | B02–04 | verified | c9636d5 includes 8856a10 strike transfer and chip fix, D02 and mirrored kicks |
+| C04 | strike | 2b559c51 | B02–04 | verified | e4f0ae8 shared charge transfer and linear chip, both seats checked |
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
-| C06 | motion | 1057dae0 | B03 B10 | ready for integration | fb05626 both boots, low glove and curve checks pass at three frame rates, repeated seeks pending |
+| C06 | motion | 1057dae0 | B03 B10 | verified | 9625c44 exact hand and toe revisits, strict D02 and actual C16 |
 | C07 | tactics | 9fc7342a | C13 B03 C12 | verified | 82be763 nominated keeper included, AI shootout complete |
-| C08 | keeper | 5089bfa9 | B02–03 | verified | 2ca5090 receding rebound and real penalty checks passed |
+| C08 | keeper | 5089bfa9 | B02–03 | verified | 0285072 tests on 2ca5090 receding rebound and real penalty checks |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
 | C10 | discipline | 8ec83ee6 | C05 B02 | verified | 82ba626 D02 retake and delay |
 | C11 | referee | 06f101cc | B01–02 C09–10 | verified | c64c329 D02 rulings |
-| C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | 469f0cf strict D02 including retake and delay, both keyboard kickoffs |
+| C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | b7908b0 two-seat charge tests with consumed commands, new host retest pending |
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
 | C14 | hud | f63ae291 | A03 B11 | ready for integration | f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
 | C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
 | C16 | replay | e6a84264 | B12 C01 | ready for integration | 3e4a4b0 impact history and confirmed post-goal tail, seek and restart passed |
-| C17 | lineup | 628d3d87 | A03 B12 B05 | ready for integration | 639d1ae live substitution and reload at 0a6d17f, halftime follow-up pending |
-| D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 49e08ae 1–0, rematch and owner latency runs at 50, 100 and 180 ms on fb09d7b |
+| C17 | lineup | 628d3d87 | A03 B12 B05 | ready for integration | 639d1ae live substitution and reload at 0a6d17f, HT Escape and kickoff checked at 628540b |
+| D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 8fc42e2 loopback 3–1 and 4–0, 180 ms issue tracked below |
 | D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 1a5704b all 102 strict tests passed, including goals at 189 and 415 |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | ready for integration | 0d44373 matched capture driver, comparison pending |
-| D04 | perf | cbdc3a77 | A02 B05 D01 | ready for integration | b474f95 deferred and raw comparison pending |
-| D05 | distribution | 49601609 | D01–04 | ready for integration | 5489617 2/2 package tests, MakeHuman files present, production checks 6/6 |
+| D04 | perf | cbdc3a77 | A02 B05 D01 | ready for integration | 3cf6c51 profiling harness, paired High and Auto on software, hardware unverified |
+| D05 | distribution | 49601609 | D01–04 | ready for integration | 6ad3f31 includes f2948f8, 56e6175 and 442414b, packaging and local URL gates below |
 
 ## Reproduce
 
@@ -66,7 +66,7 @@ Use the same loopback environment with `node --test tests/integration-reload.tes
 | B10 athlete | B09 C06 | ready for integration | aff9041 22 models, two levels and athlete/MAKEHUMAN.md |
 | B11 camera | B07 B08 | ready for integration | 3501949 tests/B11-film.test.mjs passed including shader and paint checks |
 | C05 duels | B03 C04 | verified | a7c2a9d strike timing, pressure and live slide passed |
-| C06 motion | B10 C05 | active | fb05626 impact and movement checks passed, repeated replay seeks pending |
+| C06 motion | B10 C05 | verified | 9625c44 repeated replay poses match, including return to live |
 | C07 tactics | B03 | verified | 82be763 AI shootout, keeper taker and strict opening checks |
 | C12 restarts | B03 C05 | verified | 469f0cf unplaced keeper, legal keeper and relocated outfielder clear impact and fall recovery |
 | C14 hud | B12 | verified | f093ce5 two-client summary and compact rematch |
@@ -93,10 +93,10 @@ The integration contact checks use live simulation to measure a confirmed power 
 | B07 lighting | B10 C06 | verified | 86c3b6e blade culling, animated torso and ball shadow on both settings |
 | B08 stadium | B02 C16 | verified | 1ec1694 real cloth response matches after seeking backward then forward, clears on kickoff |
 | C04 strike | B02 C06 | verified | c9636d5 weighted strike, restored chip, Sarlo central pass and both mirrored approaches |
-| C06 motion | B10 C04 C08 | active | Motion matching, stance lock, boot warping and visible keeper contact on both meshes |
+| C06 motion | B10 C04 C08 | verified | 9625c44 motion, boot and keeper contact, replay checks |
 | C08 keeper | B02 | verified | 2ca5090 real targets through both seats and replay, low and curling saves |
 | C16 replay | B02 B05 C01 | verified | 3e4a4b0 confirmed goal tail inside 180-tick hold, backward seek and accepted-event filtering |
-| D02 sim-qa | C06 C08 | active | Seed 20260064 currently gives mirrored parries at tick 25, wide goals at 31. Earlier hand gaps resolved, repeated poses under review |
+| D02 sim-qa | C06 C08 | active | Seed 20260064 currently gives mirrored parries at tick 25, wide goals at 31. Earlier hand gaps resolved, repeated poses now match |
 
 The keeper target round trip uses real C08 predictions on both seats. The boot metadata checks use actual B02 contacts. Final capture needs the combined revisions above, new strict checks and two-client verification.
 
@@ -128,4 +128,14 @@ In Settings choose Replay angle → Pitchside. Broadcast is the default and alwa
 
 ## Continuous Pitchside playback
 
-B11 01f144c with B07 86c3b6e passed the seed 20260054 cutback at 30, 60 and 120 Hz. The camera tracked the 305 cutback, Sarlo’s goal at 415 and the real back-net impact at 421. The ball remained inside the frame for every sampled pose. A high-quality Chromium check of seed 42 showed 620 stems within 1 m of the ball, 12 close models and the 1.44 m eye. Use `node --test tests/integration-pitchside.test.mjs` for the continuous check. The separate repeated-seek correction for joints and ball rotation is still pending.
+B11 01f144c with B07 86c3b6e passed the seed 20260054 cutback at 30, 60 and 120 Hz. The camera tracked the 305 cutback, Sarlo’s goal at 415 and the real back-net impact at 421. The ball remained inside the frame for every sampled pose. A high-quality Chromium check of seed 42 showed 620 stems within 1 m of the ball, 12 close models and the 1.44 m eye. Use `node --test tests/integration-pitchside.test.mjs` for the continuous check. This was the uninterrupted recording baseline at dfbd73e. See the later visibility and seek checks below.
+
+## Replay, controls and transport checks
+
+- B11’s goal sightline test on 01f144c found VGR-yel between the lens and the ball at tick 471. Revision c3559a2 passed at 20, 30, 60 and 120 Hz. The camera, Pitchside and seek suite passed 14/14. Broadcast remains the default.
+- In the seed 42 drill, a real slide at tick 135 preceded the goal at 181 and net impact at 187. Repeating 180 → 165 → 180 twice and returning to live at 357 through 362 gave zero hand or toe displacement and zero ball rotation error. Both B02 743dcf7 and C06 9625c44 receive the same replay flag. Run `node --test tests/integration-seek.test.mjs`.
+- At 628540b two real Chromium clients exercised 1.75 s renderer stalls. Holding J through the probe gave one kickoff after a fresh release. Releasing during the stale gap or losing the restart during recovery gave one cancel each. No input went out during the probe. Run `node --test tests/integration-reload.test.mjs` with the loopback variables above.
+- With D04 3cf6c51 on this CPU, one forced High browser paired with Auto registered all six J/K presses and releases on each seat plus movement, reached live and had no reported server errors. High reduced buffer width from 1920 to 960 then 640. One probe occurred during the observed inputs. The longest observed frame was 6283 ms. This result is for software rendering and does not establish hardware GPU performance. Use Automatic for normal play.
+- D01 8fc42e2 on the dfbd73e server passed four checks. The restored seat had ack 5 and inputSeq 8 and resumed at 9. VGR-ave parried the dedicated power shot at tick 343. Direct sockets finished 3–1 with 5313 comparisons. Independent Chromium contexts finished 4–0 with 5388 comparisons. Both recovered, held goals for 180 ticks, retained the room code and reset stats at rematch.
+- Separate D01 simulated 180 ms diagnostics finished 0–0 with eight shots. There were 24 raw input rejections. The through release and tackle press rejections followed the last shot. This result supplies no goal coverage or causal attribution. B05 edge handling and a new D01 retest remain pending. There is no WAN evidence.
+- C12 b7908b0 includes a transport-independent test for both seats. A shorter charge following the accepted sequence 19 → 23 → 25 replaces the earlier charge. This protects the measured duration even if host rejection policy changes.

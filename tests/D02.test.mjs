@@ -101,13 +101,13 @@ test('D02 practice keyboard slide and recovery across both 20 Hz views seed=42',
   }
 })
 
-for (const moving of [false,true]) for (const z of [-.13,.13]) {
-  const foot = z>0 ? 'right' : 'left'
-  test(`D02 pass skin ${moving ? 'moving' : 'stationary'} ${foot} seed=42`, {
+for (const moving of [false,true]) for (const dir of [1,-1]) for (const z of [-.13,0,.13]) {
+  const foot = z===0 ? 'central L' : z*dir>0 ? 'right' : 'left'
+  test(`D02 pass skin ${moving ? 'moving' : 'stationary'} ${foot} dir=${dir} seed=42`, {
     skip:pending && 'integration/simulation.mjs pending'
   }, async t => {
     const {inspectPass} = await import('../sim-qa/skins.mjs')
-    const {rates} = await inspectPass(42,moving,z)
+    const {rates} = await inspectPass(42,moving,z,dir)
     t.diagnostic(JSON.stringify(rates))
     for (const result of rates) {
       const label = result.fps+'fps '+result.foot
@@ -117,6 +117,7 @@ for (const moving of [false,true]) for (const z of [-.13,.13]) {
         assert.ok(floor>=-.001,label+' '+name+' floor '+floor+' m')
         assert.ok(Math.abs(distance-.11)<=.005,label+' '+name+' expected .110 ± .005 m, actual '+distance+' m')
       }
+      assert.ok(result.toe<result.opposite,label+' opposite toe was closer')
       if (!moving) assert.ok(Math.abs(result.toe-.159)<=.01,label+' toe distance '+result.toe+' m')
     }
   })
@@ -139,16 +140,20 @@ for (const sign of [-1,1]) {
   })
 }
 
-for (const z of [-3.25,-1.5,1.5,3.25]) {
-  test(`D02 glove surface Z=${z} seed=20260064`, {
+for (const z of [-3.25,-1.5,1.5,3.25,'low']) {
+  const seed = z==='low' ? 42 : 20260064
+  test(`D02 glove surface Z=${z} seed=${seed}`, {
     skip:pending && 'integration/simulation.mjs pending'
   }, async t => {
     const {inspectGloves} = await import('../sim-qa/gloves.mjs')
-    const reports = await inspectGloves(20260064,z)
+    const reports = await inspectGloves(seed,z)
     t.diagnostic(JSON.stringify(reports))
-    const reachable = Math.abs(z)<2
-    for (const {fps,save,score,levels} of reports) {
+    const reachable = z==='low' || Math.abs(z)<2
+    for (const {fps,dive,save,kind,pos,score,levels} of reports) {
       assert.equal(!!save,reachable)
+      assert.ok(dive>0 && (!save || dive<save))
+      if (reachable) assert.equal(kind,'parry')
+      if (z==='low') assert.ok(pos.y<.5,'low save')
       assert.deepEqual(score,reachable ? [0,0] : [1,0])
       for (const level of levels) {
         const label = fps+'fps '+JSON.stringify(level)
@@ -161,3 +166,26 @@ for (const z of [-3.25,-1.5,1.5,3.25]) {
     }
   })
 }
+test('D02 practice placed shot bends into a keeper dive seed=42', {
+  skip:pending && 'integration/simulation.mjs pending'
+}, async t => {
+  const {playCurvedShot} = await import('../sim-qa/index.mjs')
+  const trace = await playCurvedShot(42)
+  t.diagnostic(JSON.stringify(trace))
+  assert.equal(trace.shot?.player,'CBA-orl')
+  assert.ok(Math.abs(trace.bend)>.1 && trace.shot.spinY*trace.bend<0)
+  assert.ok(trace.dive>trace.shot.tick && trace.dive<trace.save?.tick)
+  assert.deepEqual([trace.save.playerId,trace.save.kind,trace.score],['VGR-ave','parry',[0,0]])
+})
+
+test('D02 practice broadcast shot past diving keeper seed=42', {
+  skip:pending && 'integration/simulation.mjs pending'
+}, async t => {
+  const {playOpeningGoal} = await import('../sim-qa/index.mjs')
+  const trace = await playOpeningGoal(42)
+  t.diagnostic(JSON.stringify(trace))
+  assert.equal(trace.shot?.player,'CBA-orl')
+  assert.deepEqual(trace.goals.map(e=>[e.playerId,e.team]),[['CBA-orl',0]])
+  assert.ok(trace.shot.tick<trace.dive && trace.dive<trace.goals[0].tick)
+  assert.deepEqual(trace.score,[1,0])
+})

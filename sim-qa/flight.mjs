@@ -9,11 +9,12 @@ export function replayRates(make,ticks,setup,oddContact=false) {
   for (const fps of [30,60,120]) {
     const m = make()
     const run = setup(m,fps)
+    const start = m.s.tick
     try {
       // Shift 30 Hz by one tick to capture an odd-numbered release exactly.
       const offset = fps===30 && oddContact ? 1 : 0
-      for (let frame=0;m.s.tick<ticks;frame++) {
-        const target = Math.min(ticks,Math.floor(frame*60/fps)-offset)
+      for (let frame=0;m.s.tick<start+ticks;frame++) {
+        const target = start+Math.min(ticks,Math.floor(frame*60/fps)-offset)
         while (m.s.tick<target) {
           run.advance()
           const {tick} = m.s

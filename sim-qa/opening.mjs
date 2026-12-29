@@ -228,7 +228,17 @@ export async function playPracticeSlide(seed=42,record) {
 
 /** Standard pad, broadcast camera and one-seat opening. Right-stick angle is
  * clockwise from screen right. Left axes invert the 15% radial dead zone. */
-export async function playCurvedShot(seed=42,record) {
+export function playCurvedShot(seed=42,record) {
+  return playBroadcastShot(seed,record,true)
+}
+
+export function playOpeningGoal(seed=42,record) {
+  return playBroadcastShot(seed,record,false)
+}
+
+async function playBroadcastShot(seed,record,placed) {
+  const release = placed ? 122 : 124
+  const aim = placed ? -54 : -58
   const THREE = await import('three')
   const {createCamera} = await import('../camera/index.mjs')
   const {createPractice} = await import('../integration/practice.mjs')
@@ -243,12 +253,12 @@ export async function playCurvedShot(seed=42,record) {
   try {
     for (let tick=1;tick<=210 && s.phase==='live';tick++) {
       broadcast.update(s,1/60,0)
-      const angle = (tick<=45 ? 50 : -56)*Math.PI/180
+      const angle = (tick<=45 ? 48 : aim)*Math.PI/180
       const scale = tick>=19 && tick<=45 ? .85+.15/Math.hypot(.25,.4) : 0
       pad = {axes:[.25*scale,.4*scale,Math.cos(angle),Math.sin(angle)],buttons:[]}
       if (tick>=3 && tick<45) pad.buttons[3]={pressed:true}
-      if (tick>=78 && tick<120) {
-        pad.buttons[5]={pressed:true}
+      if (tick>=release-42 && tick<release) {
+        if (placed) pad.buttons[5]={pressed:true}
         pad.buttons[1]={pressed:true}
       }
       const forward = camera.getWorldDirection(new THREE.Vector3())
@@ -259,12 +269,12 @@ export async function playCurvedShot(seed=42,record) {
         const side = s.restart?.team ?? s.possession ?? s.lastTouch?.team
         if (side!=null) attacking = side===0
       }
-      if (tick===120 && s.lastTouch?.tick===tick && s.lastTouch.kind==='placed') {
-        shot = {player:s.lastTouch.playerId,pos:{...s.ball.pos},vel:{...s.ball.vel},spinY:s.ball.spin.y}
+      if (tick===release && s.lastTouch?.tick===tick && s.lastTouch.kind===(placed?'placed':'shot')) {
+        shot = {tick,player:s.lastTouch.playerId,pos:{...s.ball.pos},vel:{...s.ball.vel},spinY:s.ball.spin.y}
       }
       if (!shot) continue
       if (!dive && keeper.keeper?.mode==='dive') dive = tick
-      if (s.lastTouch.tick>120) {
+      if (s.lastTouch.tick>shot.tick) {
         if (s.lastTouch.save) save = structuredClone(s.lastTouch)
         break
       }
@@ -272,7 +282,7 @@ export async function playCurvedShot(seed=42,record) {
       const {x,z} = shot.vel
       bend = (x*(s.ball.pos.z-shot.pos.z)-z*(s.ball.pos.x-shot.pos.x))/Math.hypot(x,z)
     }
-    return {shot,bend,dive,save,score:[...s.score]}
+    return {shot,bend,dive,save,goals:s.events.filter(e=>e.type==='goal'),score:[...s.score]}
   } finally {
     input.dispose()
     broadcast.dispose()

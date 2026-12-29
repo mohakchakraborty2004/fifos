@@ -8,7 +8,7 @@ import {rules,duels,priorOffence,delays,otherCorners,lineSaves,advantageGoal} fr
 import {drills,additionalDrills,pressure,practice,groundPass} from './drills.mjs'
 import {knockout,shootoutSaves,retake} from './knockout.mjs'
 
-export {throughReleases,playPracticeSlide,playCurvedShot} from './opening.mjs'
+export {throughReleases,playPracticeSlide,playCurvedShot,playOpeningGoal} from './opening.mjs'
 
 const probes = {...physics,...lines,...rules,knockout,...duels,...drills,'prior-offence':priorOffence,
   ...additionalDrills,...delays,'shootout-saves':shootoutSaves,retake,pressure,...otherCorners,practice,...lineSaves,

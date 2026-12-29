@@ -6,7 +6,7 @@ import {check,dt,radius} from './support.mjs'
 
 // B10 binds the boot to Foot and Toe, laces to Foot alone, and socks to
 // Foot and Leg. Keep sole, toe box and laces. Exclude the calf and ankle cuff.
-function bootGeometry(mesh,side) {
+export function bootGeometry(mesh,side) {
   const {skinIndex} = mesh.geometry.attributes
   const indices = mesh.geometry.index.array
   const names = mesh.skeleton.bones.map(b=>b.name)
@@ -62,7 +62,7 @@ function bootGeometry(mesh,side) {
     for (const point of current) y = Math.min(y,point.y)
     return 1000*y
   }
-  return {draw,measure,clearanceMm}
+  return {draw,measure,clearanceMm,vertices,points:()=>current,distanceTo:point=>distance(current,point)}
 }
 
 function observePlayer(views,player) {

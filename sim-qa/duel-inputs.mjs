@@ -4,11 +4,16 @@ import {command,xy} from './support.mjs'
 const routes = {
   inside: {dir:-1,cut:136,angle:1.8,release:145,aim:-.63,defender:'VGR-ven'},
   outside: {dir:1,cut:128,angle:2.4,release:157,aim:-.64,defender:'VGR-hal'},
+  fall: {cut:98,defender:'VGR-ven'},
   loss: {dir:-1,cut:124,angle:1.8,release:157,aim:-.63,defender:'VGR-ven'}
 }
 
 function controls(s,{dir,cut,angle,release,aim}) {
   const t = s.tick+1
+  if (!release && t>=cut) {
+    const charge = t<120
+    return command(s,0,{move:charge?xy(Math.cos(-2.8),Math.sin(-2.8)):xy(),sprint:charge})
+  }
   const through = t>=3 && t<=45
   const strike = t>=release-42 && t<=release
   const end = through ? 45 : release
@@ -27,7 +32,7 @@ function controls(s,{dir,cut,angle,release,aim}) {
 
 /** One-seat practice, all 22 players. Observe the mutable state synchronously.
  * @param {number} seed
- * @param {'inside'|'outside'|'loss'} route
+ * @param {'inside'|'outside'|'loss'|'fall'} route
  * @param {(command:object,state:object)=>void} [record]
  */
 export async function playDuel(seed=42,route='inside',record) {
@@ -40,6 +45,7 @@ export async function playDuel(seed=42,route='inside',record) {
   const attacker = s.players.find(p=>p.id==='CBA-orl')
   const keeper = s.players.find(p=>p.id==='VGR-ave')
   const events = []
+  const phases = [], impacts = []
   let closest, recovery, recovered, dive
   // Include enough post-goal ticks to feed the actual C16 replay.
   while (s.tick<330) {
@@ -48,6 +54,10 @@ export async function playDuel(seed=42,route='inside',record) {
     record?.(input,s)
     const t = s.tick
     for (const e of s.events) if (e.tick===t) events.push(structuredClone(e))
+    if (s.phase!==phases.at(-1)?.phase) phases.push({tick:t,phase:s.phase})
+    for (const p of [attacker,defender]) {
+      if (p.impact?.tick===t) impacts.push({playerId:p.id,...p.impact})
+    }
     if (t>=109 && t<=186) {
       const distance = Math.hypot(attacker.pos.x-defender.pos.x,attacker.pos.z-defender.pos.z)
       if (!closest || distance<closest.distance) closest = {tick:t,distance}
@@ -57,5 +67,5 @@ export async function playDuel(seed=42,route='inside',record) {
     if (keeper.keeper?.mode==='dive') dive ??= t
   }
   return {seed,route,attacker:attacker.id,defender:defender.id,cut:plan.cut,release:plan.release,
-    closest,recovery,recovered,dive,events,score:[...s.score]}
+    closest,recovery,recovered,dive,phases,impacts,events,score:[...s.score]}
 }

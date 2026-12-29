@@ -65,3 +65,9 @@ export async function inspectBootContacts(seed=42,options) {
 }
 
 export {playDuel} from './duel-inputs.mjs'
+
+/** Actual 11v11 input timeline. Load Three only when measuring motion. */
+export async function inspectDuel(seed=42,route='inside',options) {
+  const {scanDuel} = await import('./duel.mjs')
+  return scanDuel(seed,route,options)
+}

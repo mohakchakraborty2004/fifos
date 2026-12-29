@@ -248,3 +248,54 @@ for (const [route,miss,impact,turnover,shot,foot,dive,finish] of [
     assert.deepEqual(result.score,route==='outside' ? [1,0] : [0,0])
   })
 }
+
+test('D02 load is determined before testing slip, excluding pivot and toe roll',async () => {
+  const {stances,distribution} = await import('../sim-qa/stance.mjs')
+  const foot = (tick,x,yaw=0,height=0) => ({tick,yaw,
+    heel:{x,z:0,minMm:height},fore:{x,z:.15,minMm:0}})
+  const result = stances([foot(1,0),foot(2,.012),foot(3,.024),foot(4,.3,0,15),
+    foot(5,0),foot(6,.4,.5),foot(7,0,0,10),foot(8,0)])
+  assert.deepEqual(result.windows.map(w=>w.type),['loaded','pivot','single'])
+  assert.deepEqual(result.slip,{count:1,p95:24,max:24})
+  assert.equal(result.toeOnly,2)
+  assert.deepEqual(distribution(Array.from({length:20},(_,i)=>20-i)),{count:20,p95:19,max:20})
+  assert.equal(distribution([]).p95,null)
+})
+
+test('D02 actual C16 cadence, hidden advances and paired rig observations',{skip:pending},async t => {
+  const {inspectDuel} = await import('../sim-qa/index.mjs')
+  const {tracks} = await inspectDuel(42,'outside')
+  for (const {hz,mode,frames,players,drawn,warmed} of tracks) {
+    if (mode==='pitchside') {
+      assert.equal(drawn[0],87)
+      assert.ok(drawn.every(tick=>tick%3===0))
+      assert.equal(warmed.length>0,hz===30)
+      assert.deepEqual([...new Set([...drawn,...warmed])].sort((a,b)=>a-b),
+        Array.from({length:79},(_,i)=>87+3*i))
+    }
+    assert.ok(frames.every((f,i)=>!i || f.tick>frames[i-1].tick))
+    for (const id of ['CBA-orl','VGR-hal']) {
+      const player = players[id]
+      assert.equal(player.samples,frames.length)
+      for (const level of ['close','broadcast']) {
+        const {L,R,slip,contacts} = player[level]
+        assert.ok(L.windows.length && R.windows.length && slip.count>0)
+        assert.ok(Number.isFinite(slip.p95) && slip.p95<=slip.max)
+        if (mode==='live' && hz===60 && id==='CBA-orl')
+          assert.ok(contacts.some(c=>c.tick===157 && c.foot==='R' && c.named))
+        t.diagnostic(JSON.stringify({id,level,hz,mode,slip}))
+      }
+    }
+  }
+})
+
+test('D02 fall follows player-first foul and dismissal, with official restart',{skip:pending},async () => {
+  const {inspectDuel} = await import('../sim-qa/index.mjs')
+  const {scenario:s,tracks:[live]} = await inspectDuel(42,'fall',{rates:[60]})
+  assert.ok(s.impacts.some(i=>i.playerId===s.attacker && i.tick===120 && i.kind==='fall'))
+  assert.ok(s.events.some(e=>e.tick===120 && e.playerId===s.defender && e.outcome==='playerFirst'))
+  assert.ok(s.events.some(e=>e.tick===120 && e.playerId===s.defender && e.color==='red'))
+  assert.ok(s.events.some(e=>e.tick===120 && e.restart?.kind==='direct' && e.restart.team===0))
+  assert.ok(live.frames.filter(f=>f.tick>=120).every(f=>f.players[1]===null))
+  assert.ok(live.players[s.attacker].hipsY[0]<.28)
+})

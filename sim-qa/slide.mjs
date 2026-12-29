@@ -5,7 +5,7 @@ import {check,dt} from './support.mjs'
 
 // Bone labels describe the strongest bind influence. All intersection tests
 // use the deformed triangles in world space, including clothing and boots.
-function skin(mesh) {
+export function skin(mesh) {
   const {position,skinWeight,skinIndex} = mesh.geometry.attributes
   const indices = mesh.geometry.index.array
   const points = Array.from({length:position.count},(_,i) => {
@@ -28,7 +28,7 @@ function skin(mesh) {
 
 const axes = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].map(a=>new Vector3(...a))
 
-function measure(slider,opponent) {
+export function measure(slider,opponent) {
   const ray = new Ray(), hit = new Vector3(), tmp = new Vector3()
   function pierces(a,b,tri) {
     ray.origin.copy(a)

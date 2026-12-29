@@ -349,6 +349,33 @@ for (const low of [true, false]) {
   })
 }
 
+test('High stems follow each mowing stripe while nearby tips curl in both directions', t => {
+  const { mesh, look } = grassFixture(t, false)
+  const { position, farStem } = mesh.geometry.attributes
+  const tip = position.getZ(position.count - 1)
+  const a = mesh.instanceMatrix.array
+  for (const x of [-2.5, 2.5]) {
+    look(x, 1.44, 5.5)
+    let total = 0, reversed = 0, short = 0, tall = 0, sideways = 0
+    for (let i = 0; i < mesh.count; i++) {
+      const k = i * 16
+      if (farStem.getX(i) > 0 || Math.abs(a[k + 12] - x) > 1) continue
+      const lane = x < 0 ? 1 : -1
+      assert.ok(lane * a[k + 6] > 0)
+      // Rest pose before pressure or wind. Column 2 bends the upper blade.
+      if (lane * (a[k + 6] + tip * a[k + 10]) < 0) reversed++
+      if (Math.abs(tip * a[k + 8]) > 0.003) sideways++
+      if (a[k + 5] < 0.03) short++
+      if (a[k + 5] > 0.045) tall++
+      total++
+    }
+    assert.ok(total > 500)
+    assert.ok(reversed > 0.1 * total && reversed < 0.4 * total)
+    assert.ok(sideways > 0.3 * total)
+    assert.ok(short > 0.2 * total && tall > 0.2 * total)
+  }
+})
+
 test('Low keeps overlapping detail at boot distance across the pitch', t => {
   const { mesh, look } = grassFixture(t, true)
   const { bladeFade } = mesh.geometry.attributes

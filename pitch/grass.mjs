@@ -100,20 +100,39 @@ export function createGrassInstances(T, turf, low) {
   const rootMargin = low ? 0.13 : 0
   const clump = new T.Sphere(new T.Vector3(), pad)
   const eye = new T.Vector3(), bounds = new T.Box3(), frustum = new T.Frustum()
-  const matrix = new T.Matrix4(), clip = new T.Matrix4(), previous = new T.Matrix4()
+  const clip = new T.Matrix4(), previous = new T.Matrix4()
   let valid = false, disposed = false
 
-  function plant(n, key, x, z) {
+  function plant(n, key, x, z, fine) {
     const yaw = 2 * Math.PI * sample(key + 3)
-    const w = 0.004 + 0.005 * sample(key + 4)
-    const h = 0.026 + 0.023 * sample(key + 5)
     const lane = Math.floor(x / 5.25) & 1 ? 1 : -1
-    const lean = lane * (0.004 + 0.011 * sample(key + 6))
-    matrix.set(w * Math.cos(yaw), 0.022 * (sample(key + 7) - 0.5), 0, x,
-      0, h, 0, -0.007,
-      w * Math.sin(yaw), lean, h * lane, z,
-      0, 0, 0, 1)
-    mesh.setMatrixAt(n, matrix)
+    // Fine ranks are fixed per root, independent of the current lens.
+    // Spread heights towards both ends of the same cut range. Give the
+    // sparse Low triangles a wider base so they survive subpixel sampling.
+    const w = (0.004 + 0.005 * sample(key + 4)) * (low && fine ? 1.65 : 1)
+    const length = sample(key + 5)
+    const h = 0.026 + 0.023 * (fine ? smooth(0, 1, length) : length)
+
+    // Stems follow the mower, some almost upright. High tips can curl
+    // back across the stem. On Low the bend axis drives only the breeze.
+    const lean = sample(key + 6)
+    const dx = (fine ? 0.029 : 0.022) * (sample(key + 7) - 0.5)
+    const dz = lane * (fine ? 0.0005 + 0.013 * lean * lean : 0.004 + 0.011 * lean)
+    const bendX = fine ? 0.08 * (sample(key) - 0.5) : 0
+    const bendZ = lane * (fine && !low ? 0.11 * sample(key + 1) - 0.045 : h)
+    // Write directly to the streamed columns. InstancedMesh initializes
+    // every slot to identity, so the remaining entries are constant.
+    const data = mesh.instanceMatrix.array, k = n * 16
+    data[k] = w * Math.cos(yaw)
+    data[k + 2] = w * Math.sin(yaw)
+    data[k + 4] = dx
+    data[k + 5] = h
+    data[k + 6] = dz
+    data[k + 8] = bendX
+    data[k + 10] = bendZ
+    data[k + 12] = x
+    data[k + 13] = -0.007
+    data[k + 14] = z
     const tint = 0.75 + 0.5 * sample(key + 8)
     mesh.instanceColor.setXYZ(n, tint, 0.12 + tint * 0.88, tint * 0.96)
   }
@@ -181,7 +200,7 @@ export function createGrassInstances(T, turf, low) {
             const pixels = scale / Math.max(distance, 0.01)
             const alpha = smooth(0.38, 0.86, pixels) * (1 - smooth(0.72, 1, distance / limit))
             if (alpha <= 0) continue
-            plant(n, key, x, z)
+            plant(n, key, x, z, rank >= bands[0].count)
             fade.setX(n, alpha)
             far.setX(n, 1 - smooth(1.15, 4, pixels))
             n++

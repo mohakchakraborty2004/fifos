@@ -1,0 +1,364 @@
+/**
+ * @typedef {import('../contracts/index.mjs').State & {lineup?:Array<{width:string}>}} State
+ * @typedef {import('../contracts/index.mjs').Player} Player
+ * @typedef {import('../contracts/index.mjs').Context} Context
+ * @typedef {import('../contracts/index.mjs').Command} Command
+ * @typedef {import('../contracts/index.mjs').V2} V2
+ * @typedef {{press?:string, width?:string}} Style
+ * @typedef {{team:number, bots:Player[], mates:Player[], rivals:Player[], style:Style}} Side
+ */
+
+const goal = 52.5
+/** @type {(n:number, low:number, high:number) => number} */
+const clamp = (n, low, high) => Math.max(low, Math.min(high, n))
+/** @type {(a:V2, b:V2) => number} */
+const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
+/** @type {(p:V2, v:V2, t:number) => V2} */
+const ahead = (p, v, t) => ({ x: p.x + t * v.x, z: p.z + t * v.z })
+/** @type {(x:number, z:number) => V2} */
+const field = (x, z) => ({ x: clamp(x, -52, 52), z: clamp(z, -33.5, 33.5) })
+
+/** @param {V2} from @param {V2} to @param {number} fallback */
+function direction(from, to, fallback) {
+  const d = distance(from, to)
+  return d < 0.001 ? { x: fallback, z: 0 } : { x: (to.x - from.x) / d, z: (to.z - from.z) / d }
+}
+
+/** @param {Player[]} players @param {(p:Player)=>number} cost */
+function best(players, cost) {
+  let choice, score = Infinity
+  for (const p of players) {
+    const n = cost(p)
+    if (n < score || (choice && n === score && p.id < choice.id)) {
+      choice = p
+      score = n
+    }
+  }
+  return choice
+}
+
+/** @param {State} s @param {Player} p @returns {Command} */
+function idle(s, p) {
+  return {
+    tick: s.tick, seq: s.tick, matchId: s.matchId, move: { x: 0, z: 0 },
+    aim: direction(p.pos, s.ball.pos, s.attack[p.team]),
+    action: 'none', edge: 'hold', held: 0, sprint: false, shield: false, assist: 0.65
+  }
+}
+
+// B03 handles acceleration and braking. Ease the stick near a station, but
+// run through an interception point to get within touching distance.
+/** @param {Command} c @param {Player} p @param {V2} target */
+function steer(c, p, target, urgent = false) {
+  const d = distance(p.pos, target)
+  const scale = d < 0.1 ? 0 : 1 / Math.max(d, urgent ? 0.5 : 2)
+  c.move = { x: (target.x - p.pos.x) * scale, z: (target.z - p.pos.z) * scale }
+  c.sprint = urgent && d > 3 && p.stamina > 0.22
+}
+
+/**
+ * @param {Command} c
+ * @param {V2} ball
+ * @param {V2} target
+ * @param {Command['action']} action
+ * @param {number} held
+ */
+function kick(c, ball, target, action, held) {
+  c.aim = direction(ball, target, c.aim.x >= 0 ? 1 : -1)
+  c.action = action
+  c.edge = 'release'
+  c.held = held
+  c.sprint = false
+}
+
+// A short horizon limits overcommitment to a bouncing or slowing ball.
+/** @param {Player} p @param {State['ball']} ball */
+function intercept(p, ball) {
+  const t = clamp(distance(p.pos, ball.pos) / 8, 0, 0.8)
+  const point = ahead(ball.pos, ball.vel, t)
+  return field(point.x, point.z)
+}
+
+/** @param {Player} p @param {State['ball']} ball */
+function chaseCost(p, ball) {
+  const reach = 0.7 + p.attributes.pace / 300 + 0.2 * p.stamina
+  return distance(p.pos, intercept(p, ball)) / reach + p.recovery * 6
+}
+
+/** @param {State} s @param {Context['commands']} commands @param {Side} side */
+function defend(s, commands, { team, bots, rivals, style }) {
+  const sign = s.attack[team]
+  const ball = s.ball.pos
+  const depth = sign * ball.x
+  const high = style.press === 'high'
+  const low = style.press === 'low'
+  const press = best(bots, p => chaseCost(p, s.ball))
+  if (!press) return
+  const gap = distance(press.pos, ball)
+  const supported = bots.some(p => p !== press && distance(p.pos, ball) < 14 &&
+    sign * (p.pos.x - ball.x) < -1)
+  // Re-evaluate the turnover from the visible shape each tick. An isolated
+  // or tired player screens the route inside until the block catches up.
+  const counterpress = supported && press.stamina > 0.4 && gap < (high ? 15 : low ? 8 : 11)
+  const close = s.possession == null || gap < 3 || depth < -22 || counterpress
+  const c = commands[press.id]
+  const screen = field(ball.x - sign * 2.2, ball.z * 0.96)
+  steer(c, press, close ? intercept(press, s.ball) : screen, close)
+  if (gap <= 5 && s.possession != null) {
+    c.action = 'contain'
+    c.sprint = false
+  }
+  if (s.possession != null && !s.ball.heldBy && gap < 1.45 && ball.y < 0.8 &&
+      press.balance > 0.45 && press.recovery <= 0 && s.tick % 12 === 0) {
+    c.action = 'tackle'
+    c.edge = 'press'
+  }
+
+  const rest = bots.filter(p => p !== press)
+  const coverPoint = field(ball.x - sign * (close ? 6 : 9), ball.z * 0.68)
+  const cover = best(rest, p => distance(p.pos, coverPoint) + (p.position === 'DF' ? 0 : 5))
+  if (cover) steer(commands[cover.id], cover, coverPoint, true)
+
+  // Reserve the far-side lane. Hand the deepest runners to separate markers.
+  const block = rest.filter(p => p !== cover)
+  const markers = block.filter(p => p.position !== 'FW' && p.home.z * ball.z > -180)
+  const threats = rivals.filter(p => p.position !== 'GK' && distance(p.pos, ball) > 2 &&
+    sign * p.pos.x < Math.min(12, depth + 5))
+  threats.sort((a, b) => sign * (a.pos.x - b.pos.x))
+  const marks = new Map()
+  for (const runner of threats) {
+    const projected = ahead(runner.pos, runner.vel, 0.45)
+    const target = field(projected.x - sign * 1.8, projected.z * 0.94)
+    const marker = best(markers, p => {
+      const gap = distance(p.pos, target)
+      if (marks.has(p) || gap >= 19) return Infinity
+      return gap + Math.abs(target.z - p.home.z) * 0.45
+    })
+    if (marker) marks.set(marker, target)
+  }
+  for (const p of block) {
+    const x = 0.68 * p.home.x + 0.57 * ball.x + sign * (high ? 6 : low ? -4 : 0)
+    const z = p.home.z * (low && !s.lineup?.[team] ? 0.68 : 0.8) + ball.z * 0.32
+    let station = marks.get(p) ?? field(x, z)
+    // Route recovering players around the duel, even when their anchor lies
+    // directly beyond the ball. Otherwise a forward can steal the press.
+    const path = direction(p.pos, station, sign)
+    const dx = ball.x - p.pos.x, dz = ball.z - p.pos.z
+    const along = dx * path.x + dz * path.z
+    if (along >= 0 && along < 7 && Math.abs(dx * path.z - dz * path.x) < 3 &&
+        distance(p.pos, station) > along - 3) {
+      const side = Math.sign(p.pos.z - ball.z) || Math.sign(p.home.z) || sign
+      station = field(ball.x, ball.z + 5 * side)
+    }
+    steer(commands[p.id], p, station, sign * (p.pos.x - station.x) > 5)
+  }
+}
+
+// Penalise opponents in the passing corridor as well as a marked receiver.
+/** @param {V2} a @param {V2} b @param {Player[]} rivals */
+function clearance(a, b, rivals) {
+  const dx = b.x - a.x, dz = b.z - a.z
+  const length2 = dx * dx + dz * dz
+  let space = 6
+  for (const p of rivals) {
+    const t = ((p.pos.x - a.x) * dx + (p.pos.z - a.z) * dz) / length2
+    if (t <= 0) continue
+    space = Math.min(space, distance(p.pos, ahead(a, { x: dx, z: dz }, Math.min(t, 1))))
+  }
+  return space
+}
+
+/**
+ * @param {State} s
+ * @param {Command} c
+ * @param {Player} p
+ * @param {Player[]} mates
+ * @param {Player[]} rivals
+ * @param {number} line
+ */
+function onBall(s, c, p, mates, rivals, line) {
+  const sign = s.attack[p.team]
+  const ball = s.ball.pos
+  const toGoal = goal - sign * ball.x
+  const nearest = best(rivals, r => distance(r.pos, ball))
+  const pressure = nearest && distance(nearest.pos, ball) < 3
+  const drive = field(sign * goal, ball.z * 0.28)
+  steer(c, p, distance(p.pos, ball) > 0.7 ? ball : drive)
+  c.aim = direction(ball, drive, sign)
+
+  // Different scan intervals and small aim errors without any private state
+  // or random draws. Pressure shortcuts the wait for the next scan.
+  const interval = 10 + Math.round((100 - p.attributes.composure) / 4)
+  if (!pressure && (s.tick + p.number) % interval !== 0) return
+  const error = ((s.tick + p.number) % 7 - 3) * (1 - p.attributes.composure / 100)
+  if (Math.hypot(toGoal, ball.z) < 12 + p.attributes.shooting / 10 && Math.abs(ball.z) < 15) {
+    const keeper = rivals.find(r => r.position === 'GK')
+    const side = keeper && keeper.pos.z > 0 ? -1 : 1
+    const chip = keeper && sign * keeper.pos.x < goal - 7 && toGoal > 10
+    kick(c, ball, { x: sign * goal, z: side * 2.4 + error }, chip ? 'chip' : 'shot', 0.42)
+    return
+  }
+
+  const option = best(mates, q => {
+    const d = distance(q.pos, ball)
+    if (q === p || d < 3 || d > 15 + p.attributes.passing * 0.32 || sign * q.pos.x > line) return Infinity
+    const space = clearance(ball, q.pos, rivals)
+    const progress = sign * (q.pos.x - ball.x)
+    const switchPlay = p.attributes.passing >= 90 && ball.z * q.pos.z < -50
+    return 0.4 * d - progress - space * 2 + (space < 1.6 ? 16 : 0) - (switchPlay ? 9 : 0)
+  })
+  if (option) {
+    const d = distance(ball, option.pos)
+    const cross = toGoal < 18 && Math.abs(ball.z) > 14 && Math.abs(option.pos.z) < 12
+    const run = option.vel.x * sign > 3 && d > 10
+    const action = cross ? 'cross' : run ? 'through' : d > 24 ? 'driven' : 'pass'
+    const target = ahead(option.pos, option.vel, run ? 0.75 : 0.25)
+    target.z += error
+    kick(c, ball, target, action, clamp(d / 55, 0.1, 0.8))
+  } else {
+    kick(c, ball, { x: sign * goal, z: 0 }, pressure ? 'loft' : 'through', pressure ? 0.6 : 0.15)
+  }
+}
+
+/** @param {State} s @param {Context['commands']} commands @param {Side} side */
+function attack(s, commands, { team, bots, mates, rivals, style }) {
+  const sign = s.attack[team]
+  const ball = s.ball.pos
+  const depth = sign * ball.x
+  const defenders = rivals.map(p => sign * p.pos.x).sort((a, b) => b - a)
+  const line = Math.max(0, depth, defenders[1] ?? goal)
+  const carrier = best(mates, p => chaseCost(p, s.ball))
+  if (carrier && !s.ball.heldBy && bots.includes(carrier)) {
+    const c = commands[carrier.id]
+    if (distance(carrier.pos, ball) > 1.25 || ball.y > 0.95 || carrier.recovery > 0) {
+      steer(c, carrier, intercept(carrier, s.ball), true)
+    } else {
+      onBall(s, c, carrier, mates, rivals, line)
+    }
+  }
+
+  const free = bots.filter(p => p !== carrier || s.ball.heldBy)
+  const side = Math.abs(ball.z) < 2 ? -sign : Math.sign(ball.z)
+  const checkAt = field(ball.x - 6 * sign, ball.z - side * 9)
+  const check = best(free, p => distance(p.pos, checkAt) + (p.position === 'MF' ? 0 : 8))
+  const runAt = field(ball.x + 13 * sign, Math.abs(ball.z) > 20 ? side * 12 : ball.z + side * 8)
+  const runner = best(free, p => p === check ? Infinity :
+    distance(p.pos, runAt) + (p.position === 'DF' ? 18 : p.role === 'SS' ? -10 : 0))
+  // C17 already places the XI at the selected width in world space.
+  const width = s.lineup?.[team] ? 1 : style.width === 'wide' ? 1.15 : style.width === 'narrow' ? 0.72 : 0.94
+  for (const p of free) {
+    const wing = Math.sign(p.home.z)
+    let x = sign * p.home.x * 0.7 + depth * 0.6 + 12
+    let z = p.home.z * width + ball.z * 0.25
+    if (p === check) {
+      x = sign * checkAt.x
+      z = checkAt.z
+    } else if (p === runner) {
+      x = sign * runAt.x + (p.role === 'SS' ? 5 : 0)
+      z = runAt.z
+    } else if (p.position === 'FW') {
+      // Pin the centre or draw the far defender away from the checking run.
+      x = depth + (p.role === 'ST' ? 12 : 16)
+      z = depth > 26 ? wing * 7 : p.home.z * width
+      if (p.role === 'ST') z = 0.45 * p.home.z + ball.z * 0.2
+    } else if ((p.role === 'RB' || p.role === 'LB') && wing === side &&
+               depth > -12 && style.press !== 'low' && p.stamina > 0.4) {
+      // Go around a narrow winger or underlap one hugging the touchline.
+      x = depth + 8
+      z = side * (Math.abs(ball.z) > 22 ? 16 : 28)
+    } else if (p.position === 'MF' && p.role !== 'DM' && depth > 29 && wing !== side) {
+      x = 40
+      z = -side * 6
+    }
+    const target = field(sign * Math.min(x, line - 1.3), z)
+    steer(commands[p.id], p, target, p === runner || sign * p.pos.x > line)
+  }
+}
+
+/**
+ * @param {State} s
+ * @param {Context['commands']} commands
+ * @param {number} team
+ * @param {Player[]} bots
+ * @param {Player[]} mates
+ * @param {NonNullable<State['restart']>} r
+ */
+function restart(s, commands, team, bots, mates, r) {
+  const sign = s.attack[team]
+  const ours = r.team === team
+  const taker = ours && (mates.find(p => p.id === r.takerId) ??
+    best(mates.filter(p => p.position !== 'GK'), p => distance(p.pos, r.pos)))
+  for (const p of bots) {
+    const c = commands[p.id]
+    if (p === taker) {
+      // Keep approaching and offering a release through any dead-ball delay.
+      // Only the restart/contact planner can actually put the ball in play.
+      steer(c, p, r.pos)
+      const receiver = best(mates, q => {
+        if (q === p || q.position === 'GK') return Infinity
+        const d = distance(q.pos, r.pos)
+        return Math.abs(d - 10) + (r.kind === 'kickoff' && sign * q.pos.x > 0 ? 20 : 0)
+      })
+      const shot = r.kind === 'penalty' || (r.kind === 'direct' && goal - sign * r.pos.x < 25)
+      if (shot) {
+        kick(c, r.pos, { x: sign * goal, z: p.number % 2 ? 2.7 : -2.7 }, 'shot', 0.45)
+      } else if (r.kind === 'corner') {
+        kick(c, r.pos, { x: sign * 43, z: 0 }, 'cross', 0.55)
+      } else {
+        const target = receiver?.pos ?? { x: r.pos.x + sign * 8, z: 0 }
+        kick(c, r.pos, target, r.kind === 'goalKick' ? 'loft' : 'pass',
+          clamp(distance(r.pos, target) / 55, 0.12, 0.7))
+      }
+    } else if (r.kind === 'kickoff') {
+      const x = Math.min(-0.5, sign * p.home.x)
+      const minDepth = ours ? 0 : Math.sqrt(Math.max(0, 100 - p.home.z ** 2))
+      steer(c, p, field(sign * Math.min(x, -minDepth), p.home.z))
+    } else if (!ours) {
+      const radius = r.kind === 'throw' ? 2.5 : 10
+      if (distance(p.pos, r.pos) < radius) {
+        const away = direction(r.pos, p.pos, -sign)
+        steer(c, p, ahead(r.pos, away, radius))
+      }
+    }
+  }
+}
+
+/**
+ * Fill unassigned outfield commands once per tick, after human selection.
+ * Only reads the current snapshot and which command slots are occupied.
+ * @param {State} s
+ * @param {Context} ctx
+ * @returns {void}
+ */
+export function planAI(s, ctx) {
+  const { commands } = ctx
+  const active = s.players.filter(p => !p.red)
+  const setPiece = s.phase === 'kickoff' || s.phase === 'restart' ||
+    (s.phase === 'shootout' && s.restart?.kind === 'penalty')
+  /** @type {false | NonNullable<State['restart']>} */
+  const r = setPiece && (s.restart ?? { kind: 'kickoff', team: s.possession ?? 0, pos: { x: 0, z: 0 } })
+  const live = s.phase === 'live' || s.phase === 'extra'
+  let possession = s.possession
+  // A stationary loose ball at a player's feet must still invite a kick.
+  if (live && possession == null && s.ball.pos.y < 0.7) {
+    const first = best(active, p => distance(p.pos, s.ball.pos))
+    if (first && distance(first.pos, s.ball.pos) < 1) possession = first.team
+  }
+
+  for (const team of [0, 1]) {
+    const players = active.filter(p => p.team === team)
+    const mates = players.filter(p => p.position !== 'GK')
+    const bots = mates.filter(p => !Object.hasOwn(commands, p.id))
+    if (!bots.length) continue
+    for (const p of bots) commands[p.id] = idle(s, p)
+    if (r) {
+      restart(s, commands, team, bots, players, r)
+    } else if (live) {
+      const rivals = active.filter(p => p.team !== team)
+      const club = ctx.clubs.find(c => c.id === s.clubs[team])
+      const style = /** @type {{tactics?:Style}} */ (club)?.tactics ?? {}
+      const plan = possession === team ? attack : defend
+      plan(s, commands, { team, bots, mates, rivals, style })
+    }
+  }
+}

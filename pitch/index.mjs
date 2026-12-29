@@ -16,6 +16,9 @@ const lineWidth = 2 * postRadius
 const postX = halfLength - postRadius
 const postZ = goalWidth / 2 + postRadius
 const barY = goalHeight + postRadius
+const netDepth = 2
+// Depth starts at the frame axis. Multiply backX by the end sign for world X.
+const net = { depth: netDepth, backX: postX + netDepth, halfWidth: postZ, height: barY }
 const penaltyDistance = 11
 const cornerRadius = 1
 
@@ -77,7 +80,7 @@ function freezeGeometry(value) {
  */
 export const pitch = freezeGeometry({
   length, width, halfLength, halfWidth, lineWidth, goalWidth, goalHeight,
-  postRadius, postX, postZ, barY, goalArea, penaltyArea, penaltyDistance,
+  postRadius, postX, postZ, barY, net, goalArea, penaltyArea, penaltyDistance,
   circleRadius: 9.15, cornerRadius, markRadius: 0.11, corners,
   ballRadius: 0.11, ballMass: 0.43, gravity: 9.81, colliders, restartAnchors
 })

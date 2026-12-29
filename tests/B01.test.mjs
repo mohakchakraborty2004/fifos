@@ -108,6 +108,27 @@ test('frame axes sit on the paint and leave 7.32 × 2.44 m clear at both ends', 
   }
 })
 
+test('net sides and roof meet both frames with 2 m of depth behind each', () => {
+  const { net, colliders } = pitch
+  assert.deepEqual(net, { depth: 2, backX: 54.44, halfWidth: 3.72, height: 2.5 })
+  for (const end of signs) {
+    const bar = colliders.crossbars.find(segment => Math.sign(segment.a.x) === end)
+    const x = end * (net.backX - net.depth)
+    assert.deepEqual(bar.a, { x, y: net.height, z: -net.halfWidth })
+    assert.deepEqual(bar.b, { x, y: net.height, z: net.halfWidth })
+  }
+})
+
+test('at either end a ball centred at |x| = 52.61 still touches the goal line', () => {
+  for (const end of signs) {
+    const edge = end * pitch.halfLength
+    const nearestX = x => x - end * pitch.ballRadius
+    assert.equal(nearestX(end * 52.61), edge)
+    assert.ok(end * (nearestX(end * 52.610001) - edge) > 0)
+    assert.ok(end * (nearestX(end * 52.609999) - edge) < 0)
+  }
+})
+
 test('restart locations are legal, mirrored and safe to copy into mutable state', () => {
   assert.deepEqual(restartPosition('kickoff'), { x: 0, z: 0 })
   for (const end of signs) for (const side of signs) {

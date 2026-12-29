@@ -157,12 +157,19 @@ test('changing ends clears contact state from reused players', () => {
   const advance = () => step(s,[null,null],[false,false])
   while (s.phase !== 'halftime' && s.tick < 600) advance()
   assert.equal(s.phase,'halftime')
+  // One hit expires during the interval and a second survives until placement.
   const legal = s.players[0]
   const insideCircle = s.players.find(p=>p.team === 0 && Math.hypot(p.home.x,p.home.z)<9.15)
   const {x,z} = legal.home
+  const expired = s.players[2]
+  expired.impact = {tick:s.tick,kind:'slide',dx:1,dz:0,strength:.8,durationTicks:35}
+  expired.recovery = .5
+  for (let i=0;i<299;i++) advance()
+  assert.equal(expired.impact,undefined)
+  assert.equal(expired.recovery,0)
   for (const [p,kind] of [[legal,'fall'],[insideCircle,'slide']]) {
-    p.impact = {tick:s.tick,kind,dx:1,dz:0,strength:.8,durationTicks:35}
-    p.recovery = .5
+    p.impact = {tick:s.tick,kind,dx:1,dz:0,strength:.8,durationTicks:45}
+    p.recovery = .75
   }
   const unaffected = s.players[1]
   unaffected.recovery = .2
@@ -180,4 +187,33 @@ test('changing ends clears contact state from reused players', () => {
     assert.equal(p.recovery,0)
     assert.equal(p.impact,undefined)
   }
+})
+
+test('a dismissed player loses the impact on its exact expiry tick, including in the delta', async () => {
+  const {matchFactory} = await import('../sim-qa/match.mjs')
+  const {place,launch,xy,xyz,radius} = await import('../sim-qa/support.mjs')
+  const {encodeSnapshot} = await import('../sync/index.mjs')
+  const {s,runner,marker,tick} = (await matchFactory(20260060))()
+  place(runner,8.6,5)
+  place(marker,10,5).vel = xy(-8)
+  launch(s,xyz(8.86,radius,5))
+  tick(undefined,{action:'slide',edge:'press'})
+  assert.equal(marker.red,true)
+  const {impact,recovery} = marker
+  assert.equal(impact.kind,'slide')
+  const until = impact.tick+impact.durationTicks
+  assert.equal(until,58)
+  while (s.tick<until-1) tick()
+  const index = s.players.indexOf(marker)
+  const last = structuredClone(s)
+  assert.deepEqual(last.players[index].impact,impact)
+  tick()
+  const delta = encodeSnapshot(s,last,-1,1000)
+  assert.equal(delta.type,'delta')
+  assert.equal(marker.impact,undefined)
+  assert.equal(marker.recovery,recovery)
+  assert.ok(!Object.hasOwn(delta.patch.players[index],'impact'))
+  assert.deepEqual(last.players[index].impact,impact)
+  while (s.tick<150) tick()
+  assert.equal(marker.impact,undefined)
 })

@@ -36,6 +36,7 @@ test('resumed browser restores pitch controls after dialogs and a multi-second s
   const home = await browser.newPage()
   const away = await browser.newPage()
   const errors = []
+  let sent = -1, floor = -1, postProbe, probeReceived = false
   let release, matchId, resumes = 0, ack = -1, move, peerTick = 0, stallTick
   for (const page of [home,away]) {
     page.on('websocket',socket => {
@@ -46,6 +47,7 @@ test('resumed browser restores pitch controls after dialogs and a multi-second s
           peerTick = msg.state?.tick ?? msg.tick ?? peerTick
         } else {
           if (msg.type === 'welcome') resumes++
+          if (stallTick && msg.type === 'pong' && !Number.isInteger(msg.time)) probeReceived = true
           if (msg.type === 'snapshot') matchId = msg.state.matchId
           if (msg.ack != null) ack = msg.ack
         }
@@ -53,7 +55,13 @@ test('resumed browser restores pitch controls after dialogs and a multi-second s
       if (page === home) socket.on('framesent',({payload}) => {
         const {command} = JSON.parse(payload)
         if (command?.edge === 'release') release = command
-        if (command && command.move.x > .5) move ??= command
+        if (!command) return
+        sent = command.seq
+        if (probeReceived) postProbe ??= command
+        // Model a delayed observer of an already-transmitted command.
+        if (command.move.x > .5) setTimeout(() => {
+          if (command.seq > floor) move ??= command
+        },65)
       })
     })
   }
@@ -99,12 +107,12 @@ test('resumed browser restores pitch controls after dialogs and a multi-second s
     if (exit === 'Escape') await home.keyboard.press(exit)
     else await button(home,exit)
     await home.locator('#field:focus').waitFor()
+    floor = Math.max(sent,ack)
     move = null
     await home.keyboard.press('KeyD',{delay:300})
     await until(() => move && ack >= move.seq)
     t.diagnostic(panel+' / '+exit+' movement acknowledged '+move.seq)
   }
-  move = null
   stallTick = peerTick
   const before = ack
   // Block the renderer only. The actual host and the other seat keep playing.
@@ -112,11 +120,16 @@ test('resumed browser restores pitch controls after dialogs and a multi-second s
     const end = performance.now()+2650
     while (performance.now() < end) {}
   })
-  await until(() => peerTick > stallTick+120 && ack > before+3)
+  await until(() => peerTick > stallTick+120 && postProbe && ack >= postProbe.seq)
+  assert.ok(postProbe.seq > before)
+  assert.ok(postProbe.tick > stallTick+120)
+  floor = Math.max(sent,ack)
+  move = null
   await home.keyboard.down('KeyD')
   await until(() => move && ack >= move.seq)
   await home.keyboard.up('KeyD')
   t.diagnostic(JSON.stringify({stallTick,peerTick,moveTick:move.tick,ack,errors}))
+  assert.ok(move.seq > floor)
   assert.equal(move.matchId,id)
   assert.ok(move.tick > stallTick+120)
   assert.deepEqual(errors,[])
@@ -165,6 +178,7 @@ test('compact full time allows immediate rematch despite a late input', {
   }
   await start(...pages)
   await until(() => phase === 'kickoff')
+  await pages[0].locator('#first').filter({hasText:'Kick-off'}).waitFor()
   await pages[0].keyboard.press('KeyJ',{delay:200})
   await until(() => phase === 'live')
   await pages[1].locator('#tools').waitFor()
@@ -174,6 +188,9 @@ test('compact full time allows immediate rematch despite a late input', {
   await pages[1].keyboard.press('Escape')
   await pages[1].locator('#field:focus').waitFor()
   await until(() => phase === 'kickoff' && period === 2)
+  // Wait for the kicking seat to display its own restart. The other
+  // socket can see the transition while the away renderer is still at HT.
+  await pages[1].locator('#first').filter({hasText:'Kick-off'}).waitFor()
   await pages[1].keyboard.press('KeyJ',{delay:200})
   await until(() => phase === 'live')
   await Promise.all(pages.map(page => page.setViewportSize({width:480,height:270})))

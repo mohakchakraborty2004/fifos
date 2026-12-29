@@ -14,7 +14,7 @@ async function open(t) {
   const errors = []
   page.on('pageerror',error => errors.push(error.message))
   page.on('console',message => {
-    if (message.type() === 'error') errors.push(message.text())
+    if (message.type() === 'error' || message.text().includes('film unavailable')) errors.push(message.text())
   })
   t.after(() => assert.deepEqual(errors,[]))
   return page
@@ -33,17 +33,45 @@ test('explicit 3D quality observes both seats and replay seeks without changing 
     const {createPractice} = await import('/integration/practice.mjs')
     await import('three/addons/postprocessing/EffectComposer.js')
     const game = createPractice()
+    const {create} = await import('/integration/simulation.mjs')
+    const {clubs} = await import('/roster/index.mjs')
+    for (let tick=0;tick<3;tick++) game.step(null)
     const first = structuredClone(game.getState())
-    for (let tick=0;tick<6;tick++) game.step(null)
+    game.step(null)
+    const rematch = create({clubs:first.clubs,matchId:'again',seed:42})
+    const xi = [...clubs[0].xi]
+    const retired = xi[9]
+    xi[9] = clubs[0].players.find(p=>p.position==='FW' && !xi.includes(p.id)).id
+    const lineup = {xi,formation:clubs[0].formation,width:'balanced'}
+    const changed = create({clubs:first.clubs,matchId:'changed',seed:42,lineups:[lineup,null]})
     const last = game.getState()
     const frames = []
     for (const quality of ['high','low']) {
       const canvas = document.createElement('canvas')
       document.body.append(canvas)
-      let models
+      let models, released = 0
+      const maps = new Set()
       const view = createScene(canvas,{quality,onFrame(frame) {
         models = frame.models
+        if (quality==='high' && !frame.scene.environment) throw new Error('Missing HDR environment')
+        if (frame.renderer.getRenderTarget()) throw new Error('Unexpected framebuffer at presentation')
+        for (const {athlete,texture} of models.values()) {
+          const levels = athlete.root.levels
+          if (levels.length!==2 || !levels[1].object.visible || levels[0].object.visible) {
+            throw new Error('Broadcast LOD not restored')
+          }
+          for (const {object} of levels) {
+            const shirt = object.material.find(m=>m.map===texture)
+            for (const map of [shirt.normalMap,shirt.roughnessMap]) {
+              if (!maps.has(map)) map.addEventListener('dispose',()=>released++)
+              maps.add(map)
+            }
+          }
+        }
+        if (maps.size!==2 || released) throw new Error('Shared fabric duplicated or disposed')
+
         frames.push({quality,width:frame.renderer.domElement.width,players:models.size,
+          rotation:frame.ball.quaternion.toArray(),panels:!!frame.ball.material.normalMap,
           pos:frame.ball.position.toArray(),mesh:frame.ball.isMesh,eye:frame.camera.position.z,
           inScene:frame.scene.getObjectById(frame.ball.id) === frame.ball})
       }})
@@ -54,17 +82,34 @@ test('explicit 3D quality observes both seats and replay seeks without changing 
         const {x,y,z} = state.ball.pos
         if (frames.at(-1).pos.some((v,i)=>Math.abs(v-[x,y,z][i])>1e-6)) throw new Error('Ball displaced')
       }
+      if (quality === 'low') {
+        const original = new Map(models)
+        let disposed = 0
+        for (const {texture} of original.values()) texture.addEventListener('dispose',()=>disposed++)
+        view.draw(rematch,1/60,0)
+        for (const [id,model] of original) {
+          if (models.get(id).texture !== model.texture) throw new Error('Rematch duplicated a shirt')
+        }
+        view.draw(changed,1/60,0)
+        if (disposed!==1 || models.has(retired) || !models.has(xi[9])) throw new Error('Incorrect shirt retirement')
+        if (new Set(Array.from(models.values(),m=>m.texture)).size!==22) throw new Error('Invalid shirt assignments')
+      }
       view.dispose()
+      if (released!==2) throw new Error('Shared fabric not retired exactly once')
       if (models.size !== 0) throw new Error('Retained retired athletes')
       canvas.remove()
     }
     return frames
   })
-  assert.equal(frames.length,6)
-  assert.ok(frames.every(f=>f.mesh && f.inScene && f.players===22 && f.eye>0))
+  assert.equal(frames.length,8)
+  assert.ok(frames.every(f=>f.mesh && f.panels && f.inScene && f.players===22 && f.eye>0))
   assert.equal(frames[0].width,1024)
   assert.deepEqual(frames[0].pos,frames[2].pos)
   assert.notDeepEqual(frames[0].pos,frames[1].pos)
+  for (const i of [0,3]) {
+    assert.ok(frames[i+1].rotation[2]<0)
+    assert.deepEqual(frames[i].rotation,frames[i+2].rotation)
+  }
 })
 
 test('practice switches active views in Settings and continues with the same players',options,async t => {

@@ -1,8 +1,10 @@
 import { createOverview } from './overview.mjs'
 import * as THREE from 'three'
-import { pitch, createPitch } from '../pitch/index.mjs'
-import { createStadium } from '../stadium/index.mjs'
+import { createPitch } from '../pitch/index.mjs'
+import { createBallVisual } from '../ball/visual.mjs'
+import { createStadium, floodlights } from '../stadium/index.mjs'
 import { createLighting } from '../lighting/index.mjs'
+import { createFilm } from '../camera/film.mjs'
 import { createCamera } from '../camera/index.mjs'
 import { chooseKits, kitTexture, kitSurface } from '../identity/index.mjs'
 import { createAthlete } from '../athlete/index.mjs'
@@ -26,11 +28,10 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
   const broadcast = createCamera(THREE,camera)
   const field = createPitch(THREE,scene)
   const stadium = createStadium(THREE,scene,{quality,renderer})
-  const lights = createLighting(THREE,scene,{renderer,grass:field.grass,quality})
-  const ball = new THREE.Mesh(new THREE.SphereGeometry(pitch.ballRadius,24,16),
-    new THREE.MeshStandardMaterial({color:0xffffff,roughness:.65}))
-  ball.castShadow = true
-  scene.add(ball)
+  const lights = createLighting(THREE,scene,{renderer,grass:field.grass,quality,floodlights})
+  const film = createFilm(THREE,renderer,{quality,floodlights})
+  const ball = createBallVisual(THREE,{quality})
+  scene.add(ball.root)
   const models = new Map()
   let matchup, teams, kits, surface
   function remove(id) {
@@ -52,7 +53,6 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     const player = club.players.find(q => q.id === p.id)
     const kit = kits[(p.team ? 'away':'home')+(p.position === 'GK' ? 'Keeper':'')]
     const texture = kitTexture(THREE,club,kit,player)
-    surface ??= kitSurface(THREE)
     const athlete = createAthlete(THREE,{player,club,kit,texture,surface})
     scene.add(athlete.root)
     models.set(p.id,{texture,athlete,motion:createMotion(THREE,athlete)})
@@ -67,19 +67,19 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
   }
   function draw(s,dt,seat) {
     prepare(s.clubs)
+    if (s.players.length) surface ??= kitSurface(THREE)
     for (const id of models.keys()) if (!s.players.some(p => p.id === id && !p.red)) remove(id)
     for (const p of s.players) {
       if (p.red) continue
       if (!models.has(p.id)) add(p)
       models.get(p.id).motion.update(p,s,dt)
     }
-    const {x,y,z} = s.ball.pos
-    ball.position.set(x,y,z)
+    ball.update(s,dt)
     broadcast.update(s,dt,seat)
     lights.update(s,dt,camera)
     stadium.update(s,dt,camera)
-    renderer.render(scene,camera)
-    onFrame?.({renderer,scene,camera,models,ball})
+    film.render(scene,camera,dt)
+    onFrame?.({renderer,scene,camera,models,ball:ball.root})
     if (capped) submitted = performance.now()
   }
   function project({x,y,z}) {
@@ -105,8 +105,8 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     for (const id of models.keys()) remove(id)
     surface?.dispose()
     broadcast.dispose()
-    ball.geometry.dispose()
-    ball.material.dispose()
+    ball.dispose()
+    film.dispose()
     lights.dispose()
     stadium.dispose()
     field.dispose()

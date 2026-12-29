@@ -107,6 +107,19 @@ function play(s, inputs, connected, ctx) {
 export function step(s, inputs = [null,null], connected = [true,true]) {
   if (s.phase === 'fulltime') return
   s.tick++
+  // Dismissed players and dead ticks bypass movement. Expire the visual
+  // metadata on the same timeline for all players, independent of recovery.
+  for (const p of s.players) {
+    const hit = p.impact
+    if (!hit || s.tick-hit.tick < hit.durationTicks) continue
+    // An interval can outlast the fall without a single movement step.
+    // Retire that lock here while its source is still known.
+    if (!p.red && (s.phase === 'halftime' || s.phase === 'extra') &&
+        (hit.kind === 'fall' || hit.kind === 'slide') && p.recovery <= hit.durationTicks*DT) {
+      p.recovery = 0
+    }
+    delete p.impact
+  }
   if (s.phase === 'countdown') {
     s.countdown = Math.max(0, 3 - s.tick / TICK_HZ)
     if (!s.countdown) s.phase = 'kickoff'

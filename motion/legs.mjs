@@ -1,0 +1,130 @@
+const { acos, atan2, cos, hypot, sin, sqrt } = Math
+export const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x))
+export const wrap = a => atan2(sin(a), cos(a))
+export function smooth(x) {
+  x = clamp(x, 0, 1)
+  return x * x * (3 - 2 * x)
+}
+
+/** All targets are world-space ankles. The hierarchy is B10's +Z bind pose. */
+export function createLeg(THREE, joints, side, sign) {
+  const thigh = joints[side + 'UpLeg']
+  const shin = joints[side + 'Leg']
+  const ankle = joints[side + 'Foot']
+  const toe = joints[side + 'Toe']
+  const upper = shin.position.length()
+  const lower = ankle.position.length()
+  const reach = upper + lower
+  const sole = joints.hips.position.y + thigh.position.y - reach
+  const socket = new THREE.Vector3()
+  const goal = new THREE.Vector3()
+  const rotation = new THREE.Quaternion()
+  const angles = new THREE.Euler()
+  const target = new THREE.Vector3()
+  const plant = new THREE.Vector3()
+  const correction = new THREE.Vector3()
+  let planted = false
+  let plantYaw = 0
+  let heading = 0
+  let lastPhase = 0, stanceEnd = 0
+  let pitch = 0
+
+  function gait(root, phase, duty, strideTime, vx, vz, run, turn, width, reset) {
+    const yaw = root.rotation.y
+    const base = yaw + sign * .085
+    const lateral = thigh.position.x + sign * width
+    // Braking must not lengthen an existing plant. Cut it short if a
+    // change of direction would pull the socket past the resting foot.
+    if (reset || phase < lastPhase) stanceEnd = duty
+    if (planted && phase >= lastPhase && !reset) {
+      const dx = root.position.x + lateral * cos(yaw) - plant.x
+      const dz = root.position.z - lateral * sin(yaw) - plant.z
+      if (hypot(dx, dz) > reach * .41) stanceEnd = Math.min(phase, stanceEnd)
+    }
+    stanceEnd = Math.min(stanceEnd, duty)
+    lastPhase = phase
+    const u = clamp((phase - stanceEnd) / (1 - stanceEnd), 0, 1)
+    const swing = smooth(u)
+    const lift = sin(Math.PI * u) ** 2
+    // Cubic interpolation between two stationary world plants. At either
+    // boundary the derivative relative to the runner is -velocity.
+    const offset = phase <= stanceEnd ? duty * .5 - phase :
+      duty * (swing - .5) + (1 - duty) * (swing - u) * Math.exp(-20 * Math.min(u, 1 - u))
+    const time = strideTime * offset
+    const tuck = lift * (1 - u) * run * reach * .29
+    const x = lateral * cos(yaw) + vx * time - tuck * sin(yaw)
+    const z = -lateral * sin(yaw) + vz * time - tuck * cos(yaw)
+    target.set(root.position.x + x, sole + lift * reach * (.07 + .41 * run), root.position.z + z)
+    heading = base + clamp(turn * time, -.55, .55)
+    pitch = lift * (.17 + 1.16 * run) * (1 - u)
+
+    if (reset) {
+      plantYaw = heading
+      planted = false
+      correction.set(0, 0, 0)
+    }
+    if (phase <= stanceEnd) {
+      if (!planted) {
+        plant.copy(target)
+        plantYaw = heading
+      }
+      planted = true
+      target.copy(plant)
+      heading = plantYaw
+    } else {
+      if (planted) {
+        // Preserve the last contact through a velocity change at toe-off.
+        correction.subVectors(plant, target)
+        correction.y = 0
+        correction.clampLength(0, reach * .35)
+      }
+      planted = false
+      target.addScaledVector(correction, 1 - smooth(u * 3))
+      heading += (plantYaw - heading) * (1 - smooth(u * 1.4))
+    }
+    heading = yaw + clamp(heading - yaw, -1.05, 1.05)
+  }
+
+  function pose(point, yaw, angle, weight) {
+    target.lerp(point, weight)
+    heading += wrap(yaw - heading) * weight
+    pitch += (angle - pitch) * weight
+  }
+
+  // Lower the pelvis before solving, so a flat foot stays flat even at full extension.
+  function dropNeeded(root, hips) {
+    socket.copy(thigh.position).applyQuaternion(hips.quaternion).add(hips.position)
+    goal.copy(target).sub(root.position).applyQuaternion(rotation.copy(root.quaternion).invert())
+    const horizontal = hypot(goal.x - socket.x, goal.z - socket.z)
+    const length = reach * .986
+    return socket.y - goal.y - sqrt(Math.max(0, length * length - horizontal * horizontal))
+  }
+
+  function solve(root, hips, drop) {
+    const dx = goal.x - socket.x
+    const dy = socket.y - drop - goal.y
+    const dz = goal.z - socket.z
+    // Rotate into the knee plane, then solve the triangle without stretching.
+    const yaw = clamp(wrap(heading - root.rotation.y), -.85, .85)
+    const x = dx * cos(yaw) - dz * sin(yaw)
+    const z = dx * sin(yaw) + dz * cos(yaw)
+    const length = clamp(hypot(x, dy, z), reach * .29, reach * .998)
+    const flex = acos(clamp((upper ** 2 + length ** 2 - lower ** 2) / (2 * upper * length), -1, 1))
+    const knee = acos(clamp((length ** 2 - upper ** 2 - lower ** 2) / (2 * upper * lower), -1, 1))
+    const roll = atan2(x, Math.max(.05, dy))
+    const bend = -atan2(z, hypot(x, dy)) - flex
+    rotation.setFromEuler(angles.set(bend, yaw, roll, 'YZX'))
+    thigh.quaternion.copy(hips.quaternion).invert().multiply(rotation)
+    shin.rotation.set(knee, 0, 0)
+    rotation.multiply(shin.quaternion).invert()
+    ankle.quaternion.setFromEuler(angles.set(pitch, wrap(heading - root.rotation.y), 0, 'YXZ'))
+      .premultiply(rotation)
+    toe.rotation.x = -pitch * .42
+  }
+
+  return {
+    sign, side, target, sole, reach, toeLength: toe.position.z, toeHeight: toe.position.y,
+    get yaw() { return heading },
+    gait, pose, dropNeeded, solve
+  }
+}

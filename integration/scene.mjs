@@ -71,7 +71,7 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     models.set(p.id,{texture,athlete,motion:createMotion(THREE,athlete)})
   }
   // Leave time for input callbacks between expensive software frames.
-  let nextFrame = 0, submitted = 0
+  let nextFrame = 0, submitted = 0, pace = capped
   function ready() {
     const now = performance.now()
     if (submitted && now-submitted > 100) nextFrame = now+60
@@ -103,7 +103,7 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     stadium.update(s,dt,camera)
     film.render(scene,camera,dt)
     onFrame?.({renderer,scene,camera,models,ball:ball.root})
-    if (capped) submitted = performance.now()
+    if (pace) submitted = performance.now()
   }
   function project({x,y,z}) {
     const point = new THREE.Vector3(x,y,z).project(camera)
@@ -116,6 +116,7 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     return {x:d.x/length,z:d.z/length}
   }
   function resize(maxWidth = Infinity) {
+    pace = capped || (quality === 'low' && Number.isFinite(maxWidth))
     const ratio = capped ? Math.min(1,960/innerWidth) : Math.min(devicePixelRatio,quality === 'low' ? 1 : 1.5)
     renderer.setPixelRatio(Math.min(ratio,maxWidth/innerWidth))
     renderer.setSize(innerWidth,innerHeight,false)

@@ -1,3 +1,4 @@
+import { createRenderBudget } from './render-budget.mjs'
 import { chargePower, sameControl } from './controls.mjs'
 import { receiveEvent } from './events.mjs'
 import { DT, WS_PATH } from '../contracts/index.mjs'
@@ -131,7 +132,6 @@ function waitForFrame() {
   transmit({v:1,type:'ping',time:probe})
 }
 function resetViews() {
-  resetRenderBudget()
   frameAt = probe = null
   serverOffset = Infinity
   releaseInput()
@@ -140,6 +140,9 @@ function resetViews() {
   sync?.dispose()
   editor?.dispose()
   input = hud = replay = sync = editor = latest = null
+  if (temporaryLow && (local || !room || room.phase === 'lobby')) {
+    changeView(element('settings').querySelector('[name="quality"]').value)
+  } else resetRenderBudget()
   power = 0
   attacking = true
 }
@@ -155,8 +158,8 @@ function begin(side) {
 
 function clearMatch() {
   stopSound()
-  resetViews()
   local = room = null
+  resetViews()
   element('tools').hidden = true
   lobby.update({room:null,seat:null,status:''})
   lobby.setVisible(true)
@@ -347,14 +350,14 @@ function networkInput() {
   if (sync.input(command)) sequence++
 }
 
-// Protect input polling on a slow online client. Keep High materials and
-// effects, reduce only the drawing buffer. Explicit scene draws, practice and
-// offline play are independent of this network budget.
-let onlineWidth = Infinity, yieldUntil = 0, slowFrames = 0
+// Resolution and temporary tier changes never write the user's selection.
+let temporaryLow = false, onlineWidth = Infinity, yieldUntil = 0, budget
 function resetRenderBudget() {
-  if (Number.isFinite(onlineWidth)) scene.resize()
-  onlineWidth = Infinity
-  yieldUntil = slowFrames = lastFrame = 0
+  const previous = onlineWidth
+  onlineWidth = temporaryLow ? 960 : Infinity
+  budget = createRenderBudget()
+  yieldUntil = lastFrame = 0
+  if (previous !== onlineWidth) scene?.resize(onlineWidth)
 }
 
 function render(force = false) {
@@ -364,19 +367,22 @@ function render(force = false) {
       (probe != null || frameAt == null || now-frameAt > maxFrameGap)) return
   if (!local && !force && scene.quality === 'high' && latest.phase !== 'fulltime') {
     if (now < yieldUntil) return
-    if (lastFrame && now-lastFrame > 650) {
-      // Allow queued socket and DOM events to run before submitting again.
-      // One unusually long frame can be a shader warmup or tab switch.
-      if (++slowFrames >= 2 && onlineWidth > 640) {
-        onlineWidth = onlineWidth > 960 ? 960 : 640
-        scene.resize(onlineWidth)
-        slowFrames = 0
-      }
-      yieldUntil = now+100
+    const elapsed = lastFrame ? now-lastFrame : 0
+    const action = budget(elapsed)
+    if (action === 'low') {
+      changeView('low',true)
+      return
+    }
+    if (action === 'reduce') {
+      onlineWidth = 960
+      scene.resize(onlineWidth)
+    }
+    if (elapsed > 200) {
+      // Let pending socket events and physical transitions run before drawing.
+      yieldUntil = now+65
       lastFrame = 0
       return
     }
-    if (lastFrame) slowFrames = 0
   }
   const replayFrame = replay.sample(now)
   const frame = replayFrame ?? sync?.sample(now) ?? latest
@@ -445,11 +451,14 @@ function replaceCanvas() {
   return next
 }
 
-function changeView(quality) {
-  resetRenderBudget()
+function changeView(quality,automatic = false) {
+  const refocus = document.activeElement === element('field')
   const canvas = scene ? replaceCanvas() : element('field')
+  temporaryLow = automatic
+  resetRenderBudget()
   try {
     scene = createScene(canvas,{quality})
+    if (automatic) scene.resize(onlineWidth)
     updateCameraSettings()
     if (latest) render()
     else backdrop()
@@ -460,6 +469,10 @@ function changeView(quality) {
     if (latest) render()
     else backdrop()
   }
+  if (refocus) focusField()
+  const status = element('quality-status')
+  status.hidden = !automatic || scene.quality !== 'low'
+  if (!status.hidden) notice(status.textContent)
   if (quality !== 'overhead' && scene.quality === 'overhead') {
     notice('Stadium graphics unavailable. Using the overhead view.')
   }

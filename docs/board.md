@@ -10,11 +10,11 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | A02 | runtime | 0966062b | — | verified | a12d486 real 60 Hz host and browser D01 |
 | A03 | roster | 8c789e4e | — | verified | a6d9126 184 players, both opening XIs on D01 |
 | A04 | rooms | d825f04e | — | verified | 4da2112 D01 invalid and simultaneous join, resume |
-| B01 | pitch | 3834652f | — | verified | d8f681a grouped Low stems, aee4e96 ball and referee geometry D02 |
+| B01 | pitch | 3834652f | — | verified | 5878120 close grass variation, d8f681a grouped Low stems, aee4e96 ball and referee geometry D02 |
 | B02 | ball | 38c04db9 | B01 | verified | 743dcf7 panel rotation and 08249af shared flight, D02 strict and seek checks |
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
 | B04 | input | d08ff89b | A02 | verified | 92ee43f keyboard penalty diagonals, bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 484d01a provisional resume rotation, 5fffc81 monotonic budgets, 395d011 Harbour, 0e31428 bounded movement, f9d4187 accepted tactics only, 030c00b heartbeat, 1cf9f44 overlapping resume and paired history |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | c3cc335 private receipt retries over dde75d7 swap and rematch, 484d01a provisional resume rotation, 5fffc81 monotonic budgets, 395d011 Harbour, 0e31428 bounded movement, f9d4187 accepted tactics only, 030c00b heartbeat, 1cf9f44 overlapping resume and paired history |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 833caa0 partial settings, 35bcc3a test receipt, 257f754 compact recovery, d0ef9b6 reconnect labels, 703db3e Harbour, 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
 | B07 | lighting | 53fb93e0 | B01 | verified | 86b908c grouped turf and 2bf1abb contacts, 9179db7 High athlete occlusion, 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
 | B08 | stadium | c860cc09 | B01–02 | verified | dfb229b goal mesh, 6aa1582 supporter groups and reactions, connected nets, real goal tail seeks and kickoff reset |
@@ -23,11 +23,11 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B11 | camera | cc1f5feb | A01 B01 B07 B08 | verified | 2c3ed9e volume on both tiers and becd5f5 documentation. Prior 09dac2c5 framing and Pitchside verified at 3654c3d |
 | B12 | match | b8591aa0 | A03 C10 C11 | verified | 6940bca period-end cards, eligibility and stats, d528248 control-share audit |
 | C01 | sync | a148b098 | B03 B05 | verified | d6c56b8 displayed ball timing, a520e92 restart placement, fd5072e bounded presentation, delayed replay and predicted impacts |
-| C02 | recovery | 95f049b6 | A04 B05 | verified | 656bdbc save then confirm resume, c98685e real retries through heartbeat detection, old tab and expiry isolated from local play |
+| C02 | recovery | 95f049b6 | A04 B05 | verified | 15091f2 bounded retries over 2c02c7a owner rotation, 656bdbc save then confirm resume, c98685e real retries through heartbeat detection, old tab and expiry isolated from local play |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | e4f0ae8 shared charge transfer and linear chip, both seats checked |
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
-| C06 | motion | 1057dae0 | B03 B10 | verified | d7be274 stride, transfers and keeper landings, ae4e477 over 1efa546. Confirmed contact timing, dual-level slide, stance and replay checks. Manual penalty glove gaps remain |
+| C06 | motion | 1057dae0 | B03 B10 | verified | b7b879b post-goal replant and 2fedf8e penalty recovery, d7be274 stride, transfers and keeper landings, ae4e477 over 1efa546. Confirmed contact timing, dual-level slide, stance and replay checks. Glove contact and rebound distances are reported separately below |
 | C07 | tactics | 9fc7342a | C13 B03 C12 | verified | ab9b255 AI penalty preparation, 7ca6749 live Q runs, nominated keeper included, AI shootout complete |
 | C08 | keeper | 5089bfa9 | B02–03 | verified | 5a889d6 shootout order, 643bcd8 penalty direction through contact, 0285072 tests on 2ca5090 receding rebound and real penalty checks |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
@@ -39,7 +39,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
 | C16 | replay | e6a84264 | B12 C01 | verified | 44571e5 confirmed poses through missed frames, 22 rigs and ball matched |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | verified | 639d1ae live substitution and reload at 0a6d17f, HT Escape and kickoff checked at 628540b |
-| D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 8f47d4a resumed QA socket, 93114b9 evidence, all five open-play profiles passed at 4cb5116 |
+| D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 737e2ee seat rotation, 8f47d4a resumed QA socket, 93114b9 evidence, all five open-play profiles passed at 4cb5116 |
 | D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 5432974 adds live duels, delayed inputs and Pitchside support diagnostics, verified on both seeds and detail levels |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | verified | 0d44373 matched capture driver, support comparison delivered at 1ed76f1 |
 | D04 | perf | cbdc3a77 | A02 B05 D01 | verified | 3cf6c51 profiling harness, paired High and Auto on software, hardware unverified |
@@ -389,19 +389,28 @@ The Node 22 strict run with two workers, real C02 timing and Chromium for the lo
 
 ## Seat rotation and penalty controls
 
-At `6ed7af0`, two lost resume welcomes and a failed receipt send retained one deadline. The next socket recovered control, a late packet from a retired socket had no effect and stale credentials failed. The real-time browser suite passed 16/16. One D01 test dropped a receipt *after* a successful local send. The local timer moved by 1.836 seconds, while the host enforced the original 45 seconds. Lost swap or rematch welcomes and a reply arriving after local expiry still need review.
+At `6ed7af0`, two lost resume welcomes and a failed receipt send retained one deadline. The next socket recovered control, a late packet from a retired socket had no effect and stale credentials failed. The real-time browser suite passed 16/16. One D01 test dropped a receipt *after* a successful local send. The local timer moved by 1.836 seconds, while the host enforced the original 45 seconds.
+
+At `fe8fef0`, a resume, swap or rematch keeps one predecessor for the same owner until confirmation or expiry. Chromium dropped the creator’s swap welcome and the guest’s rematch welcome. Both owners returned to the correct seats and the same new match. Old credentials failed after confirmation. A delayed welcome and queued lobby arriving on an expired socket could no longer reopen the room. Creating and leaving a new room worked immediately.
+
+The browser persists the seat and token before acknowledging a rotation. A private echo clears the local deadline. Missing echoes trigger retries at 500 and 1,500 ms. A loopback run dropped the swap welcome and then the first echo. Another disconnect 751 ms past the original deadline received a fresh 45 seconds and recovered seat 1. Dropping outbound receipts before reload preserved the original deadline. Losing every echo leaves an active connection usable, but the client cannot infer a new grace period without confirmation. The server enforces expiry even if storage is unavailable or the tab missed the first close.
 
 Both the rush press and its release reached the keeper on adjacent ticks. Releasing both keys formerly reset the choice to zero. The first nonzero choice now persists through the kick unless explicitly cancelled. Both ends and shootout orders passed, including a clean retake.
 
-At `9865439`, only the selected human penalty taker gets equal-width keyboard diagonals in the chosen quadrant. Chromium used the real broadcast camera transform with a lightweight pitch, two loopback seats and up to 160 ms of added inbound delay. The aim returned to ordinary camera-relative values on leaving the penalty. Digital placement changes shot outcomes. It does not force a goal or save.
+At `9865439`, only the selected human penalty taker gets equal-width keyboard diagonals in the chosen quadrant. Chromium used the real broadcast camera transform with a lightweight pitch, two loopback seats and up to 160 ms of added inbound delay. The aim returned to ordinary camera-relative values on leaving the penalty. The seed-42 regression used the input sampler and released K after 30 ticks. Both ends and both directions gave equal lateral aim magnitude in Broadcast and Overhead. Digital placement changes shot outcomes. It does not force a goal or save.
 
 ## Live motion and rendering
 
-The comparison uses identical gameplay on both sides at `9865439`. The presentation changes use C06 `d7be274`, B10 `29ccdda`, B01 `d8f681a`, the B07 blades and contacts through `86b908c`, B08 `dfb229b` and B11 `2c3ed9e`. No alternative movement, collision, turf or lens changes are included.
+The preview and comparison reference remains `feea11b`. The comparison uses identical gameplay on both sides at `9865439`. The presentation changes use C06 `d7be274`, B10 `29ccdda`, B01 `d8f681a`, the B07 blades and contacts through `86b908c`, B08 `dfb229b` and B11 `2c3ed9e`. No alternative movement, collision, turf or lens changes are included.
 
 - Seed 42 commands, complete match states and camera tracks matched across 1,987 simulation ticks of idle, pass, jockey, stride, near and far cuts, cutback and outside. Camera checks used both 30 Hz phases, 60 and 120 Hz. Both seats retained confirmed net contacts after goals at ticks 237 and 415, including backward and repeated replay seeks.
 - Pose, animated kit and ball advance once per sample. Hidden replay steps do not draw. A chip goal at 487 now allows the diving keeper to land during the hold and return through kickoff at 668. The landing test checks both field directions, corrected history and repeated seeks.
 - The separate D02 `6899679` diagnostic overlay with kit and transfer checks passed 223/223 across B04, B10, C06 and D02. Right-foot impacts at releases 40–42 and the left-foot impact at 43 measured within 0.01 mm at 60 Hz. An extreme cross-body L43 case still has sub-tick overlap. Independent inspection found no clipping in sampled 30/60/120 Hz frames. A glove aligned with the impact can differ from a displayed rebound. The nearest sampled glove vertex on the two-seat penalty sweep was within 4.52 mm of the contact surface, while a later displayed ball could be 165 mm away.
 - B01/B07 draw one instanced grass mesh on either tier. Low groups eight stems per instance. Shadow masks follow the presented ball and posed limbs. A goal-line stress shot at either end displaced the net by 0.477 m at peak with fixed edges. Net deformation uses confirmed events and does not change ball physics.
 - Chromium on SwiftShader passed 53/53 pitch, lighting, stadium and film checks plus 8/8 volume and integration checks. Rain, resizing, fallback, disposal, one scene draw and replay restoration passed. Persistent slow online software Low rendering can switch off haze for the room. Frame timing on a physical GPU remains unverified.
-- The shipping tree passed 944 strict checks with 53 optional checks skipped. Browser runs and diagnostic overlays above are separate. New D02 diagnostics are excluded from the shipping tree.
+- The preview tree passed 944 strict checks with 53 optional checks skipped. Browser runs and diagnostic overlays above are separate. New D02 diagnostics are excluded from the shipping tree.
+
+### Changes since the preview
+
+- The isolated penalty keeper adjustment preserved all 22 players’ joint positions across the eight recorded routes. The post-goal replant changed only the recovering keeper, starting at ticks 446 and 268 after the cutback and outside goals. The other six routes remained identical. The chip replay finished within 0.263 mm of the live stance in the motion test. A forced close camera can still reveal the cut to midfield at kickoff when a 30 Hz sample skips that transition.
+- B01 varied the height and curl of close stems. Default Broadcast instance matrices, colors and fades were identical for 88 camera samples per tier across both seats. The isolated pitch and lighting suite passed 30/30 including Chromium. This update retains the existing blade shader and turf materials.

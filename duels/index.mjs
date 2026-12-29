@@ -216,7 +216,14 @@ function block(s, ctx, p, c, lane = null) {
   // Keep the torso and fast incoming balls live for genuine collisions.
   const windingUp = !lane && s.possession === p.team && KICKS.has(c?.action) &&
     c.edge !== 'release' && p.recovery <= 0 && length(relative) < 5
-  if (!windingUp) test('block', 0.21, 0.21, 0.05)
+  // An ankle block resets the dribble timer. Leave a ball travelling with
+  // its carrier to planTouches, within updatePossession's height/speed limits.
+  const last = s.lastTouch
+  const carrying = !lane && p.recovery <= 0 && s.possession === p.team &&
+    last?.playerId === p.id && (last.kind === 'dribble' || last.kind === 'block') &&
+    ball.pos.y <= 0.38 && Math.hypot(relative.x, relative.z, ball.vel.y) <= 3.5 &&
+    dot(p.vel, ball.vel) > 0
+  if (!windingUp && !carrying) test('block', 0.21, 0.21, 0.05)
   test('block', 0.35*height, 0.22, 0)
   test('body', 0.55*height, 0.25, 0)
   test('body', 0.75*height, 0.24, 0)

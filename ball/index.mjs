@@ -1,4 +1,5 @@
 import { pitch } from '../pitch/index.mjs'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 
 /** @typedef {import('../contracts/index.mjs').Ball} Ball */
 /** @typedef {import('../contracts/index.mjs').State & {ball:{applied?:string[]}}} State */
@@ -261,10 +262,10 @@ export function netDisplacement(event, point, age) {
 
 /** @param {State} s @param {Contact} c */
 function canCatch(s, c) {
-  const keeper = s.players.find(p => p.id === c.playerId)
-  if (keeper?.position !== 'GK' || keeper.team !== c.team || keeper.red) return false
+  if (s.phase === 'shootout' && s.shootout?.team === c.team) return false
+  if (!c.playerId || effectiveKeeper(s, c.team)?.id !== c.playerId) return false
   const p = s.ball.pos
-  // C08 selects the defending keeper. Both teams shoot towards +X in a shootout.
+  // Both teams shoot towards +X in a shootout.
   const sign = s.phase === 'shootout' ? -1 : s.attack[c.team]
   const depth = pitch.halfLength + sign * p.x
   const dx = Math.max(0, -depth, depth - pitch.penaltyArea.depth)

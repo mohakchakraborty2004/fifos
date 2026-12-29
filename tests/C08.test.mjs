@@ -874,3 +874,221 @@ test('a late deflection invalidates the target but cannot reverse a committed di
   tick(s)
   assert.equal(p.keeper,undefined)
 })
+
+// Exercise the actual C12 placement, input routing and B02 response. The
+// defender keeps his outfield ratings and roster position throughout.
+async function emergencyPenalty(team,shootout=true,exhausted=true) {
+  const {create,step:simulate} = await import('../integration/simulation.mjs')
+  const {command} = await import('../sim-qa/support.mjs')
+  const {palmPosition,clearance} = await import('../sim-qa/flight.mjs')
+  const s = create({clubs:['CBA','VGR'],matchId:'stand-in',seed:42,settings:{knockout:true}})
+  const defending = 1-team
+  const starter = s.players.find(p=>p.team===defending && p.position==='GK')
+  starter.red = true
+  if (exhausted) s.personnel[defending].used = s.competition.subs
+  const sign = shootout ? 1 : s.attack[team]
+  if (shootout) {
+    s.competition.shootoutKick = team
+    Object.assign(s,{period:4,clock:900,phase:'live',restart:null})
+    stepMatch(s,null,{dt,clubs,emit(){}})
+  } else {
+    s.lifecycle.started = true
+    s.phase = 'restart'
+    s.restart = {kind:'penalty',team,pos:{x:41.5*sign,z:0}}
+  }
+  simulate(s)
+  const p = s.players.find(q=>q.id===s.restart.keeperId)
+  assert.equal(p.position,'DF')
+  assert.equal(p.team,defending)
+  function advance() {
+    const prior = p.keeper && palmPosition(p)
+    simulate(s)
+    if (s.lastTouch?.playerId===p.id && s.lastTouch.tick===s.tick && s.lastTouch.save) {
+      assert.ok(prior)
+      assert.ok(Math.abs(clearance(prior,palmPosition(p),s.lastTouch))<1e-6)
+    }
+  }
+  function kick(choice,z,held) {
+    for (let i=2;i<=16;i++) {
+      const inputs = [null,null]
+      if (i===11 && choice) inputs[defending] = command(s,defending,{
+        action:'rush',edge:'press',aim:{x:0,z:choice}})
+      if (i===16) inputs[team] = command(s,team,{
+        action:'shot',edge:'release',held,aim:{x:0.6*sign,z}})
+      simulate(s,inputs)
+    }
+    assert.equal(s.restart,null)
+    assert.equal(s.lastTouch.kind,'shot')
+    assert.equal(s.lastTouch.tick,s.tick)
+    assert.equal(s.lastRestart.dive,choice || undefined)
+  }
+  return {s,p,kick,advance}
+}
+
+for (const team of [0,1]) {
+  test(`emergency keeper facing team ${team} parries a central shootout kick with outfield handling`, async () => {
+    const {s,p,kick,advance} = await emergencyPenalty(team)
+    const ratings = {...p.attributes}
+    kick(0,0,0.1)
+    while (s.tick<56 && !s.lastTouch.save) {
+      advance()
+      assert.deepEqual(s.players.filter(q=>q.keeper).map(q=>q.id),[p.id])
+    }
+    assert.equal(s.lastTouch.playerId,p.id)
+    assert.equal(s.lastTouch.kind,'parry')
+    assert.equal(s.lastTouch.save,true)
+    assert.equal(s.ball.heldBy,null)
+    assert.ok(s.ball.vel.x<0)
+    assert.deepEqual(p.attributes,ratings)
+    assert.equal(p.position,'DF')
+  })
+
+  test(`an out-of-reach shootout kick by team ${team} still beats the stand-in`, async () => {
+    const {s,p,kick,advance} = await emergencyPenalty(team)
+    kick(0,0.8,0.5)
+    while (s.tick<48 && !s.shootout.kicks.length) advance()
+    assert.equal(p.keeper.mode,'dive')
+    assert.equal(p.keeper.side,1)
+    assert.equal(s.lastTouch.kind,'shot')
+    assert.equal(s.shootout.kicks[0].decision,'goal')
+  })
+
+  for (const shootout of [false,true]) {
+    test(`emergency keeper commits to either side against team ${team}, shootout=${shootout}`, async () => {
+      for (const side of [-1,1]) for (const correct of [false,true]) {
+        const {s,p,kick,advance} = await emergencyPenalty(team,shootout)
+        kick(side,(correct?side:-side)*0.45,0.5)
+        let dived = false
+        while (s.tick<48 && !s.lastTouch.save && s.phase!=='goal' && !s.shootout?.kicks.length) {
+          advance()
+          if (p.keeper?.mode==='dive') {
+            dived = true
+            assert.equal(p.keeper.side,side)
+            assert.ok(side*p.keeper.hand.z>0)
+          }
+        }
+        assert.ok(dived)
+        if (correct) {
+          assert.equal(s.lastTouch.kind,'parry')
+          assert.equal(s.lastTouch.playerId,p.id)
+          assert.equal(s.lastTouch.save,true)
+          assert.equal(p.keeper.side,side)
+        } else {
+          assert.equal(s.lastTouch.kind,'shot')
+          assert.equal(shootout?s.shootout.kicks[0]?.decision:s.phase,'goal')
+        }
+      }
+    })
+  }
+}
+
+test('only the defending keeper can use gloves in a shootout, even with a cached live pose', () => {
+  for (const standIn of [false,true]) {
+    const s = fixture({keeperX:51,x:50.58,y:1.04,z:0.11,vx:0,vy:0})
+    s.attack = [-1,1]
+    const regular = s.players[0]
+    regular.red = standIn
+    const p = standIn ? starter(0,1,51,0,-1) : regular
+    if (standIn) s.players.push(p)
+    const ctx = tick(s)
+    assert.deepEqual(ctx.contacts.map(c=>c.playerId),[p.id])
+    s.phase = 'shootout'
+    s.shootout = {team:0,attempt:1,eligible:[[p.id],[]]}
+    ctx.contacts.length = 0
+    keeperContacts(s,ctx)
+    assert.deepEqual(ctx.contacts,[])
+    assert.deepEqual(tick(s).contacts,[])
+    assert.equal(p.keeper,undefined)
+  }
+})
+
+test('retake clears an emergency dive and a second dismissal hands over the gloves', async () => {
+  const {s,p,kick,advance} = await emergencyPenalty(0)
+  kick(1,0.45,0.5)
+  while (s.tick<35 && !p.keeper?.dive) advance()
+  assert.equal(p.keeper.mode,'dive')
+  s.tick++
+  stepMatch(s,{type:'restart',team:0,reason:'retake',restart:{kind:'penalty',team:0}}, {dt,clubs,emit(){}})
+  advance()
+  assert.equal(s.shootout.attempt,1)
+  assert.equal(s.restart.keeperId,p.id)
+  assert.equal(p.keeper.mode,'set')
+  assert.equal(p.keeper.penaltySide,0)
+  p.red = true
+  advance()
+  const next = s.players.find(q=>q.id===s.restart.keeperId)
+  assert.notEqual(next,p)
+  assert.ok(s.shootout.eligible[1].includes(next.id))
+  assert.deepEqual(s.players.filter(q=>q.keeper).map(q=>q.id),[next.id])
+  assert.equal(next.keeper.mode,'set')
+})
+
+test('an entering reserve replaces an eligible stand-in before an ordinary penalty', async () => {
+  const {substitute} = await import('../match/index.mjs')
+  const {s,p,kick,advance} = await emergencyPenalty(0,false,false)
+  assert.ok(substitute(s,1,'VGR-ves','VGR-cor',{dt,clubs,emit(){}}).ok)
+  kick(0,0.3,0.1)
+  while (s.tick<56 && !s.lastTouch.save) advance()
+  assert.equal(p.position,'DF')
+  assert.equal(p.red,false)
+  assert.equal(p.keeper,undefined)
+  assert.equal(s.lastTouch.playerId,'VGR-cor')
+  assert.equal(s.lastTouch.kind,'catch')
+  assert.equal(s.ball.heldBy,'VGR-cor')
+})
+
+test('a stale glove pose grants no contact after medical clearance or in a partial side', () => {
+  const s = fixture({x:-50.58,y:1.04,z:0.11})
+  const regular = s.players[0]
+  const defender = starter(0,1,-51,0,1)
+  const injury = {playerId:regular.id,clearedTick:null}
+  s.personnel = [{injuries:[injury]},{injuries:[]}]
+  s.players.push(defender)
+  const ctx = tick(s)
+  assert.deepEqual(ctx.contacts.map(c=>c.playerId),[defender.id])
+  assert.equal(regular.keeper,undefined)
+
+  // Change eligibility between the two planners, leaving the old pose intact.
+  injury.clearedTick = s.tick
+  ctx.contacts.length = 0
+  keeperContacts(s,ctx)
+  assert.deepEqual(ctx.contacts,[])
+  assert.deepEqual(tick(s).contacts.map(c=>c.playerId),[regular.id])
+  assert.equal(defender.keeper,undefined)
+  s.players = [defender]
+  assert.deepEqual(tick(s).contacts,[])
+  assert.equal(defender.keeper,undefined)
+})
+
+test('live stand-in catches and distributes a soft shot but uses no gloves on a direct back-pass', async () => {
+  const {matchFactory} = await import('../sim-qa/match.mjs')
+  const {launch,place,xyz} = await import('../sim-qa/support.mjs')
+  const make = await matchFactory(42)
+  for (const backPass of [false,true]) {
+    const {s,teams,tick} = make()
+    teams[1].find(q=>q.position==='GK').red = true
+    s.personnel[1].used = s.competition.subs
+    const p = place(teams[1].find(q=>q.id==='VGR-blu'),51,0)
+    launch(s,xyz(46,1,0),xyz(8,3,0))
+    s.lastTouch = {tick:0,t:1,pos:{...s.ball.pos},save:false,deliberate:true,
+      ...(backPass ? {playerId:'VGR-ves',team:1,kind:'pass'} : {playerId:'CBA-sar',team:0,kind:'shot'})}
+    while (s.tick<45 && !s.lastTouch.tick && s.phase==='live') tick()
+    assert.deepEqual(teams[1].filter(q=>q.keeper).map(q=>q.id),[p.id])
+    if (backPass) {
+      assert.equal(s.lastTouch.kind,'body')
+      assert.equal(s.ball.heldBy,null)
+      assert.ok(!s.events.some(e=>e.type==='save'))
+      continue
+    }
+    assert.equal(s.ball.heldBy,p.id)
+    assert.equal(s.lastTouch.kind,'catch')
+    const start = {...s.ball.pos}
+    tick(undefined,{action:'pass',edge:'release'})
+    assert.equal(s.lastTouch.kind,'throw')
+    assert.equal(s.lastTouch.playerId,p.id)
+    assert.deepEqual(s.lastTouch.pos,start)
+    assert.equal(s.ball.heldBy,null)
+    tick()
+    assert.equal(s.events.filter(e=>e.kind==='throw' && e.type==='kick').length,1)
+  }
+})

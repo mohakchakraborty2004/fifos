@@ -2413,7 +2413,7 @@ test('scoop, overhead catch, moving gather and low parry use the swept and held 
   for (const [weather,action,x,z,held,save] of [
     ['dry','shot',25,.3,.3,91], ['rain','chip',35,.85,.3,113],
     ['dry','chip',35,1.5,.45,97], ['dry','placed',35,2.7,.45,49],
-    ['dry','loft',40,2.7,.15,61], ['rain',null,35,1.45,0,44]
+    ['dry','loft',40,2.7,.15,61], ['rain',null,35,1.45,0,44], ['rain',null,35,-1.45,0,44]
   ]) for (const turn of action?[false,true]:[false]) {
     const {s,teams,tick}=make({weather})
     const p=place(teams[1].find(q=>q.position==='GK'),51,0)
@@ -2445,10 +2445,20 @@ test('scoop, overhead catch, moving gather and low parry use the swept and held 
             assert.equal(s.lastTouch.tick,i)
             assert.equal(s.lastTouch.playerId,p.id)
             assert.equal(s.lastTouch.kind,action?'catch':'parry')
-            for (const gap of gaps) {
-              impact=Math.max(impact,Math.abs(gap(vector().copy(s.lastTouch.pos))))
-              if (!action) rebound=Math.min(rebound,gap(centre))
-            }
+            // The ball can travel a radius before the next
+            // displayed frame. Compare the two poses at their own times.
+            const collision=vector().copy(s.lastTouch.pos)
+            const contact={...s,ball:{...s.ball,pos:{...s.lastTouch.pos}}}
+            const pose=()=>JOINTS.map(key=>m.joints[key].matrixWorld.toArray())
+            const endpoint=pose()
+            if (!action) for (const gap of gaps) rebound=Math.max(rebound,Math.abs(gap(centre)))
+            m.draw(contact,hz,{tickFraction:s.lastTouch.t,replay:hz===120})
+            for (const gap of gaps) impact=Math.max(impact,Math.abs(gap(collision)))
+            const hit=pose()
+            m.draw(contact,hz,{replay:hz===120})
+            assert.deepEqual(pose(),hit)
+            m.draw(s,hz,{tickFraction:1,replay:hz===120})
+            assert.deepEqual(pose(),endpoint)
           }
           if (action) {
             assert.equal(s.ball.heldBy,p.id)
@@ -2461,4 +2471,35 @@ test('scoop, overhead catch, moving gather and low parry use the swept and held 
   t.diagnostic('Peak mm for contact, gather, glove travel/tick and separate parry endpoint '+
     [impact,follow,step,rebound].map(v=>(v*1000).toFixed(2)))
   assert.ok(impact<.025 && follow<.025 && step<.26)
+  assert.ok(rebound<.01,'inside parry endpoint '+rebound)
+})
+
+test('a low central parry lets the rebound-side palm open on an outfield rig',()=>{
+  for (const team of [0,1]) for (const side of [-1,1]) {
+    const s=samples().live, sign=team ? -1 : 1
+    const p=s.players.find(q=>q.team===team && q.position==='DF')
+    const m=modelFor(p), gaps=surfaces(m.root).map(gloveSurface)
+    s.players=[p]
+    s.lastTouch=null
+    s.events=[]
+    s.phase='shootout'
+    s.restart=null
+    p.facing={x:sign,z:0}
+    p.pos={x:-52.5*sign,z:0}
+    p.vel={x:0,z:0}
+    const centre={x:p.pos.x+sign*.627,y:.11,z:0}
+    p.keeper={mode:'reach',sign,hand:{x:sign*.42,y:.125,z:0},
+      target:{x:p.pos.x+sign*.42,y:.11,z:0,t:.016}}
+    try {
+      s.ball.pos=centre
+      for (s.tick=1;s.tick<18;s.tick++) m.draw(s,60)
+      const t=.055
+      s.lastTouch={kind:'parry',playerId:p.id,team,tick:s.tick,t,pos:centre,save:true}
+      m.draw(s,60,{tickFraction:t})
+      for (const gap of gaps) assert.ok(Math.abs(gap(vector().copy(centre)))<.025)
+      s.ball.pos={x:centre.x+sign*.054,y:.129,z:side*.073}
+      m.draw(s,60,{tickFraction:1})
+      for (const gap of gaps) assert.ok(Math.abs(gap(vector().copy(s.ball.pos)))<.015)
+    } finally {m.dispose()}
+  }
 })

@@ -29,7 +29,7 @@ export function createGloves(THREE, root, joints) {
   let commitment = 0, flight = 0, travel = 0, struck = 0, recovery = 0
   const plant = new THREE.Vector3()
   let support, push, planted, stepping, launchWeight, launchFlight
-  const pose = { brace, aim, track, launch, fold, lift:0, hinge:0, flight:0, lean: 0, roll: 0, drop: 0 }
+  const pose = { restore, withdraw, brace, aim, track, launch, fold, lift:0, hinge:0, flight:0, lean: 0, roll: 0, drop: 0 }
 
   function track(p, point, yaw, held, save, throwing, age, blend, ball, tick, fraction, dt, stopped, choice, landing) {
     const g = p.keeper
@@ -187,6 +187,42 @@ export function createGloves(THREE, root, joints) {
       glove.y+=.104*smooth((glove.y-1.6)/.5)
     }
     return hands
+  }
+
+  // Yield only on low parries. Keep the impact orientation for
+  // same-tick retries and the following IK solve, including replay seeks.
+  const impactRotation = new THREE.Quaternion()
+  let yielding
+  function restore() {
+    if (yielding) yielding.quaternion.copy(impactRotation)
+    yielding = undefined
+  }
+
+  function withdraw(point,ball,elapsed) {
+    if (!touch || (!insideSave && !gathering)) return
+    const displacement = lead.subVectors(ball,point)
+    let side = near
+    if (gathering) {
+      // A low two-handed block opens only the palm on the rebound
+      // side. Do not follow the ball forwards as it leaves the body.
+      side = -goalSign*displacement.z
+      displacement.x = 0
+      displacement.y = clamp(displacement.y,0,Math.abs(side))
+    } else if (displacement.dot(normal) <= 0) return
+    if (!side) return
+    // A skidding rebound can travel back through the palm. Sweep the
+    // shoulder-to-contact ray with the observed ball, retaining elbow
+    // flexion and wrist orientation. Bound travel by C08's dive speed.
+    const arm = side > 0 ? joints.leftArm : joints.rightArm
+    axis.subVectors(hit,arm.getWorldPosition(elbow))
+    displacement.clampLength(0,7.5*elapsed)
+    direction.copy(axis).add(displacement)
+    q.setFromUnitVectors(axis.normalize(),direction.normalize())
+    yielding = arm
+    impactRotation.copy(arm.quaternion)
+    arm.parent.getWorldQuaternion(inverse)
+    q.multiply(inverse).premultiply(inverse.invert()).multiply(impactRotation)
+    arm.quaternion.rotateTowards(q,13*elapsed)
   }
 
   function brace(leg) {

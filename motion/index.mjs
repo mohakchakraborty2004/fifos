@@ -177,6 +177,7 @@ function createSolver(THREE, { root, joints }) {
    */
   function update(p, s, dt, tickFraction, poseTick) {
     if (disposed) return
+    gloves.restore()
     const distance = hypot(p.pos.x - root.position.x, p.pos.z - root.position.z)
     // A restart is awarded before C12 places its taker. Discard old
     // anchors on the explicit placement, even within the same phase.
@@ -273,6 +274,11 @@ function createSolver(THREE, { root, joints }) {
     previous.balance = p.balance
     previous.recovery = p.recovery
     sample(p, s, yawGoal, reset, tickFraction, advance)
+    if (contact?.kind === 'save' && contact.tick === s.tick && !s.ball.heldBy &&
+        s.lastTouch?.kind === 'parry' && s.lastTouch.playerId === p.id && s.lastTouch.tick === s.tick &&
+        Number.isFinite(tickFraction) && tickFraction > contact.fraction && tickFraction <= 1) {
+      gloves.withdraw(point,s.ball.pos,(tickFraction-contact.fraction)/HZ)
+    }
   }
 
   function displayOffset(s,fraction) {

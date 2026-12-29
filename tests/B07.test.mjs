@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { createLighting } from '../lighting/index.mjs'
+import { bakeBounce } from '../lighting/bounce.mjs'
 
-function rig(quality, floodlights, extensions) {
-  const scene = new THREE.Scene()
+function rig(quality, floodlights, extensions, scene = new THREE.Scene()) {
   const grass = new THREE.Mesh(new THREE.PlaneGeometry(116, 78))
   grass.rotation.x = -Math.PI / 2
   scene.add(grass)
@@ -74,8 +74,57 @@ test('linear HDR probe captures the banks and pitch bounce without painting lamp
   const light = grass.material.lightMap.image
   const sample = (x, y, c) => light.data[4 * (y * light.width + x) + c]
   assert.ok(sample(64, 23, 1) > sample(64, 56, 1))
-  assert.ok(sample(0, 40, 0) > sample(64, 40, 0))
   dispose()
+})
+
+test('a change in terrace vertex albedo reaches the correct probe direction and nearby turf', () => {
+  const scene = new THREE.Scene()
+  const geometry = new THREE.PlaneGeometry(30, 14)
+  const stand = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true }))
+  stand.position.set(-60, 7, 0)
+  stand.rotation.y = Math.PI / 2
+  scene.add(stand)
+
+  function measure(rgb) {
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute([...rgb, ...rgb, ...rgb, ...rgb], 3))
+    const { grass, dispose } = rig('high', [], undefined, scene)
+    const { data, width, height } = scene.environment.image
+    const light = grass.material.lightMap.image
+    const west = 4 * (width * (height / 2) + 1)
+    const field = x => [...light.data.slice(4 * (40 * light.width + x), 4 * (40 * light.width + x) + 3)]
+    const result = {
+      reflected: Array.from(data.slice(west, west + 3), THREE.DataUtils.fromHalfFloat),
+      home: field(0), centre: field(64), away: field(127)
+    }
+    dispose()
+    return result
+  }
+
+  const red = measure([1, 0, 0]), blue = measure([0, 0, 1])
+  assert.ok(red.reflected[0] > 0 && red.reflected[2] === 0)
+  assert.ok(blue.reflected[2] > 0 && blue.reflected[0] === 0)
+  assert.ok(red.home[0] > red.centre[0] && blue.home[2] > blue.centre[2])
+  assert.deepEqual(red.away, blue.away)
+  assert.deepEqual(red, measure([1, 0, 0]))
+})
+
+test('ground bounce decodes sRGB, scales with incident light and vanishes in darkness', () => {
+  const scene = new THREE.Scene()
+  const sky = new THREE.HemisphereLight(0xffffff, 0xffffff, 0)
+  const key = new THREE.DirectionalLight(0xffffff, Math.PI)
+  const fill = new THREE.DirectionalLight(0xffffff, 0)
+  const map = new THREE.DataTexture(new Uint8Array([128, 255, 0, 255]), 1, 1)
+  map.colorSpace = THREE.SRGBColorSpace
+  const turf = new THREE.MeshStandardMaterial({ map })
+  const sample = () => bakeBounce(THREE, scene, turf, sky, key, fill).incident(0, -1, 0)
+  const reflected = sample()
+  assert.ok(Math.abs(reflected.r - 0.21586) < 0.0001)
+  assert.equal(reflected.g, 1)
+  assert.equal(reflected.b, 0)
+  key.intensity *= 0.5
+  assert.equal(sample().g, 0.5)
+  key.intensity = 0
+  assert.deepEqual(sample().toArray(), [0, 0, 0])
 })
 
 test('relief stays under the paint, rain changes finish without rebuilding maps', () => {
@@ -304,6 +353,10 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
         const pmrem = renderer.properties.get(grass.material).envMap
         if (pmrem?.mapping !== T.CubeUVReflectionMapping || pmrem.type !== T.HalfFloatType) {
           throw new Error('No linear PMREM on the grass')
+        }
+        if (renderer.properties.get(player.material).envMap !== pmrem ||
+            renderer.properties.get(ball.material).envMap !== pmrem) {
+          throw new Error('Moving geometry did not receive the shared bounce probe')
         }
         const { textures, geometries } = renderer.info.memory
         camera.fov = 40

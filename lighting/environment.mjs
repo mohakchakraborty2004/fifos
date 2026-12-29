@@ -2,7 +2,7 @@ import { patch } from './noise.mjs'
 
 // Two panoramas share a sky. Only the lighting probe sees the stands, banks
 // and pitch below the roof. The background stays clear behind B08 geometry.
-export function createEnvironment(T, key, floodlights) {
+export function createEnvironment(T, key, floodlights, bounce) {
   const width = 512, height = width / 2
   const atmosphere = new Uint16Array(width * height * 4)
   const radiance = new Uint16Array(atmosphere.length)
@@ -33,17 +33,11 @@ export function createEnvironment(T, key, floodlights) {
       atmosphere[k + 2] = half(b)
       atmosphere[k + 3] = half(1)
 
-      // Approximate radiance incident at midfield. Green reflected light
-      // reaches downward-facing surfaces, cool terraces fill the horizon.
-      if (y < 0) {
-        r = 0.105
-        g = 0.26
-        b = 0.085
-      } else if (y < 14 * Math.max(Math.abs(x) / 58, Math.abs(z) / 40)) {
-        const seat = 0.04 * patch(48 * x, 48 * z)
-        r = 0.11 + seat
-        g = 0.15 + seat
-        b = 0.20 + seat
+      const reflected = bounce.incident(x, y, z)
+      if (reflected) {
+        r = reflected.r
+        g = reflected.g
+        b = reflected.b
       }
       for (const { ray, power } of banks) {
         const alignment = ray.x * x + ray.y * y + ray.z * z
@@ -74,22 +68,15 @@ export function createEnvironment(T, key, floodlights) {
   return { background: panorama(atmosphere), environment: panorama(radiance) }
 }
 
-// Approximate projected solid angle for a horizontal receiver facing an
-// infinitely wide vertical wall of height 14 m. This is a one-bounce bake.
-function stand(distance) {
-  return Math.PI / 2 * (1 - distance / Math.hypot(distance, 14))
-}
-
 /** Linear irradiance on the pitch. PlaneGeometry UVs run from +Z to -Z. */
-export function pitchIrradiance(T, floodlights) {
+export function pitchIrradiance(T, floodlights, bounce) {
   const width = 128, height = 80
   const pixels = new Uint8Array(width * height * 4)
   for (let j = 0, k = 0; j < height; j++) {
     const z = (0.5 - (j + 0.5) / height) * 68
     for (let i = 0; i < width; i++, k += 4) {
       const x = ((i + 0.5) / width - 0.5) * 105
-      const ends = stand(60 - x) + stand(60 + x)
-      const sides = stand(42 - z) + stand(42 + z)
+      const reflected = bounce.pitch(x, z)
       let lamps = 0
       for (const { position: p, direction: d } of floodlights) {
         const dx = x - p.x, dz = z - p.z
@@ -97,10 +84,10 @@ export function pitchIrradiance(T, floodlights) {
         const cosine = (dx * d.x - p.y * d.y + dz * d.z) / distance
         lamps += 110 * Math.max(0, cosine) ** 6 * p.y / distance ** 3
       }
-      // Copper end panels, cooler side terraces and broad white beam spill.
-      pixels[k] = 255 * Math.min(1, 0.24 * ends + 0.09 * sides + lamps * 0.9)
-      pixels[k + 1] = 255 * Math.min(1, 0.15 * ends + 0.16 * sides + lamps * 0.96)
-      pixels[k + 2] = 255 * Math.min(1, 0.10 * ends + 0.24 * sides + lamps)
+      // The bank beams are direct spill, separate from reflected irradiance.
+      pixels[k] = 255 * Math.min(1, reflected.r + lamps * 0.9)
+      pixels[k + 1] = 255 * Math.min(1, reflected.g + lamps * 0.96)
+      pixels[k + 2] = 255 * Math.min(1, reflected.b + lamps)
       pixels[k + 3] = 255
     }
   }

@@ -1,4 +1,5 @@
-import { createEnvironment } from './environment.mjs'
+import { bakeBounce } from './bounce.mjs'
+import { createEnvironment, pitchIrradiance } from './environment.mjs'
 import { createTurf } from './turf.mjs'
 
 const BALL_RADIUS = 0.11
@@ -96,7 +97,7 @@ export function createLighting(THREE, scene, { renderer, grass, quality, floodli
     shadows: shadowMap.enabled, type: shadowMap.type
   }
   const anisotropy = low ? 1 : Math.min(8, capabilities.getMaxAnisotropy() || 1)
-  const turf = createTurf(THREE, low, anisotropy, floodlights)
+  const turf = createTurf(THREE, low, anisotropy)
   const contact = contactShadow(THREE)
   const sky = new THREE.HemisphereLight(0xe4efff, 0xc3bca4, low ? 1.62 : 0.5)
   const fill = new THREE.DirectionalLight(0xe6efff, 0.62)
@@ -109,9 +110,11 @@ export function createLighting(THREE, scene, { renderer, grass, quality, floodli
   const ground = groundShadows(THREE, contact, key, low)
 
   const shadow = key.shadow
-  const panorama = low ? null : createEnvironment(THREE, key, floodlights)
-  let surface
-  if (panorama) {
+  let surface, panorama
+  if (!low) {
+    const bounce = bakeBounce(THREE, scene, turf, sky, key, fill)
+    panorama = createEnvironment(THREE, key, floodlights, bounce)
+    turf.lightMap = pitchIrradiance(THREE, floodlights, bounce)
     const { width, height } = original.geometry.parameters
     surface = new THREE.PlaneGeometry(width, height, 160, 104)
     grass.geometry = surface

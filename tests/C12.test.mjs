@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createMatch, stepMatch, recordInjury } from '../match/index.mjs'
+import { createMatch, stepMatch, recordInjury, substitute } from '../match/index.mjs'
 import { clubs } from '../roster/index.mjs'
 import { stepBall } from '../ball/index.mjs'
 import { evaluateFouls } from '../discipline/index.mjs'
@@ -392,6 +392,98 @@ test('penalty keeper moves along the line and cannot encroach, even on a dive',(
   stepBall(s,ctx)
   assert.equal(confirmRestart(s,ctx),true)
   assert.equal(s.lastRestart.dive,1)
+})
+
+function vacantGoal(team) {
+  const s = create({clubs:['CBA','VGR'],matchId:'replacement',seed:42})
+  s.lifecycle.started = true
+  s.phase = 'restart'
+  s.restart = {kind:'penalty',team,pos:{x:41.5*s.attack[team],z:0}}
+  s.players.find(p=>p.team!==team && p.position==='GK').red = true
+  return s
+}
+
+function bringOnKeeper(s) {
+  const team = 1-s.restart.team
+  const inId = team ? 'VGR-cor' : 'CBA-nor'
+  const outId = team ? 'VGR-ves' : 'CBA-ban'
+  assert.equal(substitute(s,team,outId,inId,{dt:1/60,clubs,emit(){}}).ok,true)
+  return inId
+}
+
+test('a reserve keeper catches the same penalty before or after a stand-in was prepared',()=>{
+  for (const team of [0,1]) for (const late of [false,true]) {
+    const s = vacantGoal(team)
+    const standIn = s.players.find(p=>p.team!==team && p.position==='DF')
+    if (!late) bringOnKeeper(s)
+    step(s)
+    if (late) {
+      assert.equal(s.restart.keeperId,standIn.id)
+      bringOnKeeper(s)
+    }
+    // The very next command may release the kick, with no idle setup tick.
+    const inputs = [null,null]
+    inputs[team] = {tick:s.tick+1,seq:1,matchId:s.matchId,move:zero(),aim:{x:0.6*s.attack[team],z:0.3},
+      action:'shot',edge:'release',held:0.1,sprint:false,shield:false,assist:0.5}
+    step(s,inputs)
+    const keeper = s.players.find(p=>p.team!==team && !p.red && p.position==='GK')
+    assert.equal(s.selected[1-team],keeper.id)
+    assert.deepEqual(keeper.pos,{x:52.5*s.attack[team],z:0})
+    assert.ok(standIn.pos.x*s.attack[team]<36 && dist(standIn.pos,s.lastRestart.pos)>=9.15)
+    while (s.phase==='live' && !s.lastTouch.save && s.tick<80) step(s)
+    assert.equal(s.lastTouch.kind,'catch')
+    assert.equal(s.lastTouch.playerId,keeper.id)
+    assert.deepEqual(s.score,[0,0])
+    assert.equal(s.events.filter(e=>e.type==='kick').length,1)
+  }
+})
+
+test('replacing a penalty stand-in clears only that keeper’s commitment once',()=>{
+  const s = vacantGoal(0)
+  let ctx = frame(s)
+  const r = s.restart
+  const {takerId,preparedTick} = r
+  input(s,ctx,'rush',{edge:'press',aim:{x:0,z:-1}},r.keeperId)
+  input(s,ctx,'shot',{edge:'hold',held:0.4})
+  executeRestart(s,ctx)
+  assert.equal(r.dive,-1)
+  assert.ok(r.keeperZ<0)
+  const charge = copy(r.charge)
+  const reserve = bringOnKeeper(s)
+  ctx = frame(s)
+  assert.equal(r.keeperId,reserve)
+  assert.equal(r.keeperZ,0)
+  assert.equal(r.dive,undefined)
+  assert.deepEqual(s.selected,[takerId,reserve])
+  assert.equal(r.takerId,takerId)
+  assert.equal(r.preparedTick,preparedTick)
+  assert.deepEqual(r.charge,charge)
+  input(s,ctx,'rush',{edge:'press',aim:{x:0,z:1}},reserve)
+  executeRestart(s,ctx)
+  const offset = r.keeperZ
+  assert.ok(offset>0)
+  ctx = frame(s)
+  assert.equal(r.keeperZ,offset)
+  assert.equal(r.dive,1)
+  assert.equal(s.events.filter(e=>e.type==='whistle').length,1)
+  input(s,ctx,'shot')
+  executeRestart(s,ctx)
+  stepBall(s,ctx)
+  assert.equal(confirmRestart(s,ctx),true)
+  assert.equal(s.lastRestart.dive,1)
+})
+
+test('a released penalty cannot move players or select a replacement',()=>{
+  const s = vacantGoal(0)
+  frame(s)
+  bringOnKeeper(s)
+  s.restart.released = true
+  const keeper = s.players.find(p=>p.id===s.restart.keeperId)
+  keeper.pos.x -= 1
+  const before = structuredClone([s.players,s.selected,s.restart])
+  const ctx = frame(s)
+  assert.equal(executeRestart(s,ctx),null)
+  assert.deepEqual([s.players,s.selected,s.restart],before)
 })
 
 // Sample both key-ups together, just as a keeper tapping a direction and

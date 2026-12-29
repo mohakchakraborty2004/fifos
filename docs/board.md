@@ -14,7 +14,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B02 | ball | 38c04db9 | B01 | verified | 743dcf7 panel rotation and 08249af shared flight, D02 strict and seek checks |
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
 | B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | f9d4187 accepted tactics only, 030c00b heartbeat, 1cf9f44 overlapping resume and paired history |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 0e31428 bounded movement, f9d4187 accepted tactics only, 030c00b heartbeat, 1cf9f44 overlapping resume and paired history |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 95f6ec6 with d072e4f tests, restored survivor and fresh invite through rematch |
 | B07 | lighting | 53fb93e0 | B01 | verified | 0458537 Pitchside shadows on both tiers, 4 m transition and Broadcast projection checked |
 | B08 | stadium | c860cc09 | B01–02 | verified | 6aa1582 supporter groups and reactions, connected nets, real goal tail seeks and kickoff reset |
@@ -31,8 +31,8 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C07 | tactics | 9fc7342a | C13 B03 C12 | verified | 82be763 nominated keeper included, AI shootout complete |
 | C08 | keeper | 5089bfa9 | B02–03 | verified | 0285072 tests on 2ca5090 receding rebound and real penalty checks |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
-| C10 | discipline | 8ec83ee6 | C05 B02 | verified | 81588cb outstanding sanctions at period end, 82ba626 D02 retake and delay |
-| C11 | referee | 06f101cc | B01–02 C09–10 | verified | c64c329 rulings and 3e2d8f2 slide and shot tests across period boundaries |
+| C10 | discipline | 8ec83ee6 | C05 B02 | verified | 7519fb0 header advantage, 81588cb outstanding sanctions at period end, 82ba626 D02 retake and delay |
+| C11 | referee | 06f101cc | B01–02 C09–10 | verified | 3e526a7 touch at first crossing, 3e2d8f2 slide and shot tests across period boundaries |
 | C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | b7908b0 shorter charge on both seats, consumed-command cases pass alongside 9e313a9 |
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
 | C14 | hud | f63ae291 | A03 B11 | verified | f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
@@ -321,3 +321,14 @@ C11 `3e2d8f2` repeats the four timings with power-shot and slide commands throug
 **Verification.** The [strict command](#runtime-acceptance) passed 816 checks with zero failures. Its 34 opt-ins comprised 15 integration, 14 D01 and 5 D05 tests. The first Chromium run passed 15/16 with one timeout. Reproducing the retry order showed that the late-welcome test itself held back `ALREADY_CONNECTED`, preventing the retry. Its observer now waits for that response to reach recovery and holds the successful welcome. The recovery file passed 8/8 on rerun with the original deadlines. Reload, rendering and replay passed 8/8, including both compact rematch votes within 1,291 ms. The separate D01 rooms, loading, quit, reload and grace checks passed 5/5 on the B05 correction. The longer network profiles were not rerun.
 
 The production-only install from the test ZIP contained both sim-qa helpers and passed 43/43 C11 and integration sanctions checks. The production server served the new import and its dependencies byte-for-byte. D05 passed 6/6 against this unpack, including manual and invite joins, two WebGL processes and the fallback with WebGL disabled.
+
+## Movement and referee review
+
+On `738f0ec`, pairs of samples caused a neutral braking tick between deliveries. A confirmed touch beyond the line could reverse a throw, and a headed shot followed by a turnover could recall advantage. The combined check passed 206/206 with `node --test tests/{integration-contacts,integration-movement,integration-sanctions,integration-penalties,integration-simulation,B05,B12,C10,C11,C13,C17}.test.mjs`.
+
+| Case | Check and result |
+|---|---|
+| Paired sprint | After seed 42's diagonal backward kickoff, VGR-ves covered 11.8645 m in 120 ticks with steady inputs. Paired delivery improved from 0.1134 m to 11.8645 m. The two-seat open-space test produced identical final states, with CBA-orl covering 13.1909 m and VGR-blu 12.6045 m. These are fixed-clock measurements. |
+| Control changes | B05 `0e31428` carries only movement and sprint for at most six missing ticks or 100 ms. Neutral, pause, disconnect and changed control clear it. Integration checks the selected player again after C13. Tests cover both seats, same-tick automatic changes, explicit switches, expiry, no repeated edges, wire rejection of invented fields and ACKs for consumed inputs only. |
+| Ball out | C11 `3e526a7` uses the last eligible touch at the first whole-ball exit. With a prior pass at 16 m/s toward either touchline from 34.04 m, the later receiver touched at 34.1498 m and tick fraction 0.4125. Both teams received the correct throw in all four cases. A separate real strike test compared both lines with and without a reachable defender. |
+| Header advantage | C10 `7519fb0` treats a confirmed header as a shot. The header test counted one shot, kept play live on the defender's recovery and issued one delayed caution at the throw. Same-tick and pending cases also check the beneficiary, contact order and recall when the attempt misses. |

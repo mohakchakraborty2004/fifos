@@ -1,8 +1,50 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {step} from '../integration/simulation.mjs'
+import {createMatch} from '../host/match.mjs'
+import {createLoop} from '../runtime/index.mjs'
+import {encodeSnapshot} from '../sync/index.mjs'
 import {matchFactory} from '../sim-qa/match.mjs'
 import {command,place,xy} from '../sim-qa/support.mjs'
+
+test('paired movement samples preserve both sprints and acknowledge only real inputs',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:100000})
+  const make = await matchFactory(42)
+  function run(batch) {
+    const {s,runner,marker} = make()
+    // Both players have open space and remain the nearest on their teams.
+    place(runner,-4,0).facing = xy(-1)
+    place(marker,4,0).facing = xy(1)
+    const ack = []
+    let loop
+    const host = createMatch({
+      config:{},simulation:{create:()=>s,step},codec:{encodeSnapshot},
+      seats:[{socket:1},{socket:2}],createLoop(options){return loop=createLoop(options)},
+      send(socket,packet) { ack[socket-1]=packet.ack },
+      changed:assert.fail,failed:assert.fail
+    })
+    for (let i=0;i<120;i++) {
+      if (i%batch===0) {
+        for (let seq=i+1;seq<=i+batch;seq++) for (const seat of [0,1]) {
+          host.input(seat,command(s,seat,{seq,tick:seq,move:xy(seat?1:-1),sprint:true}))
+        }
+      }
+      loop.advance(1/60)
+      t.mock.timers.tick(17)
+      assert.deepEqual(s.selected,[runner.id,marker.id])
+      if (s.tick%3===0) {
+        const consumed = Math.ceil(s.tick/batch)*batch
+        assert.deepEqual(ack,[consumed,consumed])
+      }
+    }
+    assert.deepEqual(s.events,[])
+    assert.ok(-runner.pos.x-4>11 && marker.pos.x-4>11)
+    t.diagnostic(`Batch ${batch}: home ${(-runner.pos.x-4).toFixed(4)} m, away ${(marker.pos.x-4).toFixed(4)} m`)
+    host.stop()
+    return s
+  }
+  assert.deepEqual(run(1),run(2))
+})
 
 test('only an unchanged live selection can use a movement gap, without affecting selection or actions',async()=>{
   const make = await matchFactory(42)

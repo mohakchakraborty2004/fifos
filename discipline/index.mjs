@@ -23,7 +23,7 @@ import { handling, restartDelay } from './handling.mjs'
  */
 
 const WINDOW_SECONDS = 2
-const SHOTS = new Set(['shot', 'placed', 'power', 'chip', 'volley'])
+const SHOTS = new Set(['shot', 'placed', 'power', 'chip', 'volley', 'header'])
 
 /** Include cautions awaiting the next stoppage in the second-caution test.
  * @param {Match} s @param {Card[]} cards @returns {Card[]} */

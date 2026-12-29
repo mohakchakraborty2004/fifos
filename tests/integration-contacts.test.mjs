@@ -318,3 +318,60 @@ test('keeper intercept targets survive two-seat replication and a goal replay se
   assert.deepEqual(replay.sample(at(targetFrame.tick)),targetFrame)
   replay.dispose()
 })
+
+test('a late receiver cannot reverse a throw on either touchline',async()=>{
+  const make = await matchFactory(42)
+  for (const sign of [-1,1]) for (const team of [0,1]) {
+    for (const distance of [36,34.9]) {
+      const {s,runner,marker,tick} = make()
+      const [passer,receiver] = team ? [marker,runner] : [runner,marker]
+      place(passer,0,33.2*sign).facing = xy(0,sign)
+      place(receiver,0,distance*sign).facing = xy(0,-sign)
+      launch(s,xyz(0,radius,33.8*sign))
+      const pass = {action:'pass',edge:'release',held:.6,aim:xy(0,sign)}
+      tick(team ? null : pass,team ? pass : null)
+      assert.equal(s.lastTouch.kind,'pass')
+      assert.equal(s.lastTouch.team,team)
+      assert.ok(Math.abs(s.ball.pos.z)<34.11)
+      tick()
+      if (distance===34.9) {
+        assert.equal(s.lastTouch.playerId,receiver.id)
+        assert.ok(Math.abs(s.lastTouch.pos.z)>34.11)
+      } else assert.equal(s.lastTouch.playerId,passer.id)
+      assert.equal(s.phase,'stoppage')
+      assert.equal(s.restart.kind,'throw')
+      assert.equal(s.restart.team,1-team)
+      assert.equal(s.restart.pos.z,34*sign)
+      assert.equal(s.events.filter(e=>e.type==='whistle').length,1)
+    }
+  }
+})
+
+test('a confirmed header completes advantage and keeps the delayed caution for the next stop',async()=>{
+  const {s,runner,marker,tick,context,adjudicate} = (await matchFactory(42))()
+  place(runner,0,0)
+  place(marker,-2,0)
+  s.possession = 0
+  const ctx = context()
+  ctx.evidence.push({type:'challenge',playerId:marker.id,team:1,victimId:runner.id,
+    pos:xy(),t:.35,ballFirst:false,speed:3,force:.35,reckless:true})
+  assert.equal(adjudicate(ctx).type,'advantage')
+  launch(s,xyz(.45,1.9,0),xyz(-1,-1,0))
+  tick({action:'header',edge:'release',held:.3})
+  assert.equal(s.lastTouch.kind,'header')
+  assert.equal(s.stats[0].shots,1)
+  // Place the loose ball within reach of the defender for a real turnover.
+  launch(s,xyz(-2.6,radius,0))
+  tick(undefined,{move:xy(-1)})
+  assert.equal(s.lastTouch.team,1)
+  assert.equal(s.phase,'live')
+  assert.equal(s.possession,1)
+  assert.equal(marker.yellow,0)
+  launch(s,xyz(0,radius,34.04),xyz(0,0,16))
+  tick()
+  assert.equal(s.restart.kind,'throw')
+  assert.equal(s.restart.team,0)
+  assert.equal(marker.yellow,1)
+  assert.equal(s.stats[1].yellowCards,1)
+  assert.equal(s.events.filter(e=>e.type==='card').length,1)
+})

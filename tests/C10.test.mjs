@@ -789,3 +789,84 @@ test('one and 180 ticks before half or full time, B12 records the deferred booki
       assert.equal(settlePeriodSanctions(s, null, ctx), null)
     }
   })
+
+test('only a beneficiary header at or after the foul can realize same-tick advantage', () => {
+  const foul = challenge({ reckless: true, t: 0.4 })
+  for (const header of [touch('A', 'header', 0.39), touch('B', 'header', 0.7)]) {
+    const s = match({ possession: 1 })
+    assert.equal(tick(s, [foul], [header]).type, 'restart')
+    assert.equal(s.advantage, null)
+  }
+  for (const t of [foul.t, 0.6]) {
+    const s = match({ possession: 1 })
+    const d = tick(s, [foul], [touch('A', 'header', t), touch('K', 'catch', 0.8)])
+    assert.equal(d.type, 'advantage')
+    assert.equal(s.advantage.shot, true)
+    assert.equal(tick(s), null)
+  }
+})
+
+test('pending advantage still recalls for an opponent header, a miss or a header after another foul', () => {
+  const laterFoul = challenge({ team: 0, playerId: 'A', victimId: 'B', t: 0.5 })
+  for (const [evidence, touches] of [
+    [[], [touch('B', 'header', 0.2)]],
+    [[], []],
+    [[laterFoul], [touch('A', 'header', 0.6)]]
+  ]) {
+    const s = match({ possession: 0 })
+    assert.equal(tick(s, [challenge({ reckless: true })]).type, 'advantage')
+    s.possession = 1
+    const recall = tick(s, evidence, touches)
+    assert.equal(recall.reason, 'advantage recalled')
+    assert.deepEqual(colors(recall), ['yellow'])
+    assert.equal(settlePeriodSanctions(s, null, {}), null)
+  }
+})
+
+for (const pending of [false, true]) {
+  test(`C11 honors a confirmed header during ${pending ? 'pending' : 'same-tick'} advantage and books once`,
+    requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+      const { matchFactory } = await import('../sim-qa/match.mjs')
+      const { place, launch, xy, xyz } = await import('../sim-qa/support.mjs')
+      const { updatePossession } = await import('../dribble/index.mjs')
+      const { s, runner, marker, tick, context, adjudicate, stepBall } = (await matchFactory(20260011))()
+      place(runner, -24, 0).facing = xy(1)
+      place(marker, -25, 0).facing = xy(1)
+      if (pending) {
+        s.possession = runner.team
+        const ctx = context()
+        ctx.evidence.push(challenge({ playerId: marker.id, victimId: runner.id, pos: runner.pos, reckless: true }))
+        assert.equal(adjudicate(ctx).type, 'advantage')
+      }
+      launch(s, xyz(-23.7, 1.96))
+      tick({ action: 'header', edge: 'release', held: 0.4, aim: xy(1) },
+        pending ? null : { action: 'slide', edge: 'press', aim: xy(1) })
+      assert.equal(s.lastTouch.kind, 'header')
+      assert.equal(s.lastTouch.playerId, runner.id)
+      assert.ok(s.events.some(e => e.type === 'kick' && e.kind === 'header'))
+      assert.equal(s.phase, 'live')
+      assert.equal(s.stats[0].shots, 1)
+
+      // A save after the attempt must not recall the original free kick.
+      const keeper = s.players.find(p => p.team === 1 && p.position === 'GK')
+      place(keeper, 48, 0)
+      launch(s, xyz(47.8, 1), xyz(12))
+      const save = context()
+      save.contacts.push({ id: 'save', playerId: keeper.id, team: keeper.team, kind: 'catch',
+        t: 0, pos: xyz(48, 1), vel: xyz(), radius: 0.12 })
+      stepBall(s, save)
+      updatePossession(s, save)
+      assert.equal(s.possession, 1)
+      assert.equal(adjudicate(save), null)
+      assert.equal(marker.yellow, 0)
+      assert.equal(s.advantage.shot, true)
+
+      s.clock = 2700 - save.dt * 2700 / s.settings.halfSeconds
+      tick()
+      assert.equal(s.phase, 'halftime')
+      assert.equal(marker.yellow, 1)
+      assert.equal(s.stats[1].yellowCards, 1)
+      assert.equal(s.events.filter(e => e.type === 'card').length, 1)
+      assert.equal(settlePeriodSanctions(s, null, save), null)
+    })
+}

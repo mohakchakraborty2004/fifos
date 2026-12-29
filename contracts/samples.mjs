@@ -1,3 +1,4 @@
+// @ts-check
 import { DEFAULT_SETTINGS, PROTOCOL_VERSION as v, RECONNECT_MS } from './index.mjs'
 import { clubs, rosterVersion } from '../roster/index.mjs'
 
@@ -11,10 +12,12 @@ function examplePlayers() {
     const sign = team === 0 ? 1 : -1
     const club = clubs[team]
     return club.xi.map((id, i) => {
-      const { position, role, number, attributes } = club.players.find(p => p.id === id)
+      const player = club.players.find(p => p.id === id)
+      if (!player) throw new Error('Missing fixture player ' + id)
+      const { position, role, number, attributes } = player
       const [x,z] = anchors[i]
       const pos = { x: sign*x, z }
-      return { id, team, position, role, number, attributes: {...attributes}, pos,
+      return { id, team, position, role, number, attributes: /** @type {import('./index.mjs').Attributes} */ ({...attributes}), pos,
         home: {...pos}, vel: {x:0,z:0}, facing: {x:sign,z:0}, stamina:1, balance:1,
         stride:0, recovery:0, yellow:0, red:false }
     })
@@ -25,9 +28,12 @@ export function samples() {
   const matchId = 'sample-1'
   const serverTime = 1800000000000
   const settings = { ...DEFAULT_SETTINGS }
+  /** @type {(nickname:string,clubId:string)=>import('./index.mjs').Seat} */
   const seat = (nickname,clubId) => ({nickname,connected:true,clubId,ready:true,loaded:false})
+  const home = seat('Ada','CBA')
+  const away = seat('Paz','VGR')
   /** @type {import('./index.mjs').Room} */
-  const room = {code:'K6M9QX', seats:[seat('Ada','CBA'),seat('Paz','VGR')], settings, phase:'lobby'}
+  const room = {code:'K6M9QX', seats:[home,away], settings, phase:'lobby'}
   /** @type {import('./index.mjs').State} */
   const live = {
     matchId, seed:42, tick:600, phase:'live', period:1, clock:10, added:0,
@@ -63,7 +69,7 @@ export function samples() {
     {v,type:'disconnect',seat:1,until:serverTime+RECONNECT_MS},
     {v,type:'resume',token:'sample-only'},
     {v,type:'welcome',seat:1,token:'sample-fresh',room:{...room,matchId,phase:'live',
-      seats:[{...room.seats[0],loaded:true},{...room.seats[1],loaded:true}]}},
+      seats:[{...home,loaded:true},{...away,loaded:true}]}},
     {v,type:'snapshot',state:live,ack:3,serverTime:serverTime+500}
   ]
   return {lobby,load,live,command,goal,restart,reconnect}

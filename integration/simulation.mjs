@@ -1,0 +1,142 @@
+import { voteSkip } from '../replay/index.mjs'
+import { DT, TICK_HZ } from '../contracts/index.mjs'
+import { clubs } from '../roster/index.mjs'
+import { applyLineups, applyTactics } from '../lineup/index.mjs'
+import { createMatch, stepMatch, substitute, endGoalHold } from '../match/index.mjs'
+import { prepareRestart, executeRestart, confirmRestart } from '../restarts/index.mjs'
+import { selectPlayers } from '../selection/index.mjs'
+import { planAI } from '../tactics/index.mjs'
+import { planKeepers, keeperContacts } from '../keeper/index.mjs'
+import { movePlayer } from '../movement/index.mjs'
+import { planStrikes } from '../strike/index.mjs'
+import { planDuels } from '../duels/index.mjs'
+import { planTouches, updatePossession } from '../dribble/index.mjs'
+import { stepBall } from '../ball/index.mjs'
+import { evaluateOffside } from '../offside/index.mjs'
+import { evaluateFouls } from '../discipline/index.mjs'
+import { decide } from '../referee/index.mjs'
+
+const sides = [0,1]
+
+// Each tick has a private random stream, independent of other matches and rendering.
+function context(s) {
+  let n = (s.seed ^ Math.imul(s.tick, 0x9e3779b1)) >>> 0
+  return {
+    dt: DT, clubs, substitute, disciplineEnabled:true, commands: Object.create(null),
+    contacts: [], touches: [], evidence: [], path: [], prevBall: {...s.ball.pos},
+    rng() {
+      n = (Math.imul(n, 1664525) + 1013904223) >>> 0
+      return n / 4294967296
+    },
+    emit(type, data = {}) {
+      const event = {...structuredClone(data), type, tick:s.tick, id:s.matchId+':'+(++s.eventSeq)}
+      s.events.push(event)
+      if (s.events.length > 64) s.events.shift()
+      return event
+    }
+  }
+}
+
+/** Build only from public settings and roster IDs. B05 retains session data. */
+export function create({matchId, seed, settings, clubs:ids, room, lineups}) {
+  const teams = ids.map(id => clubs.find(c => c.id === id))
+  if (teams.length !== 2 || !teams.every(Boolean) || teams[0] === teams[1]) {
+    throw new RangeError('Choose two different registered clubs')
+  }
+  const s = createMatch({matchId, seed, settings, clubs:ids})
+  s.eventSeq = 0
+  const seats = teams.map((club, team) => {
+    for (const id of club.xi) {
+      // C17 supplies the actual position, ratings and formation anchors below.
+      s.players.push({id, team, vel:{x:0,z:0}, facing:{x:s.attack[team],z:0},
+        stamina:1, balance:1, stride:0, recovery:0, yellow:0, red:false})
+    }
+    s.selected[team] = club.xi[9]
+    s.nextSelected[team] = club.xi[8]
+    const lineup = (room ? room.seats[team]?.lineup : lineups?.[team]) ??
+      {xi:club.xi, formation:club.formation, width:club.tactics.width}
+    return {clubId:club.id, lineup}
+  })
+  const applied = applyLineups(s, {seats}, {clubs})
+  if (!applied.ok) throw new RangeError(applied.reason)
+  s.phase = 'countdown'
+  s.countdown = 3
+  return s
+}
+
+function route(s, inputs, connected, ctx) {
+  const previous = [...s.selected]
+  const active = sides.map(i => connected[i] && inputs[i]?.matchId === s.matchId ? inputs[i] : null)
+  selectPlayers(s, active, ctx)
+  for (const team of sides) {
+    if (s.restart?.keeperId && team !== s.restart.team) s.selected[team] = s.restart.keeperId
+    const id = s.selected[team]
+    if (id !== previous[team] || !connected[team]) {
+      const old = s.players.find(p => p.id === previous[team])
+      if (old) delete old.pendingStrike
+    }
+    if (!connected[team] || !id) continue
+    // B05 validates wire tick and sequence. Apply the accepted edge on its consumption tick.
+    ctx.commands[id] = active[team] ? {...active[team], tick:s.tick} : {
+      matchId:s.matchId,tick:s.tick,seq:0,move:{x:0,z:0},aim:{x:0,z:0},action:'none',
+      edge:'hold',held:0,sprint:false,shield:false,assist:0.5
+    }
+  }
+}
+
+function play(s, inputs, connected, ctx) {
+  prepareRestart(s,ctx)
+  route(s,inputs,connected,ctx)
+  planAI(s,ctx)
+  planKeepers(s,ctx)
+  for (const p of s.players) if (!p.red) movePlayer(p,ctx.commands[p.id],ctx)
+  executeRestart(s,ctx)
+  keeperContacts(s,ctx)
+  // C12 owns all dead-ball deliveries. A shootout never allows a second strike.
+  if (s.phase === 'live') {
+    planStrikes(s,ctx)
+    planDuels(s,ctx)
+    planTouches(s,ctx)
+  }
+  stepBall(s,ctx)
+  confirmRestart(s,ctx)
+  updatePossession(s,ctx)
+}
+
+/** Advance one 60 Hz tick in place. Null means idle for a connected seat. */
+export function step(s, inputs = [null,null], connected = [true,true]) {
+  if (s.phase === 'fulltime') return
+  s.tick++
+  if (s.phase === 'countdown') {
+    s.countdown = Math.max(0, 3 - s.tick / TICK_HZ)
+    if (!s.countdown) s.phase = 'kickoff'
+    return
+  }
+  const ctx = context(s)
+  const period = s.period
+  if (['live','kickoff','restart','shootout'].includes(s.phase)) play(s,inputs,connected,ctx)
+  else if (s.phase === 'goal') stepBall(s,ctx) // The shot can still reach the net.
+  const offside = evaluateOffside(s,ctx)
+  const foul = evaluateFouls(s,ctx)
+  const ruling = decide(s,ctx,offside,foul)
+  stepMatch(s,ruling,ctx)
+  if (s.period !== period) {
+    for (const p of s.players) {
+      p.home = {x:-p.home.x,z:-p.home.z}
+      p.pos = {...p.home}
+      p.vel = {x:0,z:0}
+      p.facing = {x:s.attack[p.team],z:0}
+    }
+  }
+  if (s.phase !== 'live') for (const p of s.players) delete p.pendingStrike
+}
+
+export function lobbyMessage(room,seat,msg) {
+  return applyTactics(room,seat,msg,{clubs})
+}
+
+export function message(s,seat,msg) {
+  if (msg.type === 'tactics') return applyTactics(s,seat,msg,context(s))
+  if (msg.type === 'skip' && voteSkip(s,seat)) return endGoalHold(s)
+  return {ok:false,reason:'unsupported'}
+}

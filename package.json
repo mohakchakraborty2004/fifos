@@ -3,10 +3,13 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "test": "node --test",
-    "test:integration": "node --test tests/integration*.test.mjs"
+    "test:integration": "node --test tests/integration*.test.mjs",
+    "start": "node server.mjs"
   },
   "dependencies": {
     "three": "0.180.0",

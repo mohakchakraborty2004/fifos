@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * FIFOS 1.0. Shared browser/server vocabulary. Plain JSON except for Context.
  * Metres from centre, seconds, +Y up, +Z near camera, +X home attack H1.

@@ -23,9 +23,9 @@ function setup(t, options = {}, wss = new EventEmitter()) {
       const { room, ...match } = config
       return { ...samples().live, ...match, tick: 0, clock: 0 }
     },
-    step(state, inputs, connected) {
+    step(state, inputs, connected, carry) {
       state.tick++
-      steps.push({ state, inputs, connected })
+      steps.push({ state, inputs, connected, carry })
       for (const [seat, command] of inputs.entries()) {
         if (command) state.players[seat * 11].pos.x += command.move.x
       }
@@ -1134,6 +1134,147 @@ test('coalescing keeps the newest values, cancel, neutral and distinct same-acti
   assert.deepEqual(steps.map(s => s.inputs[0]), [...expected.map(m => m.command), null])
   assert.equal(a.last('delta').ack, next.command.seq)
   assert.ok(steps.every(s => s.inputs[1] === null))
+})
+
+test('seed 42: paired and steady delivery produce the same 120-tick away sprint', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+  const { pair, loops, simulation } = setup(t)
+  let state
+  Object.assign(simulation, integrated)
+  simulation.create = config => {
+    state = integrated.create({ ...config, seed: 42 })
+    return state
+  }
+  function run(batch) {
+    const { a, b, load } = pair()
+    const matchId = load()
+    const loop = loops.at(-1)
+    loop.advance(3)
+    a.post('input', input(matchId, { tick: 181, action: 'pass', edge: 'release',
+      held: 0.75, aim: { x: -1, z: -1 }, move: { x: 0, z: 0 } }))
+    loop.advance(1 / 60)
+    assert.equal(state.phase, 'live')
+    assert.equal(state.selected[1], 'VGR-ves')
+    const player = state.players.find(p => p.id === state.selected[1])
+    const start = { ...player.pos }
+    for (let i = 0; i < 120; i += batch) {
+      for (let n = 1; n <= batch; n++) {
+        b.post('input', input(matchId, { tick: 181 + i + n, seq: i + n, action: 'none',
+          edge: 'hold', held: 0, move: { x: -1, z: 0 }, aim: { x: -1, z: 0 }, sprint: true }))
+      }
+      loop.advance(batch / 60)
+      t.mock.timers.tick(Math.round((i + batch) * 1000 / 60) - Math.round(i * 1000 / 60))
+    }
+    assert.equal(b.last('error'), undefined)
+    assert.equal(state.events.filter(e => e.type === 'kick').length, 1)
+    return Math.hypot(player.pos.x - start.x, player.pos.z - start.z)
+  }
+  const steady = run(1), paired = run(2)
+  t.diagnostic(`VGR-ves sprint: steady ${steady.toFixed(4)} m, paired ${paired.toFixed(4)} m`)
+  assert.ok(steady > 11)
+  assert.equal(paired, steady)
+})
+
+test('carry has only movement and sprint, expires at six gaps or 100 ms and never acknowledges an action', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+  const { pair, loops, steps } = setup(t)
+  const { a, b, load } = pair()
+  const matchId = load()
+  const [home, away] = a.last('snapshot').state.selected
+  const move = { x: -0.5, z: 0.25 }
+  const shot = input(matchId, { seq: 5, action: 'power', edge: 'release', held: 0.8, move, shield: true, sprint: true })
+  const tackle = input(matchId, { seq: 8, action: 'tackle', edge: 'press', move, sprint: false })
+  for (const field of [{ heldFor: away }, { carry: { playerId: away, move, sprint: true } }]) {
+    assert.equal(a.post('input', input(matchId, field)).code, 'INVALID_INPUT')
+  }
+  a.post('input', shot)
+  b.post('input', tackle)
+  const advance = ticks => loops[0].advance(ticks / 60)
+  advance(1)
+  assert.deepEqual(steps[0].inputs, [shot.command, tackle.command])
+  assert.deepEqual(steps[0].carry, [null, null])
+  advance(6)
+  for (const step of steps.slice(1)) {
+    assert.deepEqual(step.inputs, [null, null])
+    assert.deepEqual(step.carry, [{ playerId: home, move, sprint: true }, { playerId: away, move, sprint: false }])
+  }
+  assert.deepEqual([a.last('delta').ack, b.last('delta').ack], [5, 8])
+  advance(1)
+  assert.deepEqual(steps.at(-1).carry, [null, null])
+
+  // A delayed but legal sample starts its window at consumption. Rejected
+  // retries and gap ticks cannot extend the window.
+  const delayed = input(matchId, { seq: 6, tick: 2, action: 'none', edge: 'hold', held: 0, move, sprint: true })
+  a.post('input', delayed)
+  t.mock.timers.tick(150)
+  advance(1)
+  t.mock.timers.tick(99)
+  assert.equal(a.post('input', delayed).code, 'STALE_SEQ')
+  advance(1)
+  assert.deepEqual(steps.at(-1).carry[0], { playerId: home, move, sprint: true })
+  t.mock.timers.tick(1)
+  advance(2)
+  assert.deepEqual(steps.at(-1).carry, [null, null])
+  assert.equal(steps.at(-2).carry[0], null)
+  assert.equal(a.last('delta').ack, 6)
+  assert.doesNotMatch(JSON.stringify(a.received), /"carry"|"heldFor"/)
+})
+
+test('a change of player, possession, holder, last-touch team, restart or period retires carried movement', t => {
+  const { pair, loops, steps, simulation } = setup(t)
+  const { a, load } = pair()
+  const cmd = controls(load())
+  const tick = () => loops[0].advance(1 / 60)
+  const step = simulation.step
+  for (const change of [
+    { selected: [clubs[0].xi[1], clubs[1].xi[9]] }, { possession: 1 }, { ball: { heldBy: clubs[0].xi[0] } },
+    { lastTouch: { team: 1 } }, { restart: { kind: 'drop' } }, { phase: 'stoppage' }, { period: 2 }
+  ]) {
+    // The change happens inside the step consuming the real movement.
+    let previous
+    simulation.step = (s, ...args) => {
+      step(s, ...args)
+      previous = Object.fromEntries(Object.keys(change).map(key => [key, s[key]]))
+      Object.assign(s, change)
+    }
+    a.post('input', cmd('none', 'hold', 0, { move: { x: 1, z: 0 } }))
+    tick()
+    simulation.step = step
+    tick()
+    assert.deepEqual(steps.at(-1).carry, [null, null])
+    Object.assign(steps.at(-1).state, previous)
+    tick()
+    assert.deepEqual(steps.at(-1).carry, [null, null])
+  }
+})
+
+test('neutral, pause and immediate reconnect each retire movement before another step', t => {
+  const { pair, loops, steps, connect } = setup(t)
+  const { a, b, load } = pair()
+  const cmd = controls(load())
+  const run = () => a.post('input', cmd('none', 'hold', 0, { move: { x: 1, z: 0 }, sprint: true }))
+  const tick = () => loops[0].advance(1 / 60)
+  run()
+  tick()
+  a.post('input', cmd())
+  tick()
+  tick()
+  assert.deepEqual(steps.at(-1).carry, [null, null])
+  run()
+  tick()
+  a.post('pause')
+  b.post('pause')
+  a.post('pause')
+  tick()
+  assert.deepEqual(steps.at(-1).carry, [null, null])
+  run()
+  tick()
+  a.close()
+  const resumed = connect()
+  resumed.post('resume', { token: a.last('welcome').token })
+  tick()
+  assert.deepEqual(steps.at(-1).connected, [true, true])
+  assert.deepEqual(steps.at(-1).carry, [null, null])
 })
 
 test('a fresh page keeps the restored sequence across a pong and a delta with an unchanged ACK', t => {

@@ -4,10 +4,12 @@ const QUEUE_LIMIT = 8
 const BURST = 10
 const RAW_BURST = BURST + QUEUE_LIMIT
 const MAX_BORROW = 2
+const CARRY_TICKS = 6
+const CARRY_MS = 100
 
 function controls() {
   return {
-    seq: -1, tick: 0, ack: -1, revision: 0, pending: [], previous: null,
+    seq: -1, tick: 0, ack: -1, revision: 0, pending: [], previous: null, motion: null,
     limit: limiter(60, BURST),
     credit: RAW_BURST, refilledAt: Date.now(), replaced: 0
   }
@@ -86,8 +88,37 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
     return command
   }
 
+  // Only movement survives a brief gap. Keep it separate from the input
+  // stream so selection, action planning and ACKs see only real samples.
+  function movement(stream, side, command, now) {
+    const playerId = state.selected[side]
+    if (!seats[side]?.socket || !playerId || state.phase !== 'live' || state.restart) {
+      stream.motion = null
+      return null
+    }
+    if (command) {
+      const { move, sprint } = command
+      stream.motion = move.x || move.z ? {
+        playerId, move: { ...move }, sprint, tick: state.tick, time: now,
+        period: state.period, possession: state.possession, heldBy: state.ball.heldBy,
+        lastTeam: state.lastTouch?.team
+      } : null
+      return null
+    }
+    const m = stream.motion
+    if (!m) return null
+    if (state.tick - m.tick > CARRY_TICKS || now - m.time >= CARRY_MS || now < m.time ||
+        playerId !== m.playerId || state.period !== m.period || state.possession !== m.possession ||
+        state.ball.heldBy !== m.heldBy || state.lastTouch?.team !== m.lastTeam) {
+      stream.motion = null
+      return null
+    }
+    return { playerId, move: { ...m.move }, sprint: m.sprint }
+  }
+
   function clear(side) {
     streams[side].pending.length = 0
+    streams[side].motion = null
     streams[side].replaced = 0
     streams[side].previous = null
   }
@@ -145,8 +176,10 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
       const score = state.score.slice()
       const inputs = streams.map(consume)
       const connected = seats.map(player => Boolean(player?.socket))
+      const now = Date.now()
+      const carry = streams.map((stream, side) => movement(stream, side, inputs[side], now))
       const start = onStepMs && performance.now()
-      simulation.step(state, inputs, connected)
+      simulation.step(state, inputs, connected, carry)
       if (onStepMs) onStepMs(performance.now() - start)
       publish(phase, period, score, true)
     } catch {

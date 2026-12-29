@@ -167,9 +167,13 @@ export function evaluateFouls(state, ctx) {
     const expired = (s.tick - pending.tick - pending.t + 1) * ctx.dt >= WINDOW_SECONDS
     const lost = s.possession === 1 - pending.team || (expired && s.possession === null)
     if (!pending.shot && lost && (!foul || foul.decision.team !== pending.team)) {
-      // The recall is now, not at the fractional time of the original contact.
+      // The original restart stands. At the whistle only independent misconduct
+      // survives, since the new challenge cannot deny an attack already stopped.
       const original = pending.decision
-      return stop(s, m, { ...original, t: 0, reason: 'advantage recalled',
+      const simultaneous = foul?.decision.t === 0 ? foul.delayed : null
+      const cards = simultaneous && simultaneous.reason !== 'DOGSO'
+        ? [...original.cards, simultaneous] : original.cards
+      return stop(s, m, { ...original, cards, t: 0, reason: 'advantage recalled',
         offenceReason: original.reason, offenceTick: pending.tick })
     }
     if (expired || foul) played(s, m, pending)
@@ -186,10 +190,10 @@ export function evaluateFouls(state, ctx) {
 
 /** @typedef {(Decision & {penaltyComplete?:boolean}) | {type:'miss',team:Team,t?:number,cards?:Card[]}} Ruling */
 
-/** @param {Ruling} ruling */
-function resolvesPlay(ruling) {
+/** @param {Ruling} ruling @param {boolean} [atBoundary] */
+function resolvesPlay(ruling, atBoundary) {
   return ruling.type === 'goal' || ruling.type === 'restart' || ruling.type === 'miss' ||
-    (ruling.type === 'card' && ruling.restart) || ruling.penaltyComplete
+    (ruling.type === 'card' && ruling.restart) || (atBoundary && ruling.penaltyComplete)
 }
 
 /**
@@ -199,7 +203,9 @@ function resolvesPlay(ruling) {
  * @param {State} state @param {D} ruling @param {Context} ctx @returns {D}
  */
 export function finalizeSanctions(state, ruling, ctx) {
-  if (!ruling || !resolvesPlay(ruling)) return ruling
+  // A penalty can finish in live play. B12 settles a newly reached boundary
+  // itself, even when the extension has only been projected for this tick.
+  if (!ruling || !resolvesPlay(ruling, state.penaltyExtended)) return ruling
   return /** @type {D} */ (settlePeriodSanctions(state, ruling, ctx))
 }
 
@@ -213,7 +219,7 @@ export function settlePeriodSanctions(state, ruling, ctx) {
   const s = /** @type {Match} */ (state)
   const m = s.discipline
   if (!m) return ruling
-  const until = ruling && resolvesPlay(ruling) ? ruling.t ?? 1 : 1
+  const until = ruling && resolvesPlay(ruling, true) ? ruling.t ?? 1 : 1
   if (m.submitted && until < m.submitted.t - 1e-12) m.cards.push(...m.submitted.cards)
   delete m.submitted
   const pending = s.advantage

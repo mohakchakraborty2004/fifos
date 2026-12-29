@@ -1,7 +1,7 @@
 import {Triangle,Vector3} from 'three'
 import {createPractice} from '../integration/practice.mjs'
 import {playOpening} from './opening.mjs'
-import {createViews} from './skins.mjs'
+import {createViews,measureSurface} from './skins.mjs'
 import {check,dt,radius} from './support.mjs'
 
 // B10 binds the boot to Foot and Toe, laces to Foot alone, and socks to
@@ -108,8 +108,9 @@ function intervals(frames,qualifies) {
   })
 }
 
+const airMm = 20, supportMm = 1
+
 function summarizeCarry(frames) {
-  const airMm = 20, supportMm = 1
   check(frames.length===171 && frames.every((f,i)=>f.tick===135+i),
     'continuous Orlen carry from 135 through 305',frames.map(f=>f.tick))
   function summarize(level) {
@@ -129,16 +130,99 @@ function summarizeCarry(frames) {
     close:summarize('close'),broadcast:summarize('broadcast')}
 }
 
+// Group consecutive rendered samples. The pitchside cadence has a one-tick
+// transition at 108→109. Keep simulation spans and 30 FPS screen time separate.
+function replayRuns(frames,qualifies) {
+  const groups = []
+  let current
+  for (const frame of frames) {
+    if (!qualifies(frame)) {
+      current = undefined
+      continue
+    }
+    if (!current) {
+      current = []
+      groups.push(current)
+    }
+    current.push(frame)
+  }
+  return groups.map(group=>{
+    const start = group[0].tick, end = group.at(-1).tick, samples = group.length
+    return {start,end,samples,elapsedSeconds:(end-start)*dt,displaySeconds:samples/30}
+  })
+}
+
+function replaySummary(frames,level) {
+  const airborne = replayRuns(frames,f=>f[level].minYmm>airMm)
+  for (const run of airborne) {
+    const samples = frames.filter(f=>f.tick>=run.start && f.tick<=run.end)
+    const peak = samples.reduce((a,b)=>a[level].minYmm>=b[level].minYmm ? a : b)
+    run.peakMm = peak[level].minYmm
+    run.peakTick = peak.tick
+  }
+  function foot(side) {
+    const support = replayRuns(frames,f=>f[level][side]<=supportMm)
+    return {support,supportSamples:support.reduce((sum,r)=>sum+r.samples,0)}
+  }
+  return {airborne,L:foot('L'),R:foot('R')}
+}
+
+// Use a second solver and camera so the sparse live warmup and the replay
+// state never affect the continuous contact measurements.
+function pitchsideProbe(player) {
+  const views = createViews()
+  const model = views.model(player)
+  const boots = model.levels.map(mesh=>[bootGeometry(mesh,'left'),bootGeometry(mesh,'right')])
+  const frames = []
+  let previous = -1
+  function draw(s) {
+    const tick = s.tick
+    const warmup = tick<=88 && tick%11===0
+    const even = tick>=92 && tick<=108 && tick%2===0
+    const odd = tick>=109 && tick<=265 && tick%2===1
+    if (!warmup && !even && !odd) return
+    const deltaTicks = tick-previous
+    previous = tick
+    const elapsed = deltaTicks*dt
+    views.update(s,elapsed)
+    const levels = []
+    model.draw(s,elapsed,(mesh,i)=>{
+      if (warmup) return
+      const [left,right] = boots[i]
+      left.draw()
+      right.draw()
+      levels[i] = {L:left.clearanceMm(),R:right.clearanceMm(),minYmm:1000*measureSurface(mesh)}
+    },warmup ? undefined : {replay:true})
+    if (!warmup) frames.push({tick,deltaTicks,close:levels[0],broadcast:levels[1]})
+  }
+  function result() {
+    check(frames.length===88 && frames.every((f,i)=>f.tick===(i<9 ? 92+2*i : 109+2*(i-9))),
+      'Pitchside replay samples 92 through 265',frames.map(f=>f.tick))
+    return {playerId:player.id,fps:30,airMm,supportMm,frames,
+      close:replaySummary(frames,'close'),broadcast:replaySummary(frames,'broadcast')}
+  }
+  function dispose() {
+    model.dispose()
+    views.dispose()
+  }
+  return {draw,result,dispose}
+}
+
 /** Continuous, normal-input practice. Warm both detail levels from tick one
  * and keep the motion history through the opposing tackle and recovery. */
 export async function scanBootContacts(seed,{carry=false}={}) {
   const drill = createPractice({seed})
   const views = createViews()
   const actors = new Map(), contacts = [], frames = []
-  let priorBall = {...drill.getState().ball.pos}
+  let pitchside, priorBall = {...drill.getState().ball.pos}
   try {
     for (const p of drill.getState().players) actors.set(p.id,observePlayer(views,p))
+    if (carry) {
+      pitchside = pitchsideProbe(drill.getState().players.find(p=>p.id==='CBA-orl'))
+      pitchside.draw(drill.getState())
+    }
     const trace = await playOpening(drill,'cutback',(_,s)=>{
+      pitchside?.draw(s)
       views.update(s,dt)
       for (const actor of actors.values()) actor.draw(s)
       if (carry && s.tick>=135 && s.tick<=305) {
@@ -160,9 +244,13 @@ export async function scanBootContacts(seed,{carry=false}={}) {
     check(contacts.some(c=>c.hit.kind==='dribble') && contacts.some(c=>c.hit.kind==='cutback'),
       'confirmed dribble and cutback',trace)
     const report = {seed,contacts,score:trace.score,goalTick:drill.getState().events.find(e=>e.type==='goal')?.tick}
-    if (carry) report.carry = summarizeCarry(frames)
+    if (carry) {
+      report.carry = summarizeCarry(frames)
+      report.pitchside = pitchside.result()
+    }
     return report
   } finally {
+    pitchside?.dispose()
     for (const actor of actors.values()) actor.dispose()
     views.dispose()
   }

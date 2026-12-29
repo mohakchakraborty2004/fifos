@@ -39,8 +39,8 @@ export function createViews() {
     }
     // Alternate which camera sees the pose first. Measure only visible meshes
     // and leave the last selected level active for the next motion update.
-    function draw(s,dt,sample=()=>{}) {
-      controller.update(p,s,dt)
+    function draw(s,dt,sample=()=>{},options) {
+      controller.update(p,s,dt,options)
       root.updateMatrixWorld(true)
       if (!root.isLOD) return sample(levels[0],0)
       close.position.copy(root.position)

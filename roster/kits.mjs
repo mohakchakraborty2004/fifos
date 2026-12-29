@@ -4,10 +4,10 @@ export function kit(primary, secondary, shorts = primary, socks = primary, patte
 }
 
 const reserves = [
-  kit('#FFCA18', '#271635'), kit('#F03280', '#210D32'),
-  kit('#12D6BE', '#092D36'), kit('#7253EC', '#FFFFFF'),
+  kit('#FF4900', '#271635'), kit('#F03280', '#210D32'),
+  kit('#12D6BE', '#092D36'), kit('#7253EC', '#FFFFFF'), kit('#008A50', '#FFFFFF'),
 ];
-const referees = [kit('#14161B', '#FFFFFF'), kit('#FF7137', '#201A24'), kit('#BBFF32', '#112727'), kit('#38B7FF', '#121632')];
+const referees = [kit('#14161B', '#FFFFFF'), kit('#FF7137', '#201A24'), kit('#BBFF32', '#112727'), kit('#38B7FF', '#121632'), kit('#44F646', '#151A14')];
 
 function rgb(hex) {
   return [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
@@ -32,7 +32,7 @@ export function contrast(a, b) {
 function distinct(a, b) {
   const [r, g, bl] = rgb(a);
   const [r2, g2, bl2] = rgb(b);
-  return Math.hypot(r - r2, g - g2, bl - bl2) >= 145 || contrast(a, b) >= 3;
+  return Math.hypot(r - r2, g - g2, bl - bl2) >= 150 || contrast(a, b) >= 3;
 }
 
 /**
@@ -45,7 +45,7 @@ function distinct(a, b) {
 export function selectKits(home, away) {
   for (const h of [home.home, home.away]) {
     for (const a of [away.home, away.away]) {
-      if (contrast(h.primary, a.primary) < 3 || contrast(h.socks, a.socks) < 2) continue;
+      if (contrast(h.primary, a.primary) < 4 || contrast(h.shorts, a.shorts) < 3 || contrast(h.socks, a.socks) < 3) continue;
       for (const hk of [home.keeper, ...reserves]) {
         if (![h, a].every(k => distinct(k.primary, hk.primary))) continue;
         for (const ak of [away.keeper, ...reserves]) {

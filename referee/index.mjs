@@ -1,5 +1,6 @@
 import { pitch, restartPosition } from '../pitch/index.mjs'
 import { recallForGoal } from '../discipline/index.mjs'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 
 /** @typedef {import('../contracts/index.mjs').Decision & {penaltyComplete?:boolean}} Decision */
 /** @typedef {import('../contracts/index.mjs').Restart & {tick:number,t:number,touchId?:string,otherTouched:boolean}} LastRestart */
@@ -144,8 +145,8 @@ function restartInterruption(s, ctx, until, tracking) {
     if (touch.playerId !== origin.takerId || (origin.otherTouched && !shootout)) {
       origin.otherTouched = true
       if (tracking) {
-        const keeper = s.players.some(p => p.id === touch.playerId && p.team !== origin.team && p.position === 'GK')
-        if (!keeper) return { type: 'play', team: origin.team, reason: 'penaltyPlayed', t: touch.t }
+        const keeper = effectiveKeeper(s, origin.team === 0 ? 1 : 0)
+        if (touch.playerId !== keeper?.id) return { type: 'play', team: origin.team, reason: 'penaltyPlayed', t: touch.t }
       } else if (!shootout) break
       continue
     }

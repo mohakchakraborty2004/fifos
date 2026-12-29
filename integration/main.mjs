@@ -1,3 +1,4 @@
+import { receiveEvent } from './events.mjs'
 import { DT, WS_PATH } from '../contracts/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
 import { clubs, rosterVersion } from '../roster/index.mjs'
@@ -255,6 +256,7 @@ function receive(msg) {
       element('tools').hidden = true
     }
   }
+  if (msg.type === 'event') return receiveEvent(sync,replay,msg)
   if (!sync?.receive(msg)) return
   if (msg.type === 'snapshot' || msg.type === 'delta') {
     const now = performance.now()
@@ -290,7 +292,9 @@ function resetLocal() {
   begin(0)
   confirm(local.reset())
   focusField()
-  render()
+  // Tick zero resets the ball and motion histories even if the previous
+  // software frame exhausted the render budget for this interval.
+  render(true)
 }
 
 function sample(dt) {
@@ -328,8 +332,8 @@ function networkInput() {
   if (sync.input(command)) sequence++
 }
 
-function render() {
-  if (!latest || scene.ready?.() === false) return
+function render(force = false) {
+  if (!latest || (!force && scene.ready?.() === false)) return
   const now = performance.now()
   if (!local && latest.phase !== 'fulltime' && room?.phase !== 'paused' &&
       (probe != null || frameAt == null || now-frameAt > maxFrameGap)) return
@@ -419,4 +423,4 @@ addEventListener('resize',() => {
 })
 setInterval(networkInput,Math.ceil(DT*1000))
 setInterval(() => transmit({v:1,type:'ping',time:Date.now()}),5000)
-createLoop({step,render}).start()
+createLoop({step,render:() => render()}).start()

@@ -55,7 +55,10 @@ test('explicit 3D quality observes both seats and replay seeks without changing 
         models = frame.models
         if (quality==='high' && !frame.scene.environment) throw new Error('Missing HDR environment')
         if (frame.renderer.getRenderTarget()) throw new Error('Unexpected framebuffer at presentation')
-        for (const {athlete,texture} of models.values()) {
+        for (const [id,{athlete,texture}] of models) {
+          if (athlete.root.userData.playerId !== id || athlete.root.parent !== frame.scene) {
+            throw new Error('Unattached or unidentified player')
+          }
           const levels = athlete.root.levels
           if (levels.length!==2 || !levels[1].object.visible || levels[0].object.visible) {
             throw new Error('Broadcast LOD not restored')

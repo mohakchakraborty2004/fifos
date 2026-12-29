@@ -14,18 +14,18 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B04 | input | d08ff89b | A02 | verified | 3b41230 11 rapid trials on 4b56b25, both J and K held times matched DOM timestamps |
 | B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 2ed129f full snapshot floor and queue tests |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
-| B07 | lighting | 53fb93e0 | B01 | ready for integration | e3a9eea high HDR and low settings tested in browser |
+| B07 | lighting | 53fb93e0 | B01 | ready for integration | 999b97f scene bounce, high HDR and low views tested in browser |
 | B08 | stadium | c860cc09 | B01–02 | ready for integration | a51469d planar reflections and stadium integrated, comparison pending |
 | B09 | identity | 93180a53 | A03 | ready for integration | a6213a6 22 players shared fabric maps, one disposal per map |
 | B10 | athlete | f0f526a5 | A03 B09 | ready for integration | aff9041 broadcast LOD and MakeHuman provenance included |
 | B11 | camera | 09dac2c5 | A01 B01 | ready for integration | 3501949 high film and low bypass integrated |
 | B12 | match | b8591aa0 | A03 C11 | verified | d528248 D02, official passes, fresh rematch stats and control-share audit |
 | C01 | sync | a148b098 | B03 B05 | verified | 38ee6a4 predicted impacts and both seats confirmed |
-| C02 | recovery | 95f049b6 | A04 B05 | ready for integration | c98685e 45 s timeout passed on 4fb2fa4, reload follow-up open |
+| C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e 45 s timeout on 4fb2fa4, reload sequence floor and stale tick checks passed |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | 60ca6e1 D02 passing and D01 kick |
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
-| C06 | motion | 1057dae0 | B03 B10 | ready for integration | c96af2a motion tests passed on D02 f86cf29 overlay |
+| C06 | motion | 1057dae0 | B03 B10 | ready for integration | 83c9778 both boot approaches and two LODs pass D02 d09f450 |
 | C07 | tactics | 9fc7342a | C13 B03 | ready for integration | 736d8f7 integrated D02 and two-client power shot |
 | C08 | keeper | 5089bfa9 | B02–03 | verified | 4ec3e1f D02 keeper and rebound cases |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
@@ -38,10 +38,10 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C16 | replay | e6a84264 | B12 C01 | ready for integration | 99b30b3 impact history and seek probe passed |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | ready for integration | 639d1ae live substitution and reload at 0a6d17f, halftime follow-up pending |
 | D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 49e08ae 1–0, rematch and owner latency runs at 50, 100 and 180 ms on fb09d7b |
-| D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 4e80465 all 57 strict tests passed including reset and complete cutback |
+| D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | d09f450 all 80 strict tests passed including reset, both meshes and impact expiry |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | ready for integration | 0d44373 matched capture driver, comparison pending |
 | D04 | perf | cbdc3a77 | A02 B05 D01 | ready for integration | b474f95 deferred and raw comparison pending |
-| D05 | distribution | 49601609 | D01–04 | ready for integration | 5489617 2/2 packaging safeguards, provenance check pending |
+| D05 | distribution | 49601609 | D01–04 | ready for integration | 5489617 2/2 package tests, MakeHuman files present, production checks 6/6 |
 
 ## Reproduce
 
@@ -60,13 +60,13 @@ Use the same loopback environment with `node --test tests/integration-reload.tes
 | B01 pitch | B07 B11 | ready for integration | aee4e96 paint and lighting 14/14, film paint contrast passed |
 | B02 ball | B01 | ready for integration | 413a7ab world centre, spin and replay passed with HDR and tests/B02-visual.test.mjs |
 | B03 movement | C05 | verified | e980410 recovery through tick 67, no early kick |
-| B07 lighting | B01 B08 B11 | ready for integration | e3a9eea integrated, high and low rendered |
+| B07 lighting | B01 B08 B11 | ready for integration | 999b97f one-bounce indirect lighting, high and low rendered |
 | B08 stadium | B07 B11 | ready for integration | a51469d camera and LOD intact after reflections |
 | B09 identity | B10 | verified | a6213a6 shared with both B10 levels and retired exactly once |
 | B10 athlete | B09 C06 | ready for integration | aff9041 22 models, two levels and athlete/MAKEHUMAN.md |
 | B11 camera | B07 B08 | ready for integration | 3501949 tests/B11-film.test.mjs passed including shader and paint checks |
 | C05 duels | B03 C04 | verified | a7c2a9d strike timing, pressure and live slide passed |
-| C06 motion | B10 C05 | active | c96af2a preliminary, dual-LOD floor correction pending |
+| C06 motion | B10 C05 | active | 83c9778 includes baf8db8 dual-LOD floor correction, glove alignment pending |
 | C07 tactics | B03 | verified | 736d8f7 strict opening tests, AI and real power shot journey |
 | C12 restarts | B03 C05 | verified | 469f0cf unplaced keeper, legal keeper and relocated outfielder clear impact and fall recovery |
 | C14 hud | B12 | verified | f093ce5 two-client summary and compact rematch |
@@ -75,3 +75,27 @@ Use the same loopback environment with `node --test tests/integration-reload.tes
 In Settings, Graphics quality selects Automatic, High, Low or Overhead. The first combined browser check of B01 aee4e96, B07 ff34224 and B08 ab77616 rendered 22 athletes from both seats, sought backwards and switched all views in a paused drill. Run `tests/integration-render.test.mjs` with the loopback variables above for this coverage. B03 and C05 generated a real slide in practice. Both seats, restore and a replay seek preserved the contact. No pass was struck before recovery. The first upgraded D01 socket match reached 1–0 at tick 387, restarted at 567 and rematched under the same code. After C07 steering, the socket power-shot run scored once at tick 388, restarted at 568, resumed at 615, then rematched with reset stats. The 1080p software stress run recovered movement after a 4.7 s frame gap with no protocol errors. Hardware GPU performance remains unverified.
 
 The combined rendering smoke used the actual high and low scenes. It verified the ball centre, reverse seek, the final camera LOD, shared shirt maps across 22 players and both detail levels, one atlas replacement and view switching. The separate D02 f86cf29 validation overlay passed 76/76 with impact expiry at tick 58 on dismissal. Its files remain outside this build pending owner confirmation.
+
+
+## Interim measurement before the next realism pass
+
+Use `1e030dc` as the comparison build. The combined suite passed 611 tests with 20 opt-in skips. At reload the host had consumed sequence 13 but had already validated 18. The first new input was 19. A second run resumed at 21 after 15 consumed and 20 validated. Both passed focus and stall checks. In a separate two-client check at 480 × 270 both rematch votes arrived within 1,649 ms of full time despite late inputs.
+
+The next assembly includes the C06 dual-LOD floor and mirrored kick corrections, D02 d09f450 and B07 999b97f. The strict suite passed 80/80. Real Chromium switching and seek checks passed for 22 models with player IDs and both detail levels. D01 power-shot play recorded one goal at 387, kickoff at 567 and reconnect at 612. Both clients agreed on 793 comparisons and rematched under the same code with new IDs and zeroed stats. D05 passed six production checks, including rapid J/K in WebGL and fallback, with no rate or queue rejections.
+
+The integration contact checks use live simulation to measure a confirmed power shot, a crossing at tick 37 and a back-net impact at tick 41. The net normal speed was 22.73 m/s. A separate storage stress test sends 100 hits behind five important events. The newest 59 hits and all five decisions survive in order. A restore sees exactly those 64 entries. In normal traffic recent net hits are protected through age 90. At higher density the oldest cloth hits may be lost. C01 accepts each envelope once and the integration forwards only accepted envelopes to the optional C16 cache. Sound uses confirmed states only.
+
+### Recording remains on hold
+
+| Owner / path | Dependencies | State | Required combined check |
+|---|---|---|---|
+| B02 ball | C04 | active | Magnus, bounce and impulse, confirmed anatomical foot and surface point, preserve legacy contacts |
+| B07 lighting | B10 C06 | active | Instanced grass, directional response and moving contact shadows after the current pose |
+| B08 stadium | B02 C16 | active | Cloth response to confirmed net events across direct seek, replay and rematch |
+| C04 strike | B02 C06 | active | Strike weighting and left-footed central strike through both clients |
+| C06 motion | B10 C04 C08 | active | Motion matching, stance lock, boot warping and visible keeper contact on both meshes |
+| C08 keeper | B02 | active | Integrate after predictFlight, preserve the world target and replay fields |
+| C16 replay | B02 B05 C01 | active | Confirm net tail up to 84 ticks inside the authoritative 180-tick hold and skip |
+| D02 sim-qa | C06 C08 | active | Seed 20260064 currently gives mirrored parries at tick 25, wide goals at 31. Hand gaps of 357 and 370 mm reported by D02 remain open |
+
+The optional foot, contactPoint and keeper target round trips are compatibility tests until the respective publishers land. They do not establish rendered contact accuracy. Final capture needs the combined revisions above, new strict checks and two-client verification.

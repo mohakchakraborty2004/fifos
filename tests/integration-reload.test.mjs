@@ -35,6 +35,27 @@ test('resumed browser restores pitch controls after dialogs and a multi-second s
   t.after(() => browser.close())
   const home = await browser.newPage()
   const away = await browser.newPage()
+  // Send ordered cancellation edges just before reload. Closing in the same
+  // task leaves validated but unconsumed input on the real host.
+  await home.addInitScript(() => {
+    window.WebSocket = class extends WebSocket {
+      send(data) {
+        const {command} = JSON.parse(data)
+        if (command) {
+          window.disconnectWithQueue = () => {
+            for (let i=1;i<=5;i++) {
+              const cancel = {...command,action:'cancel',edge:'press',held:0,seq:command.seq+i}
+              super.send(JSON.stringify({v:1,type:'input',command:cancel}))
+            }
+            this.close()
+            location.reload()
+          }
+        }
+        super.send(data)
+      }
+    }
+  })
+  let restored, firstAfterRestore
   const errors = []
   let sent = -1, floor = -1, postProbe, probeReceived = false
   let release, matchId, resumes = 0, ack = -1, move, peerTick = 0, stallTick
@@ -48,7 +69,10 @@ test('resumed browser restores pitch controls after dialogs and a multi-second s
         } else {
           if (msg.type === 'welcome') resumes++
           if (stallTick && msg.type === 'pong' && !Number.isInteger(msg.time)) probeReceived = true
-          if (msg.type === 'snapshot') matchId = msg.state.matchId
+          if (msg.type === 'snapshot') {
+            matchId = msg.state.matchId
+            if (resumes===2) restored ??= {ack:msg.ack,inputSeq:msg.inputSeq}
+          }
           if (msg.ack != null) ack = msg.ack
         }
       })
@@ -57,6 +81,7 @@ test('resumed browser restores pitch controls after dialogs and a multi-second s
         if (command?.edge === 'release') release = command
         if (!command) return
         sent = command.seq
+        if (restored) firstAfterRestore ??= command
         if (probeReceived) postProbe ??= command
         // Model a delayed observer of an already-transmitted command.
         if (command.move.x > .5) setTimeout(() => {
@@ -81,12 +106,15 @@ test('resumed browser restores pitch controls after dialogs and a multi-second s
   await home.keyboard.press('KeyJ',{delay:200})
   await until(() => release && ack >= release.seq)
   assert.equal(release.action,'pass')
-  await home.reload()
+  await Promise.all([home.waitForEvent('load'),home.evaluate(() => window.disconnectWithQueue())])
   await home.locator('#tools').waitFor()
   assert.equal(resumes,2)
   assert.equal(matchId,id)
-  const prior = ack
-  await until(() => ack > prior)
+  await until(() => firstAfterRestore && ack >= firstAfterRestore.seq)
+  t.diagnostic(JSON.stringify({restored,firstSeq:firstAfterRestore.seq}))
+  assert.ok(restored.inputSeq>restored.ack)
+  assert.equal(firstAfterRestore.seq,restored.inputSeq+1)
+  assert.equal(firstAfterRestore.action,'none')
   await button(home,'Menu')
   await button(home,'Settings')
   await home.getByLabel('Zoom').focus()

@@ -86,6 +86,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {number} stride 0..1
  * @property {number} recovery Seconds
  * @property {Impact} [impact]
+ * @property {{target?:V3 & {t:number}} & Record<string,unknown>} [keeper] World intercept, t seconds to arrival
  * @property {number} yellow
  * @property {boolean} red
  */
@@ -95,8 +96,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
 /** @typedef {{playerId:string,color:'yellow'|'red',reason:string}} Card */
 /** @typedef {{type:'goal'|'restart'|'play'|'advantage'|'card'|'miss',shootout?:boolean,attempt?:number,penaltyComplete?:boolean,team:Team,reason:string,playerId?:string,restart?:Restart,t?:number,cards?:Card[]}} Decision */
 /** @typedef {'kick'|'touch'|'tackle'|'save'|'net'|'post'|'whistle'|'goal'|'card'|'restart'|'sub'|'half'|'fulltime'} EventType */
-/** @typedef {{id:string,tick:number,type:EventType,playerId?:string,team?:Team,pos?:V2|V3} & Record<string,unknown>} Event */
-/** @typedef {{playerId:string,team:Team,kind:string,tick:number,t:number,pos:V3,deliberate:boolean,save:boolean}} Touch */
+/** @typedef {'L'|'R'} Foot Anatomical side, independent of the direction of attack. */
+/** @typedef {{type:'net',id:string,tick:number,t:number,part:'side'|'back'|'roof',pos:V3,normal:V3,speed:number}} NetHit */
+/** @typedef {{id:string,tick:number,type:EventType,playerId?:string,team?:Team,pos?:V2|V3,t?:number,foot?:Foot,contactPoint?:V3} & Record<string,unknown>} Event */
+/** @typedef {{playerId:string,team:Team,kind:string,tick:number,t:number,pos:V3,deliberate:boolean,save:boolean,foot?:Foot,contactPoint?:V3}} Touch */
 /** @typedef {{pos:V3,vel:V3,spin:V3,heldBy?:string|null}} Ball */
 /**
  * @typedef {Object} State
@@ -148,13 +151,14 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {Team} team
  * @property {string} kind
  * @property {number} t Tick fraction 0..1
- * @property {V3} pos
+ * @property {V3} pos Collider centre at t
+ * @property {Foot} [foot] Omit for headers, hands and unknown contacts
  * @property {number} radius
  * @property {V3} vel Collider m/s
  * @property {boolean} [save]
  * @property {boolean} [deliberate]
- * @property {V3} [impulse] N s
- * @property {V3} [spin] Target rad/s
+ * @property {V3} [impulse] Net momentum change in N s, applied once
+ * @property {V3} [spin] Absolute world target in rad/s
  * @property {string} id
  */
 /**

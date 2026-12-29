@@ -1,3 +1,4 @@
+import { emitEvent } from './events.mjs'
 import { voteSkip } from '../replay/index.mjs'
 import { DT, TICK_HZ } from '../contracts/index.mjs'
 import { clubs } from '../roster/index.mjs'
@@ -28,12 +29,7 @@ function context(s) {
       n = (Math.imul(n, 1664525) + 1013904223) >>> 0
       return n / 4294967296
     },
-    emit(type, data = {}) {
-      const event = {...structuredClone(data), type, tick:s.tick, id:s.matchId+':'+(++s.eventSeq)}
-      s.events.push(event)
-      if (s.events.length > 64) s.events.shift()
-      return event
-    }
+    emit:(type,data) => emitEvent(s,type,data)
   }
 }
 

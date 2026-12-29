@@ -5,6 +5,10 @@ import {createLoop} from '../runtime/index.mjs'
 import {create,step,message} from '../integration/simulation.mjs'
 import {createSync,encodeSnapshot} from '../sync/index.mjs'
 import {createReplay} from '../replay/index.mjs'
+import {effectiveKeeper} from '../contracts/keeper.mjs'
+import {startShootout} from '../match/shootout.mjs'
+import {recordInjury,substitute} from '../match/index.mjs'
+import {clubs} from '../roster/index.mjs'
 import {matchFactory} from '../sim-qa/match.mjs'
 import {command,place,launch,xy,xyz} from '../sim-qa/support.mjs'
 
@@ -236,13 +240,13 @@ test('only a shot through the fractional advantage deadline can keep play live',
   }
 })
 
-for (const team of [0,1]) for (const standIn of [false,true]) {
-  test('seat '+team+' sees a same-tick restored penalty after replacing '+(standIn?'a stand-in':'the keeper'),t=>{
+for (const team of [0,1]) for (const change of ['keeper','outfielder','preview']) {
+  test('seat '+team+' sees a same-tick restored penalty after replacing the '+change,t=>{
+    const standIn = change!=='keeper'
     const s = create({clubs:['CBA','VGR'],matchId:'instant-change',seed:42})
     const sign = s.attack[team], defending = 1-team
     const natural = s.players.find(p=>p.team===defending && p.position==='GK')
     const reserve = team?'CBA-nor':'VGR-cor'
-    const outId = standIn ? (team?'CBA-ban':'VGR-ves') : natural.id
     if (standIn) {
       natural.red = true
       s.personnel[defending].dismissed.push(natural.id)
@@ -263,6 +267,11 @@ for (const team of [0,1]) for (const standIn of [false,true]) {
     assert.equal(edit(1,{outId:previous,inId:previous}).ok,false)
     assert.ok(edit(2,{formation:'4-4-2',width:'wide'}).ok)
     assert.deepEqual(s.restart,before)
+    const preview = s.nextSelected[defending]
+    const outId = change==='keeper' ? natural.id : change==='preview' ? preview :
+      s.players.find(p=>p.team===defending && !p.red && p.id!==previous && p.id!==preview).id
+    assert.ok(outId && outId!==reserve)
+    if (standIn) assert.notEqual(outId,previous)
     assert.ok(edit(3,{outId,inId:reserve}).ok)
     for (const seat of [0,1]) host.restore(seat)
     const expected = {...before,keeperId:reserve,keeperZ:0}
@@ -272,10 +281,12 @@ for (const team of [0,1]) for (const standIn of [false,true]) {
       assert.deepEqual(state.restart,{...expected,executedTick:tick})
       assert.equal(state.selected[defending],reserve)
       assert.notEqual(state.nextSelected[defending],reserve)
+      if (tick===6 && preview!==outId && preview!==previous) assert.equal(state.nextSelected[defending],preview)
       const active = state.players.filter(p=>p.team===defending && !p.red)
       assert.deepEqual(active.filter(p=>p.pos.x*sign>36).map(p=>p.id),[reserve])
       assert.deepEqual(active.find(p=>p.id===reserve).pos,xy(52.5*sign))
       assert.ok(!active.some(p=>p.id===outId))
+      assert.ok(active.some(p=>p.id===state.nextSelected[defending]))
       if (standIn) assert.equal(active.find(p=>p.id===previous).keeper,undefined)
     }
     check(s,6)
@@ -334,3 +345,209 @@ test('a live strike on the last tick of advantage counts only through the foul f
     }
   }
 })
+
+test('keeper eligibility survives the loss of the restart record without inventing a vacancy',()=>{
+  const s = create({clubs:['CBA','VGR'],matchId:'roles',seed:42})
+  const team = 1
+  const [gk,a,b,c] = s.players.filter(p=>p.team===team)
+  assert.equal(effectiveKeeper(s,team),gk)
+  s.players = [a,b,c]
+  assert.equal(effectiveKeeper(s,team),undefined)
+  // Late entry is the one substitution path that removes a keeper without
+  // immediately inserting another one. The waiting list survives release.
+  s.personnel[team].waiting.push({player:gk})
+  s.restart = {kind:'penalty',team:0,keeperId:a.id}
+  assert.equal(effectiveKeeper(s,team),a)
+  s.restart = null
+  assert.equal(effectiveKeeper(structuredClone(s),team)?.id,a.id)
+  s.personnel[team].waiting = []
+  s.players.push(gk)
+  assert.equal(effectiveKeeper(s,team),gk)
+  gk.red = true
+  s.personnel[team].injuries.push({playerId:a.id,clearedTick:null})
+  assert.equal(effectiveKeeper(s,team),b)
+  s.phase = 'shootout'
+  s.shootout = {eligible:[[],[a.id,c.id]]}
+  const before = structuredClone(s)
+  assert.equal(effectiveKeeper(s,team),c)
+  assert.deepEqual(s,before)
+  s.personnel[team].injuries[0].clearedTick = 0
+  assert.equal(effectiveKeeper(s,team),a)
+  a.red = c.red = true
+  assert.equal(effectiveKeeper(s,team),undefined)
+})
+
+for (const team of [0,1]) for (const shootout of [false,true]) {
+  for (const dive of (shootout ? [0,1,-1] : [1,-1])) {
+    const scenario = dive===0 ? 'central' : dive>0 ? 'matched' : 'opposite'
+    test('emergency keeper against seat '+team+' in '+(shootout?'shootout':'regulation')+' — '+scenario,t=>{
+      const s = create({clubs:['CBA','VGR'],matchId:'stand-in',settings:{knockout:true},seed:42})
+      const defending = 1-team, sign = shootout ? 1 : s.attack[team]
+      const dismissed = s.players.find(p=>p.team===defending && p.position==='GK')
+      dismissed.red = true
+      s.personnel[defending].dismissed.push(dismissed.id)
+      s.personnel[defending].used = s.competition.subs
+      s.lifecycle.started = true
+      if (shootout) {
+        s.period = 4
+        s.competition.shootoutKick = team
+        startShootout(s,{emit(){}})
+      } else {
+        s.phase = 'restart'
+        s.restart = {kind:'penalty',team,pos:xy(41.5*sign)}
+      }
+      const {host,views,advance} = paired(t,s)
+      const id = team?'CBA-dem':'VGR-blu'
+      advance(3)
+      assert.equal(s.restart.keeperId,id)
+      assert.equal(s.selected[defending],id)
+      assert.deepEqual(effectiveKeeper(s,defending).pos,xy(52.5*sign))
+      if (dive) {
+        advance(10)
+        host.input(defending,command(s,defending,{action:'rush',edge:'press',aim:xy(0,dive)}))
+      }
+      advance(15)
+      host.input(team,command(s,team,{action:'shot',edge:'release',
+        held:dive ? .5 : .1,aim:dive ? xy(.6*sign,.45) : xy(sign)}))
+      advance(18)
+      for (const state of [s,...views.map(v=>v.client.sample())]) {
+        assert.equal(state.restart,null)
+        const g = effectiveKeeper(state,defending)
+        assert.equal(g.id,id)
+        assert.equal(g.position,'DF')
+        assert.notEqual(state.selected[defending],id)
+        assert.deepEqual(state.players.filter(p=>p.team===defending && p.keeper).map(p=>p.id),[id])
+        if (dive) assert.equal(g.keeper.penaltySide,dive)
+      }
+      const scored = dive<0
+      const contact = dive ? 41 : 53
+      if (!scored) {
+        advance(contact)
+        assert.equal(s.lastTouch.playerId,id)
+        assert.equal(s.lastTouch.kind,'parry')
+        assert.equal(s.lastTouch.tick,contact)
+        assert.equal(s.lastTouch.save,true)
+      }
+      if (shootout) {
+        // A parry is still moving. Let the official settle it, then wait
+        // for both clients to receive the new attempt.
+        while (!s.shootout.kicks.length && s.tick<400) advance(s.tick+1)
+        assert.equal(s.shootout.kicks.length,1)
+        advance(s.tick+3)
+      } else advance(45)
+      const result = [0,0]
+      if (scored) result[team]++
+      for (const state of [s,...views.map(v=>v.client.sample())]) {
+        assert.deepEqual(state.score,shootout?[0,0]:result)
+        if (shootout) {
+          assert.deepEqual(state.shootout.score,result)
+          assert.deepEqual(state.shootout.kicks.map(k=>[k.team,k.decision]),[[team,scored?'goal':'miss']])
+          assert.equal(state.shootout.team,defending)
+          assert.equal(state.shootout.attempt,2)
+        } else assert.equal(state.stats[defending].saves,Number(!scored))
+      }
+      for (const {events} of views) {
+        assert.deepEqual(events.filter(e=>e.type==='save').map(e=>[e.tick,e.playerId]),scored?[]:[[contact,id]])
+        assert.equal(events.filter(e=>e.type==='whistle' && e.shootout).length,Number(shootout))
+        assert.equal(events.filter(e=>e.type==='goal').length,Number(!shootout && scored))
+      }
+    })
+  }
+}
+
+test('the AI can take a goal kick or a shootout turn after losing its natural keeper',()=>{
+  for (const team of [0,1]) for (const kind of ['goalKick','nominated','shootout']) {
+    const s = create({clubs:['CBA','VGR'],matchId:'stand-in-taker',settings:{knockout:true},seed:42})
+    const dismissed = effectiveKeeper(s,team)
+    dismissed.red = true
+    s.personnel[team].dismissed.push(dismissed.id)
+    s.personnel[team].used = s.competition.subs
+    s.lifecycle.started = true
+    const id = effectiveKeeper(s,team).id
+    const shootout = kind==='shootout'
+    if (shootout) {
+      s.period = 4
+      s.competition.shootoutKick = team
+      startShootout(s,{emit(){}})
+      assert.equal(s.restart.takerId,id)
+    } else {
+      s.phase = 'restart'
+      s.restart = {kind:'goalKick',team,pos:xy(-47*s.attack[team],7)}
+      if (kind==='nominated') s.restart.takerId = id
+    }
+    const connected = [team!==0,team!==1]
+    step(s,[null,null],connected)
+    const taker = s.selected[team]
+    if (kind!=='goalKick') assert.equal(taker,id)
+    if (shootout) {
+      while (s.tick<48) step(s,[null,null],connected)
+      assert.equal(s.lastTouch,null)
+      step(s,[null,null],connected)
+    }
+    assert.equal(s.restart,null)
+    assert.equal(s.lastTouch.kind,shootout?'shot':'loft')
+    assert.equal(s.lastTouch.playerId,taker)
+    assert.equal(s.lastTouch.team,team)
+    step(s,[null,null],connected)
+    assert.deepEqual(s.events.filter(e=>e.type==='kick').map(e=>e.playerId),[taker])
+  }
+})
+
+test('an injury before the shootout excludes the keeper through equalisation and assignment',()=>{
+  for (const team of [0,1]) {
+    const s = create({clubs:['CBA','VGR'],matchId:'injured',seed:42,settings:{halfSeconds:1,knockout:true}})
+    const advance = ()=>step(s,[null,null],[false,false])
+    s.competition.shootoutKick = 1-team
+    while (s.tick<1221) advance()
+    assert.equal(s.period,4)
+    assert.equal(s.phase,'live')
+    const old = effectiveKeeper(s,team)
+    assert.ok(recordInjury(s,{playerId:old.id,reason:'injury'}))
+    while (s.tick<1241) advance()
+    const id = team?'VGR-blu':'CBA-dem'
+    assert.deepEqual(s.shootout.eligible.map(side=>side.length),[10,10])
+    assert.ok(!s.shootout.eligible[team].includes(old.id))
+    assert.equal(s.restart.keeperId,id)
+    assert.equal(s.selected[team],id)
+    assert.deepEqual(s.players.filter(p=>p.keeper).map(p=>p.id),[id])
+  }
+})
+
+for (const team of [0,1]) {
+  test('a direct keeper exit on team '+team+' leaves one defender in goal until a reserve enters',t=>{
+    const s = create({clubs:['CBA','VGR'],matchId:'keeper-exit',seed:42})
+    const old = effectiveKeeper(s,team)
+    const defender = team?'VGR-dun':'CBA-fel'
+    const reserve = team?'VGR-cor':'CBA-nor'
+    const sign = s.attack[1-team]
+    s.lifecycle.started = true
+    s.phase = 'restart'
+    s.restart = {kind:'penalty',team:1-team,pos:xy(41.5*sign)}
+    const edit = {v:1,type:'tactics',matchId:s.matchId,seq:1,outId:old.id,inId:defender}
+    assert.deepEqual(message(s,team,edit),{ok:false,reason:'invalid-pair'})
+    assert.equal(effectiveKeeper(s,team),old)
+    // The personnel API also serves callers outside the tactics editor.
+    assert.ok(substitute(s,team,old.id,defender,{dt:1/60,clubs,emit(){}}).ok)
+    const {host,views,advance} = paired(t,s)
+    advance(3)
+    assert.equal(s.restart.keeperId,defender)
+    const continuing = structuredClone(s)
+    const inputs = [null,null]
+    inputs[1-team] = command(continuing,1-team,{action:'shot',edge:'release',held:.1,aim:xy(sign)})
+    step(continuing,inputs,[true,true])
+    assert.equal(continuing.restart,null)
+    assert.equal(effectiveKeeper(continuing,team).id,defender)
+    assert.equal(effectiveKeeper(continuing,team).position,'DF')
+    const partial = structuredClone(continuing)
+    partial.players = partial.players.filter(p=>p.team!==team || p.id===defender)
+    assert.equal(effectiveKeeper(partial,team),undefined)
+    assert.ok(host.message(team,{...edit,outId:defender,inId:reserve}).ok)
+    for (const seat of [0,1]) host.restore(seat)
+    for (const state of [s,...views.map(v=>v.client.sample())]) {
+      assert.equal(state.tick,3)
+      assert.equal(state.selected[team],reserve)
+      assert.equal(state.restart.keeperId,reserve)
+      assert.equal(effectiveKeeper(state,team).id,reserve)
+    }
+  })
+}

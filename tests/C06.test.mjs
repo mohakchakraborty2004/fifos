@@ -2306,3 +2306,35 @@ test('the opposite heel clears a short roll through a sprint reversal',{
   }
   if (!samples) return t.skip('requires sprint retouches')
 })
+
+test('a late sprint cushion and a full reversal both load the opposite foot',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {playTurn}=await import('../sim-qa/turn-inputs.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  for (const [cut,angle,from,to,side] of [[199,45,250,253,'left'],[199,-45,250,253,'right'],
+      [201,180,208,212,'right']]) {
+    let m,boots,start,hits=0,slip=0,loaded=0
+    playTurn({gear:'sprint',cut,angle},s=>{
+      if (s.tick>to) return
+      const p=s.players.find(q=>q.id==='CBA-orl')
+      if (!m) {
+        m=modelFor(p)
+        boots=surfaces(m.root).map(mesh=>bootGeometry(mesh,side))
+        t.after(()=>m.dispose())
+      }
+      m.draw(s,60,{tickFraction:1},p)
+      if (s.tick<from) return
+      if (s.lastTouch?.playerId===p.id && s.lastTouch.foot && s.tick===s.lastTouch.tick) hits++
+      if (boots.every(boot=>{boot.draw();return boot.clearanceMm()<1})) {
+        const foot=m.joints[side+'Foot'].getWorldPosition(vector())
+        start??=foot
+        slip=Math.max(slip,start.distanceTo(foot))
+        loaded++
+      }
+    })
+    if (!hits) return t.skip('requires long sprint push')
+    t.diagnostic(JSON.stringify({angle,loaded,slip}))
+    assert.ok(loaded>=3 && slip<.02)
+  }
+})

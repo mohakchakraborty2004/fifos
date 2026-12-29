@@ -325,6 +325,19 @@ export function createCarry(THREE, legs) {
       target.set(p.pos.x+c*x+z*along,kicking.sole,p.pos.z-z*x+c*along)
       kicking.pose(target,yaw,0,support)
     }
+    // When cutting across a sprint roll, take the next load on the
+    // opposite foot. Aim ahead of travel and brake into a short plant.
+    const cutting=smooth((abs(spin)-1.9)/1.4)*smooth((abs(lateralSpeed)-1.7)/1.5)
+    const overtaking=smooth((.33-ahead)/.12)*(1-smooth(abs(spin)/2))
+    const bracing=Math.max(cutting,overtaking)*smooth((speed-6.2)/1.0)*smooth((age-.205)/.065)*
+      smooth((abs(across)-.04)/.065)*(1-smooth((range-.70)/.13))
+    if (bracing) {
+      const other=legs[Number(across>0)]
+      const x=other.sign*.146
+      const t=clamp(.325-age,-.034,.036)
+      target.set(p.pos.x+c*x+p.vel.x*t,other.sole,p.pos.z-z*x+p.vel.z*t)
+      other.pose(target,yaw,0,bracing)
+    }
     const landing=smooth((age-.353)/.068)*smooth((speed-4.1)/1.28)*
       smooth((ahead-.37)/.09)*(1-smooth((ahead-.55)/.12))*(1-smooth(abs(spin)/2))
     if (landing>0 && abs(across)>.095) {

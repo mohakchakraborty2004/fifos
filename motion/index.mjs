@@ -479,6 +479,11 @@ function createSolver(THREE, { root, joints }) {
     pivot.sample(p,yaw,spin,dt,reset,moving,gait.room,range,age,contact)
     const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
     for (const leg of legs) {
+      if (moving && dribble && contact.named && contact.cycle>1.8 &&
+          leg!==kicking && age<=.045 && leg.loaded) {
+        const planted=leg.anchor(nextStep)
+        if (nextStep.distanceTo(root.position)<leg.reach*.62) leg.pose(nextStep,planted,0,1)
+      }
       if (moving && dribble && contact.named && contact.running && leg!==kicking && age<.10) {
         // At the end of a sprint the hips may be almost perpendicular
         // to travel. Bring the free leg through beside the ball, clear
@@ -542,7 +547,8 @@ function createSolver(THREE, { root, joints }) {
       }
       const firstStep = recovery.releasing(leg)
       const recoverMiss = contact?.missed && age<.1
-      const limit = regain>.22 && regain<.48 && age>.32 ? 4.5 : recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||
+      const releasingPlant=moving && dribble && contact.named && contact.cycle>1.8 && leg!==kicking && age<.10 && leg.loaded
+      const limit = releasingPlant ? 8 : regain>.22 && regain<.48 && age>.32 ? 4.5 : recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||
         (contact?.running && age<.57) ? 15 : firstStep ? 3.4 :
         pivot.stance>.018 && speed<5.4 && !strike ? (speed<3.6 ? 5.7 : 9.6) : 0
       const replant = moving && dribble && ((gait.marking>.85 && age>.065) ||

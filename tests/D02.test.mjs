@@ -5,6 +5,145 @@ import {listCases,runCase} from '../sim-qa/index.mjs'
 
 const simulation = new URL('../integration/simulation.mjs',import.meta.url)
 const pending = !existsSync(simulation) && process.env.D02_STRICT !== '1'
+
+for (const weather of ['dry','rain']) {
+  test(`D02 rebound stationary drop, grazing and spin ${weather}`,{skip:pending},async t=>{
+    const {reboundTrace,reboundDisplay} = await import('../sim-qa/rebounds.mjs')
+    for (const route of ['drop','skim','backspin']) {
+      const trace = reboundTrace({route,weather})
+      const {hits,forecastError,settledSeconds,rollTick} = trace.summary
+      assert.ok(hits.length && forecastError<1e-8)
+      assert.ok(settledSeconds>0 && rollTick>=60*settledSeconds)
+      assert.ok(trace.path.every(p=>p.h>=-1e-8))
+      if (route==='drop') {
+        assert.ok(hits[0].peak<2 && hits[0].peak>hits[1].peak && hits[1].peak>0)
+        assert.ok(hits.every(h=>h.horizontal.every(v=>v===0)))
+        assert.ok(Math.abs(hits[0].tick/60-Math.sqrt(4/9.81))<1/60)
+      }
+      const views = reboundDisplay(trace)
+      assert.ok(views.every(v=>v.impacts[0].min>=-1e-8 && v.samples>0))
+      assert.ok(views.filter(v=>!v.wire).every(v=>v.maxHeightErrorMm<1e-5))
+      t.diagnostic(JSON.stringify({route,peaks:hits.slice(0,2).map(h=>h.peak),settledSeconds,rollTick,
+        wirePeakErrorMm:views.filter(v=>v.wire).map(v=>v.maxHeightErrorMm)}))
+    }
+  })
+
+  test(`D02 rebound uncontested reception both ends ${weather}`,{skip:pending},async t=>{
+    const {playReception} = await import('../sim-qa/turn-inputs.mjs')
+    for (const seat of [0,1]) {
+      let rebound,receiver,first
+      await playReception({weather,seat},s=>{
+        receiver ??= s.selected[seat]
+        if (s.ball.vel.y>0 && !s.lastTouch) rebound ??= s.tick
+        if (!first && s.lastTouch) {
+          first = s.lastTouch
+          assert.ok(rebound && rebound<first.tick)
+          assert.deepEqual([first.kind,first.playerId,s.possession],['dribble',receiver,seat])
+        }
+      })
+      assert.ok(first)
+      t.diagnostic(JSON.stringify({seat,receiver,rebound,tick:first.tick,t:first.t}))
+    }
+  })
+
+  test(`D02 rebound 11v11 actual loft, grazing strike and spinning shot ${weather}`,{skip:pending},async t=>{
+    const {reboundTrace} = await import('../sim-qa/rebounds.mjs')
+    for (const route of ['loft','grazing','spin']) {
+      const {summary:s} = reboundTrace({weather,route})
+      assert.equal(s.launchKind,{loft:'loft',grazing:'power',spin:'placed'}[route])
+      assert.ok(s.hits.length && s.forecastError<1e-8)
+      assert.ok(s.hits[0].vy[0]<0 && s.hits[0].peak>0)
+      if (route==='loft') {
+        assert.equal(s.touches[0]?.id,'CBA-orl')
+        assert.equal(s.end+1,s.touches[0].tick)
+      }
+      t.diagnostic(JSON.stringify({route,impact:s.hits[0],next:s.touches.slice(0,2)}))
+    }
+  })
+}
+
+test('D02 turning actual pad both arcs, release, brake and accelerate',{skip:pending},async()=>{
+  const {measureTurn} = await import('../sim-qa/turns.mjs')
+  for (const gear of ['walk','jog','sprint']) for (const carrier of [false,true]) {
+    const run = options=>measureTurn({mode:'lane',gear,carrier,...options})
+    for (const angle of [45,90,135,180]) {
+      const a=run({angle,cue:true}), b=run({angle:-angle,cue:true})
+      for (const {summary:s,rows} of [a,b]) {
+        assert.equal(s.samples,120)
+        assert.equal(s.response,0)
+        assert.equal(s.side,Math.sign(s.angle))
+        assert.ok(s.travelTicks!=null && s.hipTicks!=null)
+        assert.ok(rows[1].vx>0,'instant velocity reversal')
+        assert.ok(rows.every(r=>Number.isFinite(r.speed) && Number.isFinite(r.hip)))
+      }
+      assert.ok(Math.abs(a.summary.gap24+b.summary.gap24)<1e-6)
+    }
+    const stop=run({stop:true,angle:180}).summary
+    assert.ok(stop.stopTick>=stop.cut && stop.stopTick<stop.exit)
+    assert.equal(stop.response,0)
+  }
+})
+
+test('D02 turning both ends walking into a cut with and without the ball',{skip:pending},async()=>{
+  const {playWalk} = await import('../sim-qa/turn-inputs.mjs')
+  for (const seat of [0,1]) for (const carrier of [true,false]) {
+    let owner
+    await playWalk({seat,carrier,angle:seat?-90:90},(s,c)=>{
+      if (s.tick===100) {
+        owner=s.selected[seat]
+        const p=s.players.find(q=>q.id===owner)
+        assert.equal(s.players.length,22)
+        assert.equal(s.possession,carrier?seat:null)
+        if (carrier) assert.equal(s.lastTouch.playerId,owner)
+        assert.ok(p.vel.x*s.attack[seat]>0)
+      }
+      if (s.tick===101) {
+        assert.equal(s.selected[seat],owner)
+        assert.ok(c.move.z>0)
+      }
+    })
+  }
+})
+
+for (const seed of [42,20260054]) test(`D02 turning 11v11 cut versus straight seed=${seed}`,{skip:pending},async t=>{
+  const {measureTurn} = await import('../sim-qa/turns.mjs')
+  const straight = measureTurn({seed,angle:0})
+  assert.equal(straight.summary.initialPossession,0)
+  for (const angle of [-90,90,180]) {
+    const run=measureTurn({seed,angle})
+    assert.deepEqual(run.rows[0],straight.rows[0])
+    assert.equal(run.summary.response,0)
+    assert.equal(run.summary.id,'CBA-orl')
+    assert.ok(run.rows[1].vx>0)
+    t.diagnostic(JSON.stringify(run.summary))
+  }
+})
+
+test('D02 turning jockey support and 20Hz encoded reversal',{skip:pending},async t=>{
+  const {inspectTurn} = await import('../sim-qa/turn-display.mjs')
+  for (const angle of [-90,90]) {
+    const [turn] = await inspectTurn({angle,jockey:true},[{fps:60}])
+    assert.equal(turn.levels.length,2)
+    for (const level of turn.levels) {
+      assert.ok(level.loadedSamples.every(n=>n>0))
+      assert.ok(level.driftMm.p95<=20)
+    }
+    t.diagnostic(JSON.stringify({angle,levels:turn.levels}))
+  }
+  for (const seat of [0,1]) {
+    const rates = [60,120].map(fps=>({wire:true,seat,fps,paired:fps===120}))
+    for (const {rows,levels,...r} of await inspectTurn({mode:'reversal'},rates)) {
+      assert.ok(r.rotated>0 && r.draws===45*r.fps/60)
+      assert.equal(r.heldJumps,0)
+      if (rows[0].cursor!=null && seat===0) {
+        assert.equal(r.rotated,45)
+        assert.ok(r.rootError<1e-5)
+      }
+      t.diagnostic(JSON.stringify(r))
+    }
+  }
+})
+
 for (const {id,scope,seed} of listCases()) {
   test(`D02 ${scope} ${id} seed=${seed}`, {
     skip:pending && 'integration/simulation.mjs pending'

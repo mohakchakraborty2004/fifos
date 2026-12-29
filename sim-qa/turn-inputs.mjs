@@ -46,8 +46,8 @@ export function playBounce({seed=42,weather='dry',route='loft'}={},record=()=>{}
 // Signed world degrees from +X. Use a one-frame side cue before a precise
 // reversal. With cue=false an exact antipode has no requested left/right arc.
 function stick(t,cut,angle,gear,stop,cue) {
-  if (stop && t>=cut && t<cut+60) return xy()
-  const age = t-cut-(stop?60:0)
+  if (stop && t>=cut && t<cut+75) return xy()
+  const age = t-cut-(stop?75:0)
   const m = gear==='walk'?.35:1
   if (age<0) return xy(m,0)
   if (Math.abs(angle)===180) return age===0 && cue ? vector(Math.sign(angle)*135,m) : xy(-m,0)
@@ -80,7 +80,7 @@ export async function playReversal({seed=42}={},record=()=>{}) {
 /** Independent C06/B03 movement control or full C03 gamepad contact lane.
  * Initial conditions only. No injected touch, actor teleport or scripted result. */
 export function playLane({seed=42,angle=90,gear='jog',carrier=true,stop=false,
-  fixedAim=true,shield=false,jockey=false,cue=false,weather='dry'}={},record=()=>{}) {
+  approach=100,fixedAim=true,shield=false,jockey=false,cue=false,weather='dry'}={},record=()=>{}) {
   const s = samples().live
   const p = s.players.find(q=>q.id===(jockey?'CBA-ban':'CBA-orl'))
   Object.assign(s,{players:[p],seed,tick:jockey?79:0,selected:[p.id,null],
@@ -89,10 +89,10 @@ export function playLane({seed=42,angle=90,gear='jog',carrier=true,stop=false,
   place(p,0,0)
   launch(s,carrier && !jockey ? xyz(.5,.11,0) : xyz(20,.11,25))
   const {input,pad} = controller()
-  const cut = jockey?201:101
+  const cut = jockey?201:approach+1
   record(s,null)
   try {
-    while (s.tick<(jockey?290:220)) {
+    while (s.tick<(jockey?290:approach+120)) {
       const tick = ++s.tick
       const move = stick(tick,cut,angle,gear,stop,cue)
       pad.axes = [move.x,move.z,+fixedAim,0]
@@ -145,4 +145,44 @@ export function playPad({seed=42,weather='dry',angle=-90,loft=false}={},record=(
       return input.sample({tick,matchId:s.matchId,attacking:true})
     },record)
   } finally { input.dispose() }
+}
+
+/** Integrated two-seat control for walking with the ball at the turn.
+ * Stage a free lane once, then use step with no injected contacts. */
+export async function playWalk({seed=42,seat=0,angle=90,carrier=true}={},record=()=>{}) {
+  const {s,runner,marker} = (await matchFactory(seed))()
+  const p = seat ? marker : runner
+  const sign = s.attack[seat]
+  place(p,0,0)
+  launch(s,carrier ? xyz(.5*sign,.11) : xyz(-5,.11,-6))
+  s.possession = carrier ? seat : null
+  record(s,null)
+  for (let t=1;t<=220;t++) {
+    const move = stick(t,101,angle,'walk',false,true)
+    const c = command(s,seat,{move:xy(sign*move.x,sign*move.z)})
+    const inputs = [null,null]
+    inputs[seat] = c
+    step(s,inputs,[true,true])
+    record(s,c)
+  }
+  return s
+}
+
+/** One free, spinning delivery in a 22-player match with an uncontested
+ * receiver. Fixed initial positions for both weather settings and teams. */
+export async function playReception({seed=42,seat=0,weather='dry'}={},record=()=>{}) {
+  const {s,runner,marker} = (await matchFactory(seed))({weather})
+  const sign = s.attack[seat]
+  const receiver = seat ? marker : runner
+  place(receiver,4.5*sign,0).facing = xy(-sign)
+  launch(s,xyz(0,2.11),xyz(4*sign,0),xyz(0,0,4*sign))
+  record(s,null)
+  for (let tick=1;tick<=150;tick++) {
+    const c = command(s,seat)
+    const inputs = [null,null]
+    inputs[seat] = c
+    step(s,inputs,[true,true])
+    record(s,c)
+  }
+  return s
 }

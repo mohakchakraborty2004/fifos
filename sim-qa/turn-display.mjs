@@ -1,0 +1,103 @@
+import {Vector3} from 'three'
+import {createViews} from './skins.mjs'
+import {bootGeometry} from './boot-contacts.mjs'
+import {soleProbe,stances,distribution} from './stance.mjs'
+import {playReversal,playLane,playTurn,playPad} from './turn-inputs.mjs'
+import {playback,localRates} from './cadence.mjs'
+
+const degrees = 180/Math.PI
+const wrap = a=>Math.atan2(Math.sin(a),Math.cos(a))
+const yaw = p=>Math.atan2(p.facing.x,p.facing.z)
+
+function support([left,right],fps) {
+  let run, longest=null, peak=0
+  for (const [i,l] of left.entries()) {
+    const h = Math.min(l.minMm,right[i].minMm)
+    peak = Math.max(peak,h)
+    if (h<=20) { run=null; continue }
+    run ??= {from:l.tick,samples:0}
+    run.to = l.tick
+    run.samples++
+    run.ms = 1000*run.samples/fps
+    if (!longest || run.samples>longest.samples) longest = run
+  }
+  const plants = [left,right].map(f=>stances(f))
+  const loaded = plants.flatMap(p=>p.windows).filter(w=>w.type==='loaded')
+  return {longest,peak,loadedSamples:plants.map(p=>p.loadedSamples),
+    driftMm:distribution(loaded.map(w=>w.vertexMm)),worst:loaded.sort((a,b)=>b.vertexMm-a.vertexMm)[0]}
+}
+
+/** Keep a fresh animation history per cadence. Use only observed pose cursors
+ * for C06. Authority at the displayed time is sampled solely for comparison. */
+export async function inspectTurn(options={},rates=localRates) {
+  const {mode='lane',jockey=false} = options
+  const run = {reversal:playReversal,lane:playLane,practice:playTurn,pad:playPad}[mode]
+  const cut = mode==='reversal'?91:mode==='practice'?options.cut??199:
+    mode==='pad'||jockey?201:(options.approach??100)+1
+  const frames = []
+  await run(options,(s,c)=>frames.push({s:structuredClone(s),c}))
+  if (jockey) frames.shift() // C06 first draws after movePlayer at tick 80.
+  const id = frames.find(f=>f.s.tick===cut-1).s.selected[0]
+  const authority = frames.map(({s})=>s.players.find(q=>q.id===id))
+  const views = createViews({kitMotion:true})
+  try {
+    return rates.map(rate=>{
+      const p = structuredClone(authority[0])
+      const model = views.model(p)
+      const probes = model.levels.map(mesh=>['left','right'].map(side=>{
+        const boot = bootGeometry(mesh,side)
+        const read = soleProbe(mesh,boot)
+        return {samples:[],sample(tick) {boot.draw();this.samples.push({tick,...read()})}}
+      }))
+      let previous,switched=false
+      const rows = [], switches = []
+      const forward = new Vector3()
+      try {
+        playback(frames,rate,(s,{t,ballTick,playerTicks,dt})=>{
+          const shown = s.players.find(q=>q.id===id)
+          if (s.tick>=cut && (s.selected[0]!==id || s.phase!=='live')) switched=true
+          if (!shown || switched) return
+          for (const key of Object.keys(p)) if (!(key in shown)) delete p[key]
+          Object.assign(p,shown)
+          const cursor = playerTicks?.[id]
+          const touch = s.lastTouch, f = ballTick-s.tick+1
+          const opts = rate.replay ? {replay:true} : {}
+          if (jockey) opts.tickFraction = 1
+          if (Number.isFinite(cursor)) opts.poseTick = cursor
+          if (touch?.playerId===id && touch.tick===s.tick && Number.isFinite(touch.t) &&
+              touch.t>=0 && touch.t<=f && f<=1) opts.tickFraction=f
+          views.update(s,dt)
+          const clock = frames[0].s.tick+t
+          model.draw(s,dt,(_,level)=>{
+            if (clock>=cut-1) for (const probe of probes[level]) probe.sample(clock)
+          },opts)
+          forward.set(0,0,1).applyQuaternion(model.root.quaternion)
+          const root = Math.atan2(forward.x,forward.z)
+          const reference = rate.wire ? cursor??(rate.seat===0?Math.floor(t):ballTick) : s.tick
+          const index = reference-frames[0].s.tick
+          const a = authority[Math.floor(index)], b = authority[Math.ceil(index)]
+          const expected = a && b ? yaw(a)+wrap(yaw(b)-yaw(a))*(index%1) : null
+          const row = {clock,tick:s.tick,cursor,reference,root,selected:s.selected[0]===id,
+            delta:previous?Math.abs(wrap(root-previous.root))*degrees:0,
+            headingError:expected===null?null:Math.abs(wrap(yaw(p)-expected))*degrees,
+            rootError:expected===null?null:Math.abs(wrap(root-expected))*degrees}
+          if (previous && row.selected!==previous.selected) {
+            switches.push({clock,selected:row.selected,from:previous.cursor,to:cursor,
+              stepDeg:row.delta,errorDeg:row.rootError})
+          }
+          if (clock>=cut) rows.push(row)
+          previous = row
+        })
+      } finally { model.dispose() }
+      const turn = rows.filter(r=>r.clock<cut+45)
+      const full = rows.filter(r=>r.clock<cut+80)
+      return {...rate,id,cut,switches,fullPeakDeg:Math.max(...full.map(r=>r.delta)),draws:turn.length,rotated:turn.filter(r=>r.delta>1e-5).length,
+        peakDeg:Math.max(...turn.map(r=>r.delta)),
+        headingError:Math.max(...turn.map(r=>r.headingError??0)),
+        rootError:Math.max(...turn.map(r=>r.rootError??0)),
+        held:turn.filter((r,i)=>i && r.cursor!=null && r.cursor===turn[i-1].cursor).length,
+        heldJumps:turn.filter((r,i)=>i && r.cursor!=null && r.cursor===turn[i-1].cursor && r.delta>1e-5).length,
+        levels:probes.map(pair=>support(pair.map(f=>f.samples),rate.fps)),rows}
+    })
+  } finally { views.dispose() }
+}

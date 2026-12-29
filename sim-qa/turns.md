@@ -1,0 +1,78 @@
+# Turn and turf regression probes
+
+Run from the assembled repository with its own dependencies. Reports are JSON lines.
+
+```sh
+D02_STRICT=1 node --test tests/D02.test.mjs
+node sim-qa/turn-report.mjs turns
+node sim-qa/turn-report.mjs turns '{"seed":42,"mode":"pad","angle":-90}'
+node sim-qa/turn-report.mjs turns '{"mode":"lane","gear":"jog","angle":135,"approach":100,"fixedAim":false}'
+node sim-qa/turn-report.mjs neighbors
+node sim-qa/turn-report.mjs bounce
+node sim-qa/turn-report.mjs bounce '{"seed":20260054,"route":"loft","weather":"rain"}'
+node sim-qa/turn-report.mjs feet
+node sim-qa/turn-report.mjs feet '{"mode":"practice","angle":90}'
+node sim-qa/turn-report.mjs wire
+node sim-qa/turn-report.mjs wire '{"mode":"practice","angle":90}'
+```
+
+## Input traces
+
+Import named functions from `sim-qa/turn-inputs.mjs`. Each takes options and a synchronous
+`record(state,command)` observer. Clone borrowed values before retaining them.
+The initial callback has a null command. Times are 60 Hz simulation ticks.
+
+- `playTurn` drives 11v11 practice. Receive at t19–45 with (.25,.4), through +60° or a high
+  loft away from the runner. Run +X from t112, set approach speed at t166, change at t199.
+  Angles start at +X and increase toward +Z. Signed reversals use one tick at ±135° then
+  exact −X. Set cue false for an uncued reversal. Stop releases the stick for 75 ticks.
+  Carrier means intended route. Check the actual initialPossession, ball distance and lastTouch.
+  The original walking route can lose control before the cut.
+- `playPad` uses B04 controls with fixed field axes. The sprint starts at t138 after +X
+  from t111 and turns at t201. With loft true, use buttons 3+12 at t9–44 facing −X
+  and release at t45. Subsequent challenges are live.
+- `playBounce` uses a short manual 49° loft t43–45 and movement (.45,.2) from t119.
+  Other routes include grazing power, spinning placed shot and high loft.
+- `playLane` isolates the actual pad and movement/contact pipeline on one player.
+  Supply approach zero to start at rest. The jockey variant isolates B03 on Ban,
+  shield held with aim +X, first movement t80 and turn t201.
+- Await `playWalk`, `playReception` and `playReversal` for 22-player controls with staged
+  initial positions. Walk and reception accept seat 0 or 1. Reception starts with a
+  spinning 4 m/s delivery, underside 2 m above the turf, player 4.5 m downfield.
+  Reversal starts toward −X, switches to +X at t91 and ends t185.
+
+## Reading the numbers
+
+`measureTurn` in turns.mjs follows one selected player until a switch or stoppage.
+A zero delay means the first requested tick. Hip and travel alignment mean within 10°.
+Gap is signed travel-to-hip in degrees, undefined at rest. Peak gap uses speeds ≥1 m/s
+before the first observed impact. Overshoot is forward X distance up to the first
+nonpositive X velocity. Repeat counts elapsed ticks to an actual same-player touch.
+Loose counts null possession. Nearby counts opponent centre distances below 1.5 m.
+Use the full rows to distinguish collisions, early loss, a switched player and an
+uncontested miss. The matrix runs seeds 42 and 20260054.
+
+`reboundTrace` in rebounds.mjs uses the real B02 swept path. For gameplay only
+recompute free substeps through the last matching position, velocity and spin before
+a player touch or stoppage. Heights are metres above the turf at the ball underside.
+Incidence, spin and velocities use the two authoritative ticks bracketing the hit.
+Peaks use substep maxima. A truncated flight can end before the apex. Settlement
+means continuous support after the final impact. RollTick also requires bottom
+slip below 1e-6 m/s. A stationary drop comes to rest. The supplied 0.60–1.00 m
+vertical rebound range is a calibration reference only.
+
+`reboundDisplay` samples the B02 Three.js mesh. Compare visible minimum within two
+ticks of impact, visible apex, height error at the displayed ball cursor and angular
+step error against integrated spin (midpoint estimate split at impacts). MaxSpinFieldError
+compares supplied spin vectors in rad/s. A missed impact between draws can have zero
+height error at the actual draw time.
+
+`inspectTurn` in turn-display.mjs uses both skinned levels, heel and forefoot within
+5 mm and ≤12° rotation for loaded windows. Drift measures fixed sole vertices in world
+space. Longest counts consecutive displays with both boots over 20 mm. Duration uses
+sample count divided by FPS. Short running flight and prolonged jockey clearance
+should be reviewed separately. First 45 ticks measure rotation cadence. FullPeakDeg
+uses 80 ticks. Switches includes pre-cut selection changes. Local 120 Hz repeats ticks.
+Wire uses the real 20 Hz codec and client, with ideal delivery or paired 75/25 ms
+delays. Only finite per-player cursors drive live motion. No network sockets, GPU
+timing or video capture are involved. Inspect class outcomes as well as test counts.

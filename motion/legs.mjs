@@ -156,7 +156,7 @@ export function createLeg(THREE, joints, side, sign) {
 
   // Unannounced contact may arrive after the wind-up. Bound the ankle's
   // approach in world space instead of teleporting to an unreachable touch.
-  function constrain(dt, limit, reset, root, contact) {
+  function constrain(dt, limit, reset, root, contact, yawSpeed=18) {
     // Capture the loaded sole, including soft landings outside the nominal
     // gait duty phase. A correction belongs to the swing, never the plant.
     const supporting = locked
@@ -190,7 +190,7 @@ export function createLeg(THREE, joints, side, sign) {
     // take up the last bit of boot clearance as the ankle flattens.
     if (limit && !reset && !contact && !locked) {
       // Finish the free ankle turn before recording the heel-strike yaw.
-      heading = priorYaw+clamp(wrap(heading-priorYaw),-18*dt,18*dt)
+      heading = priorYaw+clamp(wrap(heading-priorYaw),-yawSpeed*dt,yawSpeed*dt)
     }
     const landing = !reset && prior.y>target.y && target.y-sole < .010*reach
     if (!locked && !contact && (landing || target.y<=sole+.005) && Math.abs(pitch)<.055) {

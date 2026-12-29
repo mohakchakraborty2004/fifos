@@ -1782,6 +1782,38 @@ test('diagonal receipt keeps a reachable support through delayed release and a c
   assert.ok(impact<.01 && step<=.250001 && angle<.72)
 })
 
+test('a keeper can depart the replanted stance smoothly when live play resumes', async t=>{
+  const {createPractice}=await import('../integration/practice.mjs')
+  const {playOpening}=await import('../sim-qa/opening.mjs')
+  const game=createPractice({seed:42})
+  const s=game.getState()
+  const p=s.players.find(q=>q.id==='VGR-ave')
+  const m=modelFor(p)
+  t.after(()=>m.dispose())
+  let previous, angles, goal, step=0, angle=0
+  function draw() {
+    m.draw(s,60,{tickFraction:1})
+    if (s.phase==='goal') goal ??= s.tick
+    const feet=['leftFoot','rightFoot'].map(k=>m.joints[k].getWorldPosition(vector()))
+    const current=anglesOf(m.joints)
+    if (goal && s.phase==='live') {
+      step=Math.max(step,...feet.map((pt,i)=>pt.distanceTo(previous[i])))
+      angle=Math.max(angle,angularStep(current,angles))
+    }
+    previous=feet
+    angles=current
+  }
+  await playOpening(game,'cutback',draw)
+  assert.equal(goal,415)
+  while (s.tick<goal+200) {
+    game.step()
+    draw()
+  }
+  assert.equal(s.phase,'live')
+  t.diagnostic(JSON.stringify({step,angle}))
+  assert.ok(step<.1 && angle<.32)
+})
+
 test('a confirmed goal finishes a frozen dive in live play, C16 and corrected seeks', async t=>{
   const {createPractice} = await import('../integration/practice.mjs')
   const {playOpening} = await import('../sim-qa/opening.mjs')
@@ -1830,9 +1862,15 @@ test('a confirmed goal finishes a frozen dive in live play, C16 and corrected se
       const current = anglesOf(actor.joints)
       if (row.tick===487) assert.ok(Math.max(y('leftHand'),y('rightHand'))>y('head'))
       if (row.tick>=488) assert.ok(angularStep(old,current)<.46,'landing at '+row.tick)
-      if (row.tick>=512 && row.tick<=667) for (const side of ['left','right']) {
-        assert.ok(y(side+'Hand')<y('chest'))
-        close(y(side+'Foot'),.045*actor.root.userData.height,.002)
+      if (row.tick>=512 && row.tick<=667) {
+        const sole = .045*actor.root.userData.height
+        const elapsed = (row.tick-score.tick)*DT
+        close(Math.min(y('leftFoot'),y('rightFoot')),sole,.002)
+        for (const side of ['left','right']) {
+          assert.ok(y(side+'Hand')<y('chest'))
+          if (elapsed>.5 && elapsed<1.3) assert.ok(y(side+'Foot')<=sole+.056)
+          else close(y(side+'Foot'),sole,.002)
+        }
       }
       old=current
     }
@@ -1860,6 +1898,34 @@ test('a confirmed goal finishes a frozen dive in live play, C16 and corrected se
   assert.notDeepEqual(pose(),late)
   draw(f)
   assert.deepEqual(pose(),late)
+  // Seek across the recovery, check the real every-third-tick clip,
+  // then leave C16 for the live goal hold immediately before kickoff.
+  const feet = ()=>['leftFoot','rightFoot'].map(k=>m.joints[k].getWorldPosition(vector()))
+  const sole = m.root.userData.height*.045
+  let old, lift=0, step=0, slip=0
+  for (let ms=2000;ms<=2900;ms+=50) {
+    sample(ms)
+    const pair = feet()
+    close(Math.min(...pair.map(p=>p.y)),sole,.002)
+    for (const [i,pt] of pair.entries()) {
+      lift=Math.max(lift,pt.y-sole)
+      if (!old) continue
+      step=Math.max(step,pt.distanceTo(old[i]))
+      if (Math.max(pt.y,old[i].y)<sole+.005) {
+        slip=Math.max(slip,Math.hypot(pt.x-old[i].x,pt.z-old[i].z))
+      }
+    }
+    old=pair
+  }
+  const tail=pose()
+  sample(2000)
+  assert.equal(sample(2900).tick,573)
+  assert.deepEqual(pose(),tail)
+  const live=frames.find(s=>s.tick===666)
+  m.draw(live,60,{tickFraction:1},keeper(live))
+  const exit=Math.max(...feet().map((p,i)=>p.distanceTo(old[i])))
+  t.diagnostic(JSON.stringify({lift,step,slip,exit}))
+  assert.ok(lift>.04 && lift<.065 && step<.105 && slip<.001 && exit<.002)
   m.dispose()
 })
 

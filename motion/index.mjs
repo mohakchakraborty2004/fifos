@@ -9,6 +9,7 @@ import { createDynamics } from './dynamics.mjs'
 import { createGround } from './ground.mjs'
 import { createStride } from './stride.mjs'
 import { createGloves } from './gloves.mjs'
+import { createLanding } from './landing.mjs'
 import { clamp, createLeg, smooth, wrap } from './legs.mjs'
 
 const { atan2, cos, exp, hypot, sin, PI } = Math
@@ -57,6 +58,7 @@ function createSolver(THREE, { root, joints }) {
   const previousArm = new THREE.Quaternion()
   const previousElbow = new THREE.Quaternion()
   const gloves = createGloves(THREE, root, joints)
+  const {regroup,releasing} = createLanding(THREE,legs)
   const offset = new THREE.Vector3()
   const sampled = new THREE.Vector3()
   let displayedDrop, timedStrike = false
@@ -333,6 +335,7 @@ function createSolver(THREE, { root, joints }) {
       target.set(p.pos.x + cos(yaw) * x, leg.sole, p.pos.z - sin(yaw) * x)
       leg.settle(target, yaw + leg.sign * .085, activity)
     }
+    const transfer = regroup(p,root,landing,reset,s)
 
     if (reset) {
       contact = kicking = null
@@ -447,9 +450,10 @@ function createSolver(THREE, { root, joints }) {
     const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
     for (const leg of legs) {
       if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball)
+      const firstStep = releasing(leg)
       const recoverMiss = contact?.missed && age<.1
       const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||
-        (contact?.running && age<.57) ? 15 : 0
+        (contact?.running && age<.57) ? 15 : firstStep ? 3.4 : 0
       const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) &&
         !(moving && dribble && gait.marking>.85 && age>.065)
       if (p.position === 'GK') gloves.brace(leg)
@@ -457,7 +461,7 @@ function createSolver(THREE, { root, joints }) {
       const resetSpeed = settling ? (leg.loaded ? 2.4 : 4.2) : 0
       const recoveryStep = gloves.recovering || landing ? 6.4 : resetSpeed
       leg.constrain(dt,limit || (shortStep ? 5.7 : recoveryStep),reset,root,
-        swing || response.down || response.slide || held)
+        swing || response.down || response.slide || held, firstStep ? 8 : undefined)
     }
 
     const time = s.tick / HZ
@@ -471,6 +475,8 @@ function createSolver(THREE, { root, joints }) {
     const roll = -lean - .18 * stumble - .24 * bump * attack - gloves.roll + response.roll
     const bob = activity * (.016 + .044 * run) * wave * wave
     hips.position.copy(rest)
+    hips.position.x += .048*transfer
+    hips.position.y -= .018*Math.abs(transfer)
     hips.position.y -= .025 + bob + .075 * load + .04 * guard + .02 * anticipate
     hips.position.y -= response.sink + .098*wind
     hips.position.x += .026 * wave - kickSide * strike * .048 + response.side * response.brace * .053

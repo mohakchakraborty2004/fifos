@@ -23,10 +23,18 @@ function crowdCue(state, event, pos) {
     case 'goal': return 'roar'
     case 'post':
     case 'save': return 'gasp'
+    case 'whistle':
+      // The shootout records its outcome on the whistle, including goals.
+      if (event.shootout && event.decision === 'goal') return 'roar'
+      if (event.shootout && event.decision === 'miss') return 'gasp'
+      break
     case 'restart': {
+      // A single award also produces separate ready and taken event IDs.
+      if (event.reason === 'miss' || event.reason === 'goalKick') return 'gasp'
+      if (event.reason != null) break
       const restart = /** @type {State['restart']} */ (event.restart)
       const kind = restart?.kind ?? event.kind ?? state.restart?.kind
-      if (kind === 'goalKick' || event.reason === 'miss') return 'gasp'
+      if (kind === 'goalKick') return 'gasp'
       break
     }
     case 'kick': {

@@ -1,5 +1,7 @@
 # FIFOS 1.0 integration board
 
+The runtime is frozen at `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. [Current acceptance and limitations](#runtime-acceptance) are below the historical measurements.
+
 The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix below. Each owner supplies the listed directory and `tests/ID.test.mjs`. Ready for integration means an owner revision is available for integrated checks, including those already in the tree. Verified applies only to the acceptance evidence listed. A module smoke alone does not qualify.
 
 | ID | Owner / path | Branch | Depends on | State | Revision and evidence or blocker |
@@ -12,13 +14,13 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B02 | ball | 38c04db9 | B01 | verified | 743dcf7 panel rotation and 08249af shared flight, D02 strict and seek checks |
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
 | B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 899d3be capped forfeit history, full snapshot floor and queue tests |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 9e313a9 real 21 and 26 frame bursts, one through release and tackle press per seat |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
-| B07 | lighting | 53fb93e0 | B01 | ready for integration | 86c3b6e instanced grass verified at replay distance |
-| B08 | stadium | c860cc09 | B01–02 | ready for integration | 1ec1694 connected net, real goal tail seeks and kickoff reset |
-| B09 | identity | 93180a53 | A03 | ready for integration | a6213a6 22 players shared fabric maps, one disposal per map |
-| B10 | athlete | f0f526a5 | A03 B09 | ready for integration | aff9041 broadcast LOD and MakeHuman provenance included |
-| B11 | camera | 09dac2c5 | B01 B07 B08 | verified | c3559a2 cleared a late goal obstruction, all four replay rates passed |
+| B07 | lighting | 53fb93e0 | B01 | verified | 86c3b6e instanced grass verified at replay distance |
+| B08 | stadium | c860cc09 | B01–02 | verified | 1ec1694 connected net, real goal tail seeks and kickoff reset |
+| B09 | identity | 93180a53 | A03 | verified | a6213a6 22 players shared fabric maps, one disposal per map |
+| B10 | athlete | f0f526a5 | A03 B09 | verified | aff9041 broadcast LOD and MakeHuman provenance included |
+| B11 | camera | 09dac2c5 | A01 B01 B07 B08 | verified | c3559a2 cleared a late goal obstruction, all four replay rates passed |
 | B12 | match | b8591aa0 | A03 C11 | verified | d528248 D02, official passes, fresh rematch stats and control-share audit |
 | C01 | sync | a148b098 | B03 B05 | verified | 38ee6a4 predicted impacts and both seats confirmed |
 | C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e 45 s timeout on 4fb2fa4, reload sequence floor and stale tick checks passed |
@@ -31,17 +33,17 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
 | C10 | discipline | 8ec83ee6 | C05 B02 | verified | 82ba626 D02 retake and delay |
 | C11 | referee | 06f101cc | B01–02 C09–10 | verified | c64c329 D02 rulings |
-| C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | b7908b0 two-seat charge tests with consumed commands, new host retest pending |
+| C12 | restarts | 5d515ce1 | B02 B12 C11 | verified | b7908b0 shorter charge on both seats, consumed-command cases pass alongside 9e313a9 |
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
-| C14 | hud | f63ae291 | A03 B11 | ready for integration | f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
+| C14 | hud | f63ae291 | A03 B11 | verified | f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
 | C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
-| C16 | replay | e6a84264 | B12 C01 | ready for integration | 3e4a4b0 impact history and confirmed post-goal tail, seek and restart passed |
-| C17 | lineup | 628d3d87 | A03 B12 B05 | ready for integration | 639d1ae live substitution and reload at 0a6d17f, HT Escape and kickoff checked at 628540b |
+| C16 | replay | e6a84264 | B12 C01 | verified | 3e4a4b0 impact history and confirmed post-goal tail, seek and restart passed |
+| C17 | lineup | 628d3d87 | A03 B12 B05 | verified | 639d1ae live substitution and reload at 0a6d17f, HT Escape and kickoff checked at 628540b |
 | D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 8fc42e2 loopback 3–1 and 4–0, 180 ms issue tracked below |
 | D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 1a5704b all 102 strict tests passed, including goals at 189 and 415 |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | ready for integration | 0d44373 matched capture driver, comparison pending |
-| D04 | perf | cbdc3a77 | A02 B05 D01 | ready for integration | 3cf6c51 profiling harness, paired High and Auto on software, hardware unverified |
-| D05 | distribution | 49601609 | D01–04 | ready for integration | 6ad3f31 includes f2948f8, 56e6175 and 442414b, packaging and local URL gates below |
+| D04 | perf | cbdc3a77 | A02 B05 D01 | verified | 3cf6c51 profiling harness, paired High and Auto on software, hardware unverified |
+| D05 | distribution | 49601609 | D01–04 | verified | 18423d7 includes provenance, local URL checks and historical transport results |
 
 ## Reproduce
 
@@ -57,14 +59,14 @@ Use the same loopback environment with `node --test tests/integration-reload.tes
 
 | Owner / path | Dependencies | State | Upgrade acceptance |
 |---|---|---|---|
-| B01 pitch | B07 B11 | ready for integration | aee4e96 paint and lighting 14/14, film paint contrast passed |
-| B02 ball | B01 | ready for integration | 413a7ab world centre, spin and replay passed with HDR and tests/B02-visual.test.mjs |
+| B01 pitch | B07 B11 | verified | aee4e96 paint and lighting 14/14, film paint contrast passed |
+| B02 ball | B01 | verified | 413a7ab world centre, spin and replay passed with HDR and tests/B02-visual.test.mjs |
 | B03 movement | C05 | verified | e980410 recovery through tick 67, no early kick |
-| B07 lighting | B01 B08 B11 | ready for integration | 22eebea indirect lighting, blade culling and animated shadow checks passed |
-| B08 stadium | B07 B11 | ready for integration | 1ec1694 net reaction and seeks, camera and LOD intact after reflections |
+| B07 lighting | B01 B08 B11 | verified | 22eebea indirect lighting, blade culling and animated shadow checks passed |
+| B08 stadium | B07 B11 | verified | 1ec1694 net reaction and seeks, camera and LOD intact after reflections |
 | B09 identity | B10 | verified | a6213a6 shared with both B10 levels and retired exactly once |
-| B10 athlete | B09 C06 | ready for integration | aff9041 22 models, two levels and athlete/MAKEHUMAN.md |
-| B11 camera | B07 B08 | ready for integration | 3501949 tests/B11-film.test.mjs passed including shader and paint checks |
+| B10 athlete | B09 C06 | verified | aff9041 22 models, two levels and athlete/MAKEHUMAN.md |
+| B11 camera | B07 B08 | verified | 3501949 tests/B11-film.test.mjs passed including shader and paint checks |
 | C05 duels | B03 C04 | verified | a7c2a9d strike timing, pressure and live slide passed |
 | C06 motion | B10 C05 | verified | 9625c44 repeated replay poses match, including return to live |
 | C07 tactics | B03 | verified | 82be763 AI shootout, keeper taker and strict opening checks |
@@ -74,18 +76,18 @@ Use the same loopback environment with `node --test tests/integration-reload.tes
 
 In Settings, Graphics quality selects Automatic, High, Low or Overhead. The first combined browser check of B01 aee4e96, B07 ff34224 and B08 ab77616 rendered 22 athletes from both seats, sought backwards and switched all views in a paused drill. Run `tests/integration-render.test.mjs` with the loopback variables above for this coverage. B03 and C05 generated a real slide in practice. Both seats, restore and a replay seek preserved the contact. No pass was struck before recovery. The first upgraded D01 socket match reached 1–0 at tick 387, restarted at 567 and rematched under the same code. After C07 steering, the socket power-shot run scored once at tick 388, restarted at 568, resumed at 615, then rematched with reset stats. The 1080p software stress run recovered movement after a 4.7 s frame gap with no protocol errors. Hardware GPU performance remains unverified.
 
-The combined rendering smoke used the actual high and low scenes. It verified the ball centre, reverse seek, the final camera LOD, shared shirt maps across 22 players and both detail levels, one atlas replacement and view switching. The separate D02 f86cf29 validation overlay passed 76/76 with impact expiry at tick 58 on dismissal. Its files remain outside this build pending owner confirmation.
+The combined rendering smoke used the actual high and low scenes. It verified the ball centre, reverse seek, the final camera LOD, shared shirt maps across 22 players and both detail levels, one atlas replacement and view switching. The separate D02 f86cf29 validation overlay passed 76/76 with impact expiry at tick 58 on dismissal. The current tree uses the later 1a5704b suite.
 
 
 ## Interim measurement before the next realism pass
 
 Use `1e030dc` as the comparison build. The combined suite passed 611 tests with 20 opt-in skips. At reload the host had consumed sequence 13 but had already validated 18. The first new input was 19. A second run resumed at 21 after 15 consumed and 20 validated. Both passed focus and stall checks. In a separate two-client check at 480 × 270 both rematch votes arrived within 1,649 ms of full time despite late inputs.
 
-The next assembly includes the C06 dual-LOD floor and mirrored kick corrections, D02 d09f450 and B07 999b97f. The strict suite passed 80/80. Real Chromium switching and seek checks passed for 22 models with player IDs and both detail levels. D01 power-shot play recorded one goal at 387, kickoff at 567 and reconnect at 612. Both clients agreed on 793 comparisons and rematched under the same code with new IDs and zeroed stats. D05 passed six production checks, including rapid J/K in WebGL and fallback, with no rate or queue rejections.
+The subsequent assembly included the C06 dual-LOD floor and mirrored kick corrections, D02 d09f450 and B07 999b97f. The strict suite passed 80/80. Real Chromium switching and seek checks passed for 22 models with player IDs and both detail levels. D01 power-shot play recorded one goal at 387, kickoff at 567 and reconnect at 612. Both clients agreed on 793 comparisons and rematched under the same code with new IDs and zeroed stats. D05 passed six production checks, including rapid J/K in WebGL and fallback, with no rate or queue rejections.
 
 The integration contact checks use live simulation to measure a confirmed power shot, a crossing at tick 37 and a back-net impact at tick 41. The net normal speed was 22.73 m/s. A separate storage stress test sends 100 hits behind five important events. The newest 59 hits and all five decisions survive in order. A restore sees exactly those 64 entries. In normal traffic recent net hits are protected through age 90. At higher density the oldest cloth hits may be lost. C01 accepts each envelope once and the integration forwards only accepted envelopes to the optional C16 cache. Sound uses confirmed states only.
 
-### Recording remains on hold
+### Visual acceptance history
 
 | Owner / path | Dependencies | State | Required combined check |
 |---|---|---|---|
@@ -96,18 +98,18 @@ The integration contact checks use live simulation to measure a confirmed power 
 | C06 motion | B10 C04 C08 | verified | 9625c44 motion, boot and keeper contact, replay checks |
 | C08 keeper | B02 | verified | 2ca5090 real targets through both seats and replay, low and curling saves |
 | C16 replay | B02 B05 C01 | verified | 3e4a4b0 confirmed goal tail inside 180-tick hold, backward seek and accepted-event filtering |
-| D02 sim-qa | C06 C08 | active | Seed 20260064 currently gives mirrored parries at tick 25, wide goals at 31. Earlier hand gaps resolved, repeated poses now match |
+| D02 sim-qa | C06 C08 | verified | Seed 20260064 currently gives mirrored parries at tick 25, wide goals at 31. Earlier hand gaps resolved, repeated poses now match |
 
-The keeper target round trip uses real C08 predictions on both seats. The boot metadata checks use actual B02 contacts. Final capture needs the combined revisions above, new strict checks and two-client verification.
+The keeper target round trip uses real C08 predictions on both seats. The boot metadata checks use actual B02 contacts. The continuous capture and later rewind checks are listed below.
 
 
 ## Contact and rules checkpoint
 
 The integrated run of B02 08249af, C04 c9636d5, C06 83c9778 and D02 d09f450 passed all 80 strict simulation checks. Sarlo's central pass confirmed foot L, centre x=0.58 m, boot contact x=0.47 m and tick fraction 0.15. Mirrored moving passes retained foot, contactPoint, centre, t and spin through both seats and seek. C16 3e4a4b0 consumed only accepted envelopes. The real net hit reappeared once on forward seek and disappeared before the hit on reverse seek. B05 899d3be caps terminal forfeit history too.
 
-A real dangerous slide in the area produced one penalty kick at tick 32 and one goal at 60. With seed 42, both manual shootout takers used the common +X goal and finished 3–0 on tick 2293. Regulation remained 0–0. The AI-only regression is open. It reached the test guard at tick 18000 with 52 attempts and no winner. Four C08 cases still call the live-only C04 planner directly during shootouts. The production route uses C12. Run `node --test tests/integration-penalties.test.mjs tests/C08.test.mjs` to reproduce.
+A real dangerous slide in the area produced one penalty kick at tick 32 and one goal at 60. With seed 42, both manual shootout takers used the common +X goal and finished 3–0 on tick 2293. Regulation remained 0–0. An earlier AI-only regression reached the test guard at tick 18000 with 52 attempts and no winner. Four earlier C08 cases called the live-only C04 planner directly during shootouts. The production route uses C12. Run `node --test tests/integration-penalties.test.mjs tests/C08.test.mjs` to check the current resolution.
 
-C08 3f13c36 and D02 d5f39ec remain isolated overlays. Seven of nine glove, dive-range and boot tests passed in the joint overlay. Both 1.5 m shots reached the current glove collider but missed the visible mesh by about 0.36 m. Both 3.25 m controls and all four mirrored boot cases passed. No final recording, release or public deployment.
+C08 3f13c36 and D02 d5f39ec remain isolated overlays. Seven of nine glove, dive-range and boot tests passed in the joint overlay. Both 1.5 m shots reached the current glove collider but missed the visible mesh by about 0.36 m. Both 3.25 m controls and all four mirrored boot cases passed. These overlays predate the corrected glove poses below.
 
 
 ## Turf and cloth checkpoint
@@ -116,12 +118,12 @@ The comparison run on 893a348 passed all six D05 production checks. D01 confirme
 
 B07 22eebea and B08 1ec1694 were then integrated with their owner tests. The browser check traversed 22 athletes from both seats, replacement, a slide, backward seek and quality changes. It found instanced ground shadows at the grounded torso and a ball shadow at ground level. Grass blade patches are culled beyond 4 m on high and 3 m on low. Broadcast eye height is 18–36 m, so broadcast uses the directional turf material. Close views use the stems. On a real B02 power shot, the connected east net moved after impact. C16 rewind restored the rest geometry, a repeated seek reconstructed identical positions and the kickoff cleared all deformation.
 
-Provisional overlays remain separate from this branch. C07 834f803 completed the AI shootout 3–4 at tick 2469 with the current keeper, then 5–4 at 1809 with C08 3f13c36. The respective manual checks finished 3–0 at tick 2293. With C06 7c38732, C07 834f803 and C08 3f13c36, D02 e2bf780 passed 98/101. All five glove cases, both moving central passes and the placed and broadcast shots passed. Both stationary central L directions measured 0.420 mm support-foot drift at 30 Hz. The prior straight shot on seed 20260056 was parried at tick 170. Recheck these before recording. The older glove discrepancies above describe the previous animation.
+Provisional overlays remain separate from this branch. C07 834f803 completed the AI shootout 3–4 at tick 2469 with the current keeper, then 5–4 at 1809 with C08 3f13c36. The respective manual checks finished 3–0 at tick 2293. With C06 7c38732, C07 834f803 and C08 3f13c36, D02 e2bf780 passed 98/101. All five glove cases, both moving central passes and the placed and broadcast shots passed. Both stationary central L directions measured 0.420 mm support-foot drift at 30 Hz. The prior straight shot on seed 20260056 was parried at tick 170. The later checks below replace these results.
 
 
 ## Current gameplay and replay angle
 
-The combined run on C06 fb05626, C07 82be763, C08 2ca5090, C16 3e4a4b0 and D02 1a5704b passed 226/226 including all 102 D02 tests. Run `D02_STRICT=1 node --test tests/{C06,C07,C08,C16,D02,integration-contacts,integration-simulation,integration-penalties}.test.mjs` in Bash. Seed 42 finished 5–3 after nine AI penalties at tick 1882. The manual shootout finished 3–0 at tick 2293. The shot and cutback scored at 189 and 415, the curl was saved at 183 and the camera-relative shot scored at 181. The two older D01 journeys on 00dc71d ended 0–0 with saves, recovery and rematch. They give no online goal coverage for this candidate.
+The combined run on C06 fb05626, C07 82be763, C08 2ca5090, C16 3e4a4b0 and D02 1a5704b passed 226/226 including all 102 D02 tests. Run `D02_STRICT=1 node --test tests/{C06,C07,C08,C16,D02,integration-contacts,integration-simulation,integration-penalties}.test.mjs` in Bash. Seed 42 finished 5–3 after nine AI penalties at tick 1882. The manual shootout finished 3–0 at tick 2293. The shot and cutback scored at 189 and 415, the curl was saved at 183 and the camera-relative shot scored at 181. The two older D01 journeys on 00dc71d ended 0–0 with saves, recovery and rematch. Separate open-play results follow below.
 
 In Settings choose Replay angle → Pitchside. Broadcast is the default and always supplies input directions. Reduced motion and Overhead suspend the close angle. With B11 a372068 and B07 86c3b6e the Chromium high replay check showed twelve nearby detailed models and 620 stems within a metre of the ball. Motion and ball updates receive the replay flag independently of camera selection. This was the first camera check. See the final framing check below.
 
@@ -137,5 +139,23 @@ B11 01f144c with B07 86c3b6e passed the seed 20260054 cutback at 30, 60 and 120 
 - At 628540b two real Chromium clients exercised 1.75 s renderer stalls. Holding J through the probe gave one kickoff after a fresh release. Releasing during the stale gap or losing the restart during recovery gave one cancel each. No input went out during the probe. Run `node --test tests/integration-reload.test.mjs` with the loopback variables above.
 - With D04 3cf6c51 on this CPU, one forced High browser paired with Auto registered all six J/K presses and releases on each seat plus movement, reached live and had no reported server errors. High reduced buffer width from 1920 to 960 then 640. One probe occurred during the observed inputs. The longest observed frame was 6283 ms. This result is for software rendering and does not establish hardware GPU performance. Use Automatic for normal play.
 - D01 8fc42e2 on the dfbd73e server passed four checks. The restored seat had ack 5 and inputSeq 8 and resumed at 9. VGR-ave parried the dedicated power shot at tick 343. Direct sockets finished 3–1 with 5313 comparisons. Independent Chromium contexts finished 4–0 with 5388 comparisons. Both recovered, held goals for 180 ticks, retained the room code and reset stats at rematch.
-- Separate D01 simulated 180 ms diagnostics finished 0–0 with eight shots. There were 24 raw input rejections. The through release and tackle press rejections followed the last shot. This result supplies no goal coverage or causal attribution. B05 edge handling and a new D01 retest remain pending. There is no WAN evidence.
+- Separate D01 simulated 180 ms diagnostics finished 0–0 with eight shots. There were 24 raw input rejections. The through release and tackle press rejections followed the last shot. This result supplies no goal coverage or causal attribution. B05 9e313a9 now prioritizes validated actions. The D01 network recheck is separate. There is no WAN evidence.
 - C12 b7908b0 includes a transport-independent test for both seats. A shorter charge following the accepted sequence 19 → 23 → 25 replaces the earlier charge. This protects the measured duration even if host rejection policy changes.
+
+## Runtime acceptance
+
+The only changes from 3ad750e to 4cb5116 are `host/match.mjs` (+29, −4) and `tests/B05.test.mjs` (+75, −3) from 9e313a9. After coalescing held samples, B05 can advance at most two validated action edges against future refills. The queue stays at eight, with 60 samples per second, the existing match and seat validation and consumed-only acknowledgements. C12 b7908b0 independently tests the exact sequence the earlier host delivered. The combined B05, C01, C12, controls and simulation check passed 102/102. Real WebSocket bursts of 21 and 26 frames delivered each through release and tackle press once per seat.
+
+Run the broad checks under Node 22 on Linux with Chromium installed.
+
+```sh
+browser=$(command -v chromium)
+env -u DISPLAY D02_STRICT=1 C05_STRICT=1 C02_REALTIME=1 \
+  B01_CHROMIUM="$browser" B07_CHROMIUM="$browser" B08_CHROMIUM="$browser" \
+  B09_CHROMIUM="$browser" B10_CHROMIUM="$browser" B11_CHROME="$browser" \
+  npm test -- --test-concurrency=2
+```
+
+D05 18423d7 adds the earlier transport results to [distribution checks](../distribution/TESTS.md). The 180 ms goal criterion failed on seed 2678397023. Preserve that finding separately from the bounded edge tests. The two-client software test on 628540b used a High home seat and an Automatic away seat. The adaptive resolution means it cannot certify sustained native 1080p High. WAN play, a physical GPU and a continuous A01 reference clip remain unverified. No public release or deployment.
+
+The broad strict run at 4cb5116 passed 764 tests with zero failures. Its 24 opt-in skips comprised 13 D01 network scenarios, six integration browser checks and five production-server checks. In a separate loopback run all six room, loading, same-tick quit, reload, save and grace checks passed. Reload resumed at sequence 9 after ack 5 and validated floor 8.

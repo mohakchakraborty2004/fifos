@@ -123,6 +123,8 @@ Each player chooses their own **Graphics quality**.
   Otherwise it requests High.
 - **High · 3D** requests stadium reflections, floodlight glow and richer
   shadows even in a small window. Effects depend on hardware support.
+  During online play, the game can reduce resolution if frames take
+  too long to draw while keeping High effects enabled.
 - **Low · 3D** keeps the stadium, moving nets and animated players while
   reducing graphics work.
 - **Overhead · 2D** shows the pitch from above. Camera height, zoom and

@@ -15,7 +15,7 @@ function setup(t, options = {}) {
   const simulation = {
     create(config) {
       configs.push(config)
-      const { lineups, ...match } = config
+      const { room, ...match } = config
       return { ...samples().live, ...match, tick: 0, clock: 0 }
     },
     step(state, inputs, connected) {
@@ -238,6 +238,7 @@ test('lineups use the seat roster, clear ready and club preferences, and stay di
     assert.equal(view.seats[0].token, undefined)
     assert.deepEqual(update.xi, xi)
     view.seats[seat].lineup = lineup
+    view.seats[seat].tacticsSeq = update.seq
     return { ok: true }
   }
   b.post('ready', { ready: true })
@@ -253,8 +254,12 @@ test('lineups use the seat roster, clear ready and club preferences, and stay di
   a.post('tactics', { ...msg, seq: 2 })
   assert.equal(calls, 2)
   const matchId = load()
-  assert.deepEqual(configs[0].lineups, [lineup, null])
-  assert.equal(configs[0].room, undefined)
+  assert.equal(configs[0].lineups, undefined)
+  assert.equal(configs[0].room.matchId, matchId)
+  assert.deepEqual(configs[0].room.seats[0].lineup, lineup)
+  assert.deepEqual(Object.keys(configs[0].room.seats[0]).sort(),
+    ['clubId', 'connected', 'lineup', 'loaded', 'nickname', 'ready', 'rematch', 'swap'])
+  assert.ok(configs[0].room.seats.every(seat => seat.loaded))
   const update = { matchId, seq: 1, formation, width: 'wide' }
   assert.equal(a.post('tactics', { ...update, matchId: 'old' }).code, 'STALE_MATCH')
   assert.equal(a.post('tactics', { ...update, seat: 1 }).type, 'error')

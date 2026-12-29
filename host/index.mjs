@@ -134,7 +134,6 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     room.deadline = Date.now() + 30_000
     room.config = { matchId: randomUUID(), seed: randomBytes(4).readUInt32BE(),
       settings: { ...room.settings }, clubs: room.seats.map(p => p.clubId) }
-    if (room.seats.some(p => p.lineup)) room.config.lineups = room.seats.map(p => p.lineup ?? null)
     for (const p of room.seats) {
       p.tacticsSeq = -1
       p.ready = true
@@ -147,7 +146,8 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
   function start(room) {
     try {
       room.match = createMatch({
-        config: room.config, seats: room.seats, simulation, createLoop, codec, send,
+        config: { ...room.config, room: publicRoom(room) },
+        seats: room.seats, simulation, createLoop, codec, send,
         onStepMs: qa(room) ? options.onStepMs : undefined,
         changed(phase) {
           room.phase = phase
@@ -250,8 +250,9 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
           view.seats[seat].tacticsSeq = p.tacticsSeq
           const result = simulation.lobbyMessage?.(view, seat, msg)
           check(result?.ok !== false, 'INVALID_LINEUP', result?.reason || 'Check the starting lineup.')
-          p.lineup = result?.ok ? view.seats[seat].lineup ?? lineup : lineup
-          p.tacticsSeq = msg.seq
+          const updated = view.seats[seat]
+          p.lineup = result?.ok ? updated.lineup : lineup
+          p.tacticsSeq = result?.ok ? updated.tacticsSeq : msg.seq
           resetVotes(room)
           return lobby(room)
         }

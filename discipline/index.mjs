@@ -87,17 +87,20 @@ export function recallForGoal(state, goal, ctx) {
   const prior = ctx.advantageAtStart
   const sameTick = current?.tick === s.tick && current.t <= t + 1e-12
   const pending = sameTick ? current : prior?.pending ?? current
-  if (!pending || pending.team === goal.team) return null
+  if (!pending) return null
   const elapsed = s.tick - pending.tick + t - pending.t
   if (elapsed < -1e-12 || elapsed * ctx.dt >= WINDOW_SECONDS) return null
-  if (!sameTick && pending.shot) return null
-  if (ctx.touches.some(hit => hit.team === pending.team && SHOTS.has(hit.kind) &&
-      (!sameTick || hit.t >= pending.t) && hit.t <= t + 1e-12)) return null
+  // Restore sanctions even when the goal stands. A later foul may already
+  // have queued a DOGSO caution that the beneficiary's goal cancels.
   if (!sameTick && prior) {
+    s.advantage = pending
     m.cards = prior.cards
     delete m.submitted
   }
   delete ctx.advantageAtStart
+  if (pending.team === goal.team || (!sameTick && pending.shot)) return null
+  if (ctx.touches.some(hit => hit.team === pending.team && SHOTS.has(hit.kind) &&
+      (!sameTick || hit.t >= pending.t) && hit.t <= t + 1e-12)) return null
   return recall(s, m, pending, t)
 }
 
@@ -206,19 +209,27 @@ export function evaluateFouls(state, ctx) {
   if (pending) {
     const shot = touches.some(t => t.team === pending.team && SHOTS.has(t.kind) &&
       (!foul || t.t < foul.decision.t))
-    const expired = (s.tick - pending.tick - pending.t + 1) * ctx.dt >= WINDOW_SECONDS
+    const expiresAt = WINDOW_SECONDS / ctx.dt - (s.tick - pending.tick) + pending.t
+    const expired = expiresAt <= 1
+    // Control reported at tick end can come from a touch after the crossing
+    // or even after the window closed. An existing loss still starts at t=0.
+    const last = touches.at(-1)
+    const takeover = last?.team === s.possession ? last.t : 0
+    const lost = s.possession === null ? expired
+      : s.possession !== pending.team && takeover <= expiresAt
     // A crossing can precede this tick's shot, foul or expiry. Keep the prior
     // call and queued sanctions only while C11 orders those events.
-    if (!pending.shot && (shot || foul || expired)) {
+    if (foul || expired || (!pending.shot && (shot || lost))) {
       ctx.advantageAtStart = { pending: { ...pending }, cards: m.cards.slice() }
     }
     pending.shot ||= shot
-    const lost = s.possession === 1 - pending.team || (expired && s.possession === null)
     if (!pending.shot && lost && (!foul || foul.decision.team !== pending.team)) {
+      const lossT = s.possession === null ? Math.max(0, expiresAt) : takeover
+      const t = Math.min(lossT, foul?.decision.t ?? 1)
       // The original restart stands. At the whistle only independent misconduct
       // survives, since the new challenge cannot deny an attack already stopped.
-      const simultaneous = foul?.decision.t === 0 ? foul.delayed : null
-      return recall(s, m, pending, 0, simultaneous)
+      const simultaneous = foul?.decision.t === t ? foul.delayed : null
+      return recall(s, m, pending, t, simultaneous)
     }
     if (expired || foul) played(s, m, pending)
     else return null

@@ -1014,6 +1014,42 @@ test('beneficiary goals and an earlier confirmed header preserve the goal and on
   }
 })
 
+test('C11 keeps a beneficiary goal ahead of a catch, a later foul or loose-ball expiry',
+  requires('referee/index.mjs'), async () => {
+    const { decide } = await import('../referee/index.mjs')
+    for (const [later, elapsed, t] of [
+      ['catch', 1, 0.8],
+      ['foul', 1, 0.8],
+      ['expiry', 120, 0.8],
+      ['catch', 120, 0.3] // Advantage already expired when the keeper catches the ball.
+    ]) {
+      const s = match({ possession: 0 })
+      const dogso = later === 'foul'
+      tick(s, [challenge({ dogso, clearChance: true, reckless: !dogso, t })])
+      s.tick += elapsed
+      const ctx = { dt: 1 / 60, touches: [], evidence: [], prevBall: ball(52.5),
+        path: [{ t: 0, pos: ball(52.5) }, { t: 1, pos: ball(52.72) }] }
+      s.ball.pos = ball(52.72)
+      if (later === 'catch') {
+        s.lastTouch = { ...touch('K', 'catch', 0.75, ball(52.665)), tick: s.tick }
+        ctx.touches.push(s.lastTouch)
+        s.ball.heldBy = 'K'
+        s.possession = 1
+      } else if (later === 'foul') {
+        ctx.evidence.push(challenge({ dangerous: true, t: 0.75 }))
+      } else s.possession = null
+      const candidate = evaluateFouls(s, ctx)
+      assert.equal(s.advantage, null)
+      const ruling = decide(s, ctx, null, candidate)
+      const settled = finalizeSanctions(s, ruling, ctx)
+      assert.equal(settled.type, 'goal', later)
+      assert.equal(settled.team, 0)
+      assert.equal(settled.t, 0.5)
+      assert.deepEqual((settled.cards ?? []).map(c => c.reason), dogso ? [] : ['reckless challenge'], later)
+      assert.equal(settlePeriodSanctions(s, null, ctx), null)
+    }
+  })
+
 test('a slide leaves the untouched ball rolling into the beneficiary’s own goal (seed 42)',
   requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
     const { matchFactory } = await import('../sim-qa/match.mjs')

@@ -203,7 +203,7 @@ test('a later slide cannot displace the earlier loss of advantage on a goal cros
 
 test('only a shot through the fractional advantage deadline can keep play live',async()=>{
   const make = await matchFactory(42)
-  for (const when of [null,.39,.4,.41,.9]) {
+  for (const when of [null,.39,.4,.400001,.41,.9]) {
     const {s,runner,marker,context,adjudicate} = make()
     s.possession = 0
     const initial = context()
@@ -298,3 +298,39 @@ for (const team of [0,1]) for (const standIn of [false,true]) {
     }
   })
 }
+
+test('a live strike on the last tick of advantage counts only through the foul fraction',async()=>{
+  const make = await matchFactory(42)
+  // Vary boot phase alone to release before, at and after the same cutoff.
+  for (const [stride,contact,counts] of [[.5,.241908,true],[.916984246515049,.4,true],[0,.508092,false]]) {
+    const {s,runner,marker,tick} = make()
+    place(runner,0,0).facing = xy(1)
+    place(marker,-1.369112,0).facing = xy(1)
+    runner.stride = stride
+    launch(s,xyz(.86,.11),xyz(3))
+    s.possession = 0
+    s.lastTouch = {team:0,playerId:runner.id,tick:0,t:0,kind:'dribble',
+      pos:{...s.ball.pos},save:false,deliberate:true}
+    tick(null,{action:'slide',edge:'press',aim:xy(1)})
+    assert.ok(Math.abs(s.advantage.t-.4)<1e-12)
+    const original = structuredClone(s.advantage.decision.restart)
+    for (let i=2;i<=120;i++) {
+      tick(i<79 ? null : {move:xy(1)})
+      assert.equal(s.possession,null)
+    }
+    tick({move:xy(1),action:'shot',edge:'release',held:.5,aim:xy(1)})
+    assert.equal(s.lastTouch.tick,121)
+    assert.equal(s.lastTouch.kind,'shot')
+    assert.ok(Math.abs(s.lastTouch.t-contact)<1e-6)
+    assert.equal(s.phase,counts?'live':'stoppage')
+    assert.equal(s.stats[0].shots,Number(counts))
+    assert.equal(s.stats[1].fouls,1)
+    assert.deepEqual(s.events.filter(e=>e.type==='whistle').map(e=>e.restart),counts?[]:[original])
+    if (!counts) {
+      tick()
+      assert.equal(s.stats[1].yellowCards,1)
+      assert.deepEqual(s.personnel[1].cautions.map(c=>c.playerId),[marker.id])
+      assert.deepEqual(s.restart,original)
+    }
+  }
+})

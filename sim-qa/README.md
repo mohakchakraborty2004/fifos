@@ -818,3 +818,40 @@ forearm against sleeve, with unchanged deepest sampled penetration.
 Inside at 141 added seven broadcast face pairs between Ventel's left hand
 and shorts at 60 Hz. Loss-late at 163 had pre-existing left hand contact
 on Orlen, with close depth changing from 17.18 to 17.61 mm.
+
+### Sarlo pass timing and foot change
+
+Seed 42, production practice, home seat, field axes. Press pass at tick 3,
+aim (0.8, 0.6), assist 0.5. Move (0.25, 0.4) from tick 19 through release
+inclusive. Release at R with held = (R − 3)/60, then idle for six ticks.
+Use `playPassTransfer(42,R,record,aim)` for the live command and state
+callback. Clone inside the callback to retain a frame. Use
+`inspectPassTransfer(42,R,{kitMotion:true,aim:{x:.8,z:.6}})` from
+`sim-qa/index.mjs` for both 30 Hz phases, 60 and 120 Hz.
+
+```sh
+node sim-qa/pass-report.mjs --kit 40 41 42 43
+node sim-qa/pass-report.mjs --kit --aim=0.6,-0.8 --json 38
+D02_KIT=1 D02_TRANSFER=1 D02_STRICT=1 node --test --test-name-pattern='carrier pass|diagonal pass' tests/D02.test.mjs
+```
+
+Omit `--kit` and `D02_KIT` on a motion-only control. The ordinary trace test
+checks commands and the R→L change. `D02_TRANSFER=1` runs the separate
+geometry regressions. These remain red on the carrier candidate. Each
+release uses one simulation, independent motion histories for impact
+and visible endpoints, both boots and both skinned levels. Skipped
+contacts at 30 Hz have null impact. Check named surface gap and point
+error within 10 mm, the other boot clear, both endpoint gaps nonnegative
+through follow-through (0.001 mm numerical allowance), and each visible
+ankle displacement within 260 mm per elapsed tick. The report lists raw
+displacement per draw. Negative gaps mean penetration. A lifted ankle
+can jump without a flat-foot slip.
+
+On 3eb8c12 with C06 ccf186d and B10 29ccdda, the six failing variants are
+releases 40–42 and three alternative aims. At 60 Hz release 42 has a right
+impact gap of −106.33 mm, left ankle travel of 840.26 mm from tick 41,
+and left endpoint gap of −68.7 mm at 44. The left boot starts 46 mm above
+ground, lands at 42 and remains planted. Release 43 strikes with the left
+foot and clears. Release 38 at (1, 0) clears at impact but catches the left
+boot at 39. Release 38 at (0.6, −0.8) and 40 at (0.6, 0.8) penetrate on
+the right at impact. These observations describe the candidate only.

@@ -460,3 +460,55 @@ if(process.env.D02_KIT==='1'){
     }
   })
 }
+
+test('D02 diagonal pass command trace covers both sides of the foot change',{skip:pending},async()=>{
+  const {playPassTransfer}=await import('../sim-qa/index.mjs')
+  for(const release of [40,41,42,43]){
+    const {hit}=await playPassTransfer(42,release,(c,s)=>{
+      assert.equal(c.tick,s.tick)
+      assert.deepEqual(c.move,c.tick>=19 && c.tick<=release?{x:.25,z:.4}:{x:0,z:0})
+      assert.equal(c.action,c.tick>=3 && c.tick<=release?'pass':'none')
+      if(c.tick===release){
+        assert.equal(c.held,(release-3)/60)
+        assert.equal(c.edge,'release')
+        assert.deepEqual(c.aim,{x:.8,z:.6})
+      }
+    })
+    assert.deepEqual([hit?.tick,hit?.playerId,hit?.foot],[release,'CBA-sar',release===43?'L':'R'])
+  }
+})
+
+// Independently enable this regression on either side of the B10 rollout.
+// Check both legs even when a 30 Hz draw skips the actual release.
+if(process.env.D02_TRANSFER==='1'){
+  for(const [release,x,z] of [
+    ...[36,37,38,39,40,41,42,43,44,45].map(t=>[t,.8,.6]),
+    [38,1,0],[38,.6,-.8],[40,.6,.8]
+  ])test(`D02 carrier pass release ${release} aim ${x},${z} seed=42`,async()=>{
+    const {inspectPassTransfer}=await import('../sim-qa/index.mjs')
+    const {tracks,hit}=await inspectPassTransfer(42,release,{
+      aim:{x,z},kitMotion:process.env.D02_KIT==='1'
+    })
+    const errors=[]
+    for(const {hz,phase,impact,frames} of tracks){
+      const label=phase??hz
+      assert.equal(Boolean(impact),hz!==30 || (release%2===1)===(phase==='odd'))
+      for(const side of ['L','R']){
+        for(const f of frames){
+          const step=f.ankleMm[side]/(f.tick-f.from)
+          if(!(step<=260.001))errors.push([label,f.tick,side,'ankle mm/tick',step])
+        }
+        for(const level of ['close','broadcast']){
+          if(impact){
+            const {gapMm,pointMm}=impact[level][side]
+            if(side===hit.foot?!(Math.abs(gapMm)<=10 && pointMm<=10):!(gapMm>=-.001))
+              errors.push([label,level,side,'impact gap/point mm',gapMm,pointMm])
+          }
+          for(const f of frames)if(f.tick>=release && !(f[level][side].gapMm>=-.001))
+            errors.push([label,level,f.tick,side,'endpoint gap mm',f[level][side].gapMm])
+        }
+      }
+    }
+    assert.deepEqual(errors,[])
+  })
+}

@@ -79,3 +79,10 @@ export async function inspectLocomotion(seed=42,route='stride',options) {
   const {scanLocomotion}=await import('./locomotion.mjs')
   return scanLocomotion(seed,route,options)
 }
+
+export {playPassTransfer} from './locomotion-inputs.mjs'
+
+export async function inspectPassTransfer(seed=42,release=41,options){
+  const {scanPassTransfer}=await import('./pass-transfer.mjs')
+  return scanPassTransfer(seed,release,options)
+}

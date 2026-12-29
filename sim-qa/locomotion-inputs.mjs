@@ -13,7 +13,7 @@ export const locomotionRoutes = {
   cutback: {end:501,actor:'CBA-sar'}
 }
 
-function input(s,route,cut) {
+function input(s,route,cut,{release:passTick=38,aim=xy(.8,.6)}={}) {
   const t = s.tick+1
   const c = command(s,0,{assist:.5,aim:xy()})
   if (route==='idle') return c
@@ -22,10 +22,10 @@ function input(s,route,cut) {
       held:(t-39)/60,aim:xy(1,0),move:t<60?xy():t<116?xy(-1,0):xy(0,1)})
     return c
   }
-  const short = route==='pass', release = short?38:45
+  const short = route==='pass', release = short?passTick:45
   if (t>=19 && t<=release) c.move=xy(.25,.4)
   if (t>=3 && t<=release) Object.assign(c,{
-    action:short?'pass':'through',aim:short?xy(.8,.6):xy(.5,Math.sin(Math.PI/3)),
+    action:short?'pass':'through',aim:short?{...aim}:xy(.5,Math.sin(Math.PI/3)),
     edge:t===3?'press':t===release?'release':'hold',held:Math.min(release-3,t-2)/60
   })
   if (t>=111 && (cut || t<=205)) {
@@ -64,4 +64,23 @@ export async function playLocomotion(seed=42,route='stride',record) {
     observe(c)
   }
   return {seed,route,actor,end,events,selection,phases,score:[...s.score]}
+}
+
+/** Replay a legal diagonal reception, varying only aim and release time.
+ * Watch the mutable state synchronously through six follow-through ticks. */
+export async function playPassTransfer(seed=42,release=41,record,aim=xy(.8,.6)){
+  if(!Number.isInteger(release)||release<4||release>45)throw new RangeError('Expected release tick 4–45')
+  if(!(Math.hypot(aim.x,aim.z)<=1))throw new RangeError('Aim outside unit circle')
+  const {createPractice}=await import('../integration/practice.mjs')
+  const game=createPractice({seed})
+  const s=game.getState()
+  let hit
+  for(let tick=1;tick<=release+6;tick++){
+    const c=input(s,'pass',undefined,{release,aim})
+    game.step(c)
+    if(tick===release && s.lastTouch?.tick===tick && s.lastTouch.kind==='pass' &&
+       s.lastTouch.playerId===s.selected[0])hit=structuredClone(s.lastTouch)
+    record?.(c,s)
+  }
+  return {seed,release,aim,hit}
 }

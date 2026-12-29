@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FIFOS · Simulation clock</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; min-height: 100svh; display: grid; place-items: center;
+    background: #0c171a; color: #f3fbf9; font: 16px system-ui, sans-serif }
+  main { width: min(90%, 740px); padding: 1rem 0 }
+  header, footer, section { display: flex; justify-content: space-between; align-items: center; gap: 1rem }
+  header, small { color: #a3c4bd; font: 600 0.8rem monospace; letter-spacing: 0.1em }
+  strong { font: italic 900 1.65rem system-ui; color: #d3ff6e; letter-spacing: -0.05em }
+  h1 { margin: 1rem 0; font-size: clamp(2rem, 6vw, 3.25rem); letter-spacing: -0.05em }
+  section { border-top: 1px solid #33504f; padding: 1rem 0 }
+  section div { flex: 1 }
+  output { display: block; font: 500 clamp(1.7rem, 6vw, 3rem) monospace }
+  #tick { color: #d3ff6e }
+  #track { position: relative; aspect-ratio: 4; border-radius: 12px; overflow: hidden;
+    background: repeating-linear-gradient(90deg, #176652 0 10%, #1c705b 10% 20%) }
+  #track::before, #track::after { content: ''; position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%,-50%); border: 1px solid #ffffff80 }
+  #track::before { width: 18%; aspect-ratio: 1; border-radius: 50% }
+  #track::after { height: 100%; border-right: 0 }
+  canvas, #marker { position: absolute; z-index: 1 }
+  canvas { width: 100%; height: 100% }
+  #marker { width: 2.75%; aspect-ratio: 1; border-radius: 50%; background: white;
+    top: 50%; transform: translate(-50%, -50%); box-shadow: 0 3px 4px #0005 }
+  footer { margin-top: 1.25rem; flex-wrap: wrap }
+  button { border: 0; border-radius: 6px; background: #d3ff6e; color: #0c171a;
+    padding: 0.8rem 1rem; font: 650 0.95rem system-ui; cursor: pointer }
+  button:hover { background: white }
+  p { color: #a3c4bd; line-height: 1.5 }
+</style>
+<script type="importmap">
+  { "imports": { "three": "../node_modules/three/build/three.module.js" } }
+</script>
+<main>
+  <header><strong>FIFOS</strong>60 HZ / FIXED STEP</header>
+  <h1>Simulation clock</h1>
+  <section>
+    <div><small>TICKS</small><output id="tick" aria-live="off">0</output></div>
+    <div><small>FRAMES</small><output id="frames" aria-live="off">0</output></div>
+  </section>
+  <div id="track" aria-hidden="true"><div id="marker"></div></div>
+  <footer>
+    <button id="toggle">Pause rendering</button>
+    <small id="mode">DOM</small>
+  </footer>
+  <p>Pause rendering to freeze the ball and frame count. The simulation keeps ticking.</p>
+</main>
+<script type="module">
+  import { createLoop } from './index.mjs';
+
+  const tickLabel = document.querySelector('#tick');
+  const frames = document.querySelector('#frames');
+  const toggle = document.querySelector('#toggle');
+  const marker = document.querySelector('#marker');
+  let drawing = true;
+  let frameCount = 0;
+  let previous = 0;
+  let current = 0;
+  // The track spans 8 m. Use a DOM marker until Three.js and WebGL are ready.
+  let draw = x => { marker.style.left = (50 + x * 100 / 8) + '%'; };
+
+  toggle.onclick = () => {
+    drawing = !drawing;
+    toggle.textContent = drawing ? 'Pause rendering' : 'Resume rendering';
+  };
+
+  createLoop({
+    step(dt, tick) {
+      previous = current;
+      current = 3.5 * Math.sin(Math.PI * tick * dt / 2);
+      tickLabel.value = tick;
+    },
+    render(alpha) {
+      if (!drawing) return;
+      draw(previous + (current - previous) * alpha);
+      frames.value = ++frameCount;
+    },
+  }).start();
+
+  try {
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
+    if (!context) throw new Error('WebGL 2 unavailable');
+    const THREE = await import('three');
+    const renderer = new THREE.WebGLRenderer({ canvas, context, alpha: true });
+    renderer.setSize(1600, 400, false);
+    const camera = new THREE.OrthographicCamera(-4, 4, 1, -1, 0.1, 10);
+    camera.position.set(0, 4, 0);
+    camera.up.set(0, 0, -1);
+    camera.lookAt(0, 0, 0);
+    const scene = new THREE.Scene();
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.11), new THREE.MeshStandardMaterial());
+    ball.position.y = 0.11;
+    const sun = new THREE.DirectionalLight(0xffffff, 3);
+    sun.position.set(-2, 3, -2);
+    scene.add(ball, sun, new THREE.AmbientLight(0xffffff, 0.8));
+    draw = x => {
+      ball.position.x = x;
+      renderer.render(scene, camera);
+      if (marker.isConnected) marker.replaceWith(renderer.domElement);
+    };
+    document.querySelector('#mode').textContent = 'THREE.JS / WEBGL';
+  } catch {
+    document.querySelector('#mode').textContent = 'DOM FALLBACK';
+  }
+</script>
+</html>

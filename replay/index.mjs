@@ -1,3 +1,7 @@
+import { flightView } from './flight.mjs'
+
+/** @typedef {import('./flight.mjs').PredictFlight} PredictFlight */
+/** @typedef {{ballTick?:number, ballView?:import('../contracts/index.mjs').Ball}} ReplayTiming */
 /** @typedef {import('../contracts/index.mjs').State} State */
 /** @typedef {import('../contracts/index.mjs').Event} MatchEvent */
 /** @typedef {(frame: State, dt: number) => void} AdvanceReplay */
@@ -18,9 +22,9 @@ const CLOSE_MARGIN = 12 // 0.2 s on either side of contact within B12's 0.5 s st
  * Also forward accepted event envelopes to recordEvent for hits that drop out
  * of the server's 64-event window between snapshots. Audio uses live events.
  * Render sample(nowMs) ?? liveState. A phase change always wins over local time.
- * @param {{send:(message:{v:1,type:'skip'})=>void, seat:0|1}} options
+ * @param {{send:(message:{v:1,type:'skip'})=>void, seat:0|1, predictFlight?:PredictFlight}} options
  */
-export function createReplay({ send, seat }) {
+export function createReplay({ send, seat, predictFlight }) {
   /** @type {State[]} */
   let history = []
   /** @type {State[] | null} */
@@ -29,6 +33,9 @@ export function createReplay({ send, seat }) {
   let latest
   /** @type {Map<string, MatchEvent>} */
   const netHits = new Map()
+  // Keep only the ticks of possible obstructions, including late envelopes.
+  /** @type {Set<number>} */
+  const eventTicks = new Set()
   /** @type {Set<string>} */
   const retired = new Set()
   // A replacement scene has empty pose caches, even during the same clip.
@@ -41,9 +48,11 @@ export function createReplay({ send, seat }) {
 
   /** @param {MatchEvent} event */
   function recordEvent(event) {
-    if (!latest || event.type !== 'net' || !event.id.startsWith(latest.matchId) ||
-        netHits.has(event.id)) return
+    if (!latest || !event.id.startsWith(latest.matchId)) return
     const earliest = clip?.[0].tick ?? latest.tick - LOOKBACK
+    if (predictFlight && Number.isSafeInteger(event.tick) && event.tick >= earliest &&
+        event.tick <= latest.tick + LOOKBACK) eventTicks.add(event.tick)
+    if (event.type !== 'net' || netHits.has(event.id)) return
     if (earliest - event.tick >= NET_MEMORY) return
     if (clip && latest.phase === 'goal' && event.tick > goalTick + TAIL) return
     if (netHits.size >= MAX_HITS) {
@@ -101,11 +110,13 @@ export function createReplay({ send, seat }) {
     }
     if (latest?.period !== s.period) {
       netHits.clear()
+      eventTicks.clear()
       history = []
     } else if (entering && s.phase === 'live') history = []
     latest = structuredClone(s)
     for (const e of s.events) recordEvent(e)
     const earliest = clip?.[0].tick ?? s.tick - LOOKBACK
+    for (const tick of eventTicks) if (tick < earliest) eventTicks.delete(tick)
     for (const [id, hit] of netHits) {
       if (earliest - hit.tick >= NET_MEMORY) netHits.delete(id)
     }
@@ -153,9 +164,16 @@ export function createReplay({ send, seat }) {
    * @param {AdvanceReplay} [advance] Stable function per scene. Synchronously
    * update only replay motion and ball rotation for missed confirmed frames.
    * Draw the returned frame once as usual. Never send these samples to audio.
+   * @param {ReplayTiming} [timing] Optional display output. The frame and all
+   * hidden advances remain confirmed. Only the visible ball and its shadow
+   * may consume ballView, after updating the confirmed pose at frame.tick.
    * @returns {State|null}
    */
-  function sample(nowMs, advance) {
+  function sample(nowMs, advance, timing) {
+    if (timing) {
+      delete timing.ballTick
+      delete timing.ballView
+    }
     if (!clip || !Number.isFinite(nowMs)) return null
     // Compare presentation deadlines directly. Rounding elapsed time up can
     // expose the next frame's impact before its actual onset.
@@ -189,7 +207,23 @@ export function createReplay({ send, seat }) {
       }
       if (target >= next) nextFrame.set(advance, target + 1)
     }
-    return presentationCopy(clip[target])
+    const frame = clip[target]
+    if (timing) {
+      timing.ballTick = frame.tick
+      const next = clip[target + 1]
+      if (predictFlight && next && nowMs > timeAt(frame.tick)) {
+        // Invert the same piecewise clock, including gaps spanning the speed
+        // change. Only the existing deadline search can advance the frame.
+        const elapsed = (nowMs - firstMs) * HZ / 1000
+        const tick = firstTick + elapsed + Math.min(elapsed, fastTicks / 2)
+        const view = flightView(frame, next, tick, eventTicks, predictFlight)
+        if (view) {
+          timing.ballTick = tick
+          timing.ballView = view
+        }
+      }
+    }
+    return presentationCopy(frame)
   }
 
   function skip() {
@@ -205,6 +239,7 @@ export function createReplay({ send, seat }) {
     latest = undefined
     history = []
     netHits.clear()
+    eventTicks.clear()
     retired.clear()
   }
 

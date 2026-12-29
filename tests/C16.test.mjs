@@ -562,3 +562,148 @@ test('30 and 60 fps preserve the visible cadence and solve the same confirmed ti
     assert.deepEqual(solved, retained.map(s => s.tick))
   }
 })
+
+// Controlled predictor for the standalone module. The reversal makes a
+// straight chord, a held frame or a projection from the wrong end observable.
+function flightFixture(gap = 3) {
+  function predictFlight(ball, seconds, weather) {
+    const t = seconds * 60
+    return {
+      pos: { x: ball.pos.x + t / 3, y: 0.11 + Math.abs(1 - t) / 20, z: 1 },
+      vel: { x: 20, y: t < 1 ? -3 : 3, z: 0 },
+      spin: { x: t, y: weather === 'dry' ? 5 : 6, z: 1 }
+    }
+  }
+  const a = state(171), b = state(171 + gap), goal = state(183, 'goal')
+  a.ball = predictFlight(a.ball, 0, 'dry')
+  b.ball = predictFlight(a.ball, gap / 60, 'dry')
+  return {a, b, goal, predictFlight}
+}
+
+test('verified flight is a detached view over the earlier confirmed pose at every cadence', () => {
+  const {a, b, goal, predictFlight} = flightFixture()
+  // As in the shot's t168–171 approach, a selection switch can happen
+  // without any ball contact. Keep the earlier selection through the gap.
+  b.selected[1] = 'VGR-2'
+  for (const seat of [0, 1]) for (const fps of [30, 60, 120]) for (const speed of [1, 0.5]) {
+    const viewer = createReplay({send:assert.fail, seat, predictFlight})
+    for (const frame of [a, b, goal]) viewer.record(frame)
+    const timing = {}
+    const advance = assert.fail
+    for (let n = 0; n * speed * 60 / fps < 3; n++) {
+      const t = n * speed * 60 / fps
+      const frame = viewer.sample(n * speed * 1000 / fps, advance, timing)
+      assert.deepEqual(frame, a)
+      assert.equal(timing.ballTick, a.tick + t)
+      if (!t) assert.ok(!('ballView' in timing))
+      else {
+        assert.deepEqual(timing.ballView, predictFlight(a.ball, t / 60, 'dry'))
+        timing.ballView.pos.y = -10
+        frame.ball.spin.x = 100
+      }
+    }
+    assert.deepEqual(viewer.sample(50, advance, timing), b)
+    assert.deepEqual(timing, {ballTick:b.tick})
+    for (const t of [2, 1, 1, 2.5, 0.25]) {
+      assert.deepEqual(viewer.sample(t * 1000 / 60, advance, timing), a)
+      assert.deepEqual(timing, {ballTick:a.tick+t, ballView:predictFlight(a.ball, t / 60, 'dry')})
+    }
+    assert.deepEqual(viewer.sample(200, advance, timing), goal)
+    assert.deepEqual(timing, {ballTick:goal.tick})
+    viewer.record(restartAfter(goal, 363))
+    assert.equal(viewer.sample(25, advance, timing), null)
+    assert.deepEqual(timing, {})
+  }
+})
+
+test('the flight sidecar is optional and clears on skip, invalid time and disposal', () => {
+  const {a, b, goal, predictFlight} = flightFixture()
+  for (const predictor of [undefined, assert.fail, predictFlight]) {
+    const viewer = createReplay({seat:0, send:()=>{}, predictFlight:predictor})
+    for (const s of [a,b,goal]) viewer.record(s)
+    const timing = {ballView:b.ball, ballTick:900}
+    viewer.sample(0)
+    assert.deepEqual(viewer.sample(25), a)
+    if (predictor === assert.fail) continue
+    assert.deepEqual(viewer.sample(25, undefined, timing), a)
+    if (predictor) assert.equal(timing.ballTick, 172.5)
+    else assert.deepEqual(timing, {ballTick:171})
+    assert.equal(viewer.sample(NaN, undefined, timing), null)
+    assert.deepEqual(timing, {})
+    viewer.sample(25, undefined, timing)
+    viewer.skip()
+    assert.equal(viewer.sample(25, undefined, timing), null)
+    assert.deepEqual(timing, {})
+    viewer.dispose()
+    assert.equal(viewer.sample(25, undefined, timing), null)
+    assert.deepEqual(timing, {})
+  }
+})
+
+test('rejects obstructions, touches, holds, cuts, rolling balls and any endpoint mismatch', () => {
+  function fallback(change, gap = 3) {
+    const {a, b, goal, predictFlight} = flightFixture(gap)
+    change(a,b)
+    const viewer = createReplay({seat:1, send:assert.fail, predictFlight})
+    for (const s of [a,b,goal]) viewer.record(s)
+    viewer.sample(0)
+    const timing = {}
+    assert.deepEqual(viewer.sample(25, undefined, timing), a)
+    assert.deepEqual(timing, {ballTick:a.tick})
+  }
+  fallback(()=>{}, 7)
+  for (const field of ['pos','vel','spin']) for (const axis of ['x','y','z']) {
+    fallback((a,b)=>{b.ball[field][axis] += 1e-6})
+  }
+  for (const change of [
+    (a,b)=>{b.ball.spin.x = NaN},
+    (a,b)=>{a.ball.heldBy = a.players[0].id},
+    (a,b)=>{b.ball.heldBy = b.players[1].id},
+    (a,b)=>{a.ball.pos.y = 0.11},
+    (a,b)=>{b.settings.weather = 'wet'},
+    (a,b)=>{a.settings.weather = b.settings.weather = 'unknown'},
+    (a,b)=>{b.restart = {kind:'direct', team:0, pos:{x:1,z:1}}},
+    (a,b)=>{b.lastTouch = {tick:172, playerId:b.players[1].id, kind:'save'}},
+    (a,b)=>{b.events.push({id:'M1:4', tick:174, type:'post'})},
+    (a,b)=>{b.score[0]++},
+    (a,b)=>{b.attack = [-1,1]},
+    (a,b)=>{b.possession = 1},
+    (a,b)=>{b.eventSeq = 10}
+  ]) fallback(change)
+})
+
+test('late evidence disables a bracket even on repeat and rewind without leaking future events', () => {
+  const {a, b, goal, predictFlight} = flightFixture(6)
+  const viewer = createReplay({seat:0, send:assert.fail, predictFlight})
+  for (const s of [a,b,goal]) viewer.record(s)
+  const timing = {}
+  viewer.sample(0)
+  const before = viewer.sample(25, undefined, timing)
+  assert.equal(timing.ballTick, 172.5)
+  viewer.recordEvent({id:'M1:42', type:'touch', tick:175})
+  for (const ms of [25,100,25]) {
+    const shown = viewer.sample(ms, undefined, timing)
+    assert.deepEqual(shown, ms===100 ? b : a)
+    assert.deepEqual(timing, {ballTick:shown.tick})
+  }
+  assert.deepEqual(before, a)
+})
+
+test('a dropped packet across the speed change keeps hidden advances and decision timing confirmed', () => {
+  const {a,b,predictFlight} = flightFixture(6)
+  const goal = state(204,'goal') // Switch to 1x at 174, inside the gap.
+  const viewer = createReplay({seat:0, send:assert.fail, predictFlight})
+  const frames = [state(165),state(168),a,b,goal]
+  for (const frame of frames) viewer.record(frame)
+  const missed = [], advance = s=>missed.push(s), timing = {}
+  viewer.sample(0, advance, timing)
+  for (const [elapsed,tick] of [[5.5,175],[4,173],[4.5,174]]) {
+    assert.deepEqual(viewer.sample(elapsed*1000/60, advance, timing), a)
+    assert.equal(timing.ballTick,tick)
+    assert.deepEqual(timing.ballView,predictFlight(a.ball,(tick-a.tick)/60,'dry'))
+  }
+  assert.deepEqual(missed,[frames[1]])
+  assert.deepEqual(viewer.sample(575, advance, timing), goal)
+  assert.deepEqual(missed,[frames[1],b])
+  assert.deepEqual(timing,{ballTick:204})
+})

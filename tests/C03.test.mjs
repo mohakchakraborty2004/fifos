@@ -280,3 +280,114 @@ test('rain dip leaves a diving keeper to collision and save planners',{
   assert.equal(p.recovery,0)
   assert.ok(p.keeper.dive>0)
 })
+
+// Real B04 pad, C04/C05 contact ordering and B02 sweeps. Integrated tests
+// have no fallback solver. The session branch contains only C03.
+const integrated = existsSync(new URL('../integration/practice.mjs', import.meta.url))
+const live = {skip: !integrated && 'requires the integrated simulation'}
+async function laneRunner() {
+  const {createInput} = await import('../input/index.mjs')
+  const {planStrikes} = await import('../strike/index.mjs')
+  const {planDuels} = await import('../duels/index.mjs')
+  const {clubs} = await import('../roster/index.mjs')
+  const {samples} = await import('../contracts/samples.mjs')
+  return function run(angle, {pre=100, team=0, sprint=false, shield=false, control, defender} = {}) {
+    const s = samples().live
+    const p = s.players.find(q => q.id === 'CBA-orl')
+    const sign = team ? -1 : 1
+    Object.assign(p,{team, pos:v(), facing:v(sign)})
+    if (control) p.attributes = {...p.attributes,control}
+    Object.assign(s,{seed:42, tick:0, players:[p], possession:team, selected:team?[null,p.id]:[p.id,null]})
+    Object.assign(s.ball,{pos:{x:0.5*sign,y:0.11,z:0}, vel:{x:0,y:0,z:0}, spin:{x:0,y:0,z:0}})
+    if (defender) {
+      const marker = player('back',1)
+      marker.pos = defender
+      s.players.push(marker)
+    }
+    const pad = {buttons:[]}
+    const input = createInput({target:Object.assign(new EventTarget(),{navigator:{getGamepads:()=>[pad]}})})
+    const hits = []
+    let lost = 0, peak = 0
+    try {
+      for (let age=-pre;age<120;age++) {
+        const a = age<0 ? 0 : typeof angle==='function' ? angle(age) : angle
+        const rad = a*Math.PI/180
+        pad.axes = a===null ? [0,0,sign,0] : [sign*Math.cos(rad),sign*Math.sin(rad),sign,0]
+        pad.buttons[7] = {pressed:sprint}
+        pad.buttons[6] = {pressed:shield}
+        const c = input.sample({tick:++s.tick,matchId:s.matchId,attacking:true})
+        const ctx = {commands:{[p.id]:c,back:command(v())},dt,clubs,contacts:[],touches:[],
+          evidence:[],prevBall:{...s.ball.pos},path:[],emit:()=>{},rng:()=>0.5}
+        for (const q of s.players) movePlayer(q,ctx.commands[q.id],ctx)
+        planStrikes(s,ctx)
+        planDuels(s,ctx)
+        planTouches(s,ctx)
+        stepBall(s,ctx)
+        updatePossession(s,ctx)
+        if (age<0) continue
+        if (s.possession!==team) lost++
+        peak = Math.max(peak,Math.hypot(s.ball.pos.x-p.pos.x,s.ball.pos.z-p.pos.z))
+        for (const h of ctx.touches) {
+          const {x,z} = s.ball.vel
+          const gap = Math.hypot(h.pos.x-p.pos.x+p.vel.x*(1-h.t)*dt,h.pos.z-p.pos.z+p.vel.z*(1-h.t)*dt)
+          if (h.playerId===p.id && h.kind==='dribble') {
+            const boot = ctx.contacts.find(k=>k.kind==='dribble')
+            const radius = 0.46 + 0.1*p.balance + 0.09*Math.abs(Math.cos(2*Math.PI*p.stride))
+              + 0.07*Math.min(1,Math.hypot(p.vel.x,p.vel.z)/8)
+            const axis = k=>h.pos[k]-p.pos[k]+p.vel[k]*(1-h.t)*dt-0.1*p.facing[k]
+            assert.ok(Math.hypot(axis('x'),axis('z'),2.5*(h.pos.y-0.11)) <= radius+0.002)
+            assert.equal(boot.foot,h.foot)
+            assert.ok(['L','R'].includes(h.foot))
+            assert.ok(Math.abs(Math.hypot(...['x','y','z'].map(k=>h.pos[k]-h.contactPoint[k]))-0.11)<1e-8)
+          }
+          hits.push({age,gap,foot:h.foot,kind:h.kind,id:h.playerId,
+            heading:Math.atan2(z*sign,x*sign)*180/Math.PI,speed:Math.hypot(x,z)})
+        }
+      }
+    } finally { input.dispose() }
+    return {hits,lost,peak}
+  }
+}
+
+test('pad cuts renew at real boot contacts across starting strides and leave sprint windows',live,async t=>{
+  const run = await laneRunner()
+  for (const angle of [90,135,180]) {
+    const first = []
+    let escaped = 0
+    for (let pre=65;pre<=125;pre++) {
+      const {hits,lost} = run(angle,{pre})
+      assert.equal(lost,0)
+      assert.ok(hits.length>=3 && hits.every(h=>h.kind==='dribble'))
+      assert.ok(hits[0].age<=11)
+      assert.ok(hits.some(h=>Math.cos((h.heading-angle)*Math.PI/180)>0.98 && h.speed>2))
+      first.push(hits[0])
+      const sprint = run(angle,{pre,sprint:true})
+      if (!sprint.hits.length && sprint.lost>0) escaped++
+    }
+    const range = key => [Math.min(...first.map(h=>h[key])),Math.max(...first.map(h=>h[key]))]
+    assert.ok(escaped>0 && escaped<61)
+    t.diagnostic(JSON.stringify({angle,firstTick:range('age'),gap:range('gap'),sprintMisses:escaped}))
+  }
+})
+
+test('repeated cuts, loaded shield, stop and pivot, mirrored feet and live opposition',live,async()=>{
+  const run = await laneRunner()
+  const route = age=>age<55 ? 90 : 0
+  const home = run(route)
+  const away = run(route,{team:1})
+  assert.deepEqual(home,away)
+  assert.equal(home.lost,0)
+  assert.ok(home.hits.some(h=>h.age<55 && h.heading>75))
+  assert.ok(home.hits.some(h=>h.age>80 && Math.abs(h.heading)<12))
+  assert.deepEqual(new Set(home.hits.map(h=>h.foot)),new Set(['L','R']))
+  const shield = run(-90,{shield:true})
+  assert.equal(shield.lost,0)
+  assert.ok(shield.peak<home.peak)
+  const pivot = run(age=>age<60 ? null : 180)
+  assert.equal(pivot.lost,0)
+  assert.ok(pivot.hits.some(h=>h.age>=60 && Math.abs(h.heading)>155 && h.speed>2))
+  assert.notEqual(run(90,{control:50}).hits[0].heading,run(90,{control:95}).hits[0].heading)
+  const duel = run(90,{defender:v(9.4,0.3)})
+  assert.ok(duel.hits.some(h=>h.id==='back'))
+  assert.ok(duel.lost>0)
+})

@@ -40,9 +40,9 @@ function match(home = clubs[0], away = clubs[1], sign = 1) {
   }
 }
 
-function plan(s, commands = {}) {
+function plan(s, commands = {}, rng = () => 0.25) {
   const ctx = { commands, clubs, dt, contacts: [], touches: [], evidence: [], path: [],
-    rng: () => 0.25, emit: () => assert.fail('AI emitted an event'), prevBall: { ...s.ball.pos } }
+    rng, emit: () => assert.fail('AI emitted an event'), prevBall: { ...s.ball.pos } }
   planAI(s, ctx)
   assert.deepEqual(ctx.contacts, [])
   return commands
@@ -459,3 +459,124 @@ test('seeded changes of possession limit overlaps without delaying pressure', {
   assert.ok(pressure.length >= 45 && quantile(pressure, 0.5) < 30)
   assert.ok(peak <= 11 + 1e-8)
 })
+
+test('penalty sticks use C12 world Z, preferred-foot curl and the correct end', () => {
+  for (const sign of [1, -1]) {
+    const s = match(clubs[0], clubs[1], sign)
+    for (const phase of ['restart', 'shootout']) {
+      s.phase = phase
+      for (const p of s.players) {
+        const end = phase === 'shootout' ? 1 : s.attack[p.team]
+        s.restart = { kind: 'penalty', team: p.team, takerId: p.id, pos: { x: 41.5 * end, z: 0 } }
+        const c = plan(s)[p.id]
+        assert.equal(c.action, 'shot')
+        assert.equal(c.edge, 'release')
+        assert.ok(c.held > 0 && c.held <= 0.85)
+        assert.ok(c.aim.x * end > 0)
+        for (const stick of [c.aim, c.move]) assert.ok(Math.abs(Math.hypot(stick.x, stick.z) - 1) < 1e-12)
+        // The fixture's constant 0.25 draws cancel execution error.
+        assert.ok(Math.abs(c.aim.z * 11 * 0.38 + 2.9) < 1e-10)
+        const profile = clubs[p.team].players.find(q => q.id === p.id)
+        assert.equal(Math.sign(c.move.z * end), profile.foot === 'L' ? -1 : 1)
+      }
+    }
+  }
+})
+
+test('only an explicitly nominated, unassigned penalty keeper gets a C07 command', () => {
+  const s = match()
+  s.phase = 'shootout'
+  for (const team of [0, 1]) {
+    const taker = s.players[11 * team]
+    const defender = s.players[11 * (1 - team)]
+    s.restart = { kind: 'penalty', team, takerId: taker.id, pos: { x: 41.5, z: 0 } }
+    const commands = plan(s)
+    assert.equal(commands[defender.id], undefined)
+    const central = plan(s, {}, () => 0.05)[taker.id]
+    assert.equal(central.move.z, 0)
+    assert.ok(Math.abs(central.aim.z * 11 * 0.38) < 0.1)
+    assert.notEqual(central.held, commands[taker.id].held)
+    assert.deepEqual(Object.keys(commands).filter(id => commands[id].edge === 'release'), [taker.id])
+    const human = Object.freeze({ ...commands[taker.id], action: 'none', edge: 'hold' })
+    const reserved = plan(s, { [taker.id]: human })
+    assert.equal(reserved[taker.id], human)
+    assert.ok(Object.values(reserved).every(c => c.action === 'none'))
+    delete s.restart.takerId
+    assert.equal(plan(s)[taker.id], undefined)
+  }
+})
+
+const penaltyIntegration = {
+  skip: !existsSync(new URL('../integration/simulation.mjs', import.meta.url)) && 'Match pipeline pending integration'
+}
+
+test('disconnected regulation penalties reach the correct goal through C12, B02 and C08',
+  penaltyIntegration, async () => {
+    const { create, step } = await import('../integration/simulation.mjs')
+    for (const sign of [1, -1]) for (const team of [0, 1]) {
+      const s = create({ clubs: ['CBA', 'VGR'], matchId: 'reg', seed: 42, settings: { halfSeconds: 360 } })
+      s.attack = [sign, -sign]
+      const end = s.attack[team]
+      s.phase = 'restart'
+      s.restart = { kind: 'penalty', team, pos: { x: end * 41.5, z: 0 } }
+      step(s, [null, null], [false, false])
+      assert.equal(s.lastTouch.kind, 'shot')
+      assert.equal(s.lastTouch.team, team)
+      assert.ok(s.ball.vel.x * end > 0 && Math.abs(s.ball.vel.z) > 4)
+      while (s.phase === 'live' && s.tick < 90) step(s, [null, null], [false, false])
+      assert.equal(s.score[team], 1)
+      assert.ok(s.events.some(e => e.type === 'goal' && e.team === team && e.pos.x * end > 52.5))
+    }
+  })
+
+test('disconnected shootouts finish with varied kicks even after the keeper rotation',
+  penaltyIntegration, async t => {
+    const { create, step } = await import('../integration/simulation.mjs')
+    const { planKeepers } = await import('../keeper/index.mjs')
+    const { validateInput } = await import('../host/protocol.mjs')
+    const keeperSides = new Set()
+    let saves = 0, goals = 0, wide = 0, repeats = 0
+    for (const seed of [42, 66, 190, 229, 10, 16, 22, 77]) {
+      const s = create({ clubs: ['CBA', 'VGR'], matchId: 'shot', seed, settings: { halfSeconds: 1, knockout: true } })
+      const last = new Map()
+      while (s.phase !== 'fulltime') {
+        assert.ok(s.tick < 12000, 'shootout stalled for seed ' + seed)
+        if (s.phase === 'shootout' && s.shootout.attempt === 1 && s.restart && seed % 2) s.attack = [1, -1]
+        const id = s.phase === 'shootout' && s.restart?.takerId
+        const taker = id && s.players.find(p => p.id === id)
+        if (taker && taker.position === 'GK') {
+          // Inspect the C07 → C08 handoff on a copy. Advance only the real
+          // match below, including all keeper attempts and sudden death.
+          const copy = structuredClone(s)
+          const ctx = { clubs, dt, commands: {}, rng: () => 0.25 }
+          planAI(copy, ctx)
+          const command = structuredClone(ctx.commands[id])
+          validateInput(command, copy, -1, -1)
+          planKeepers(copy, ctx)
+          assert.deepEqual(ctx.commands[id], command)
+          keeperSides.add(taker.team)
+        }
+        step(s, [null, null], [false, false])
+        if (!s.shootout) continue
+        if (s.lastTouch?.tick === s.tick && s.lastTouch.save) saves++
+        if (!taker) continue
+        assert.equal(s.lastTouch.tick, s.tick, 'nominated taker releases without waiting for fallback')
+        assert.equal(s.lastTouch.playerId, id)
+        assert.equal(s.lastTouch.kind, 'shot')
+        assert.ok(s.ball.vel.x > 0)
+        if (last.has(id)) {
+          assert.notDeepEqual(s.ball.vel, last.get(id))
+          repeats++
+        }
+        last.set(id, { ...s.ball.vel })
+      }
+      assert.equal(s.endReason, 'shootout')
+      assert.notEqual(s.shootout.score[0], s.shootout.score[1])
+      assert.deepEqual(s.score, [0, 0])
+      goals += s.shootout.score[0] + s.shootout.score[1]
+      wide += s.shootout.kicks.filter(k => k.reason === 'out' && Math.abs(k.pos.z) > 3.66).length
+    }
+    t.diagnostic(JSON.stringify({ goals, wide, saves, repeats }))
+    assert.deepEqual(keeperSides, new Set([0, 1]))
+    assert.ok(goals && saves && wide && repeats)
+  })

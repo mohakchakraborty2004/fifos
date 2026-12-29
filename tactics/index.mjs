@@ -367,18 +367,22 @@ function penalty(s, ctx, p, c) {
   const foot = club?.players.find(q => q.id === p.id)?.foot === 'L' ? -1 : 1
   const { shooting, composure } = p.attributes
   const skill = (shooting + composure) / 200
+  // Two independent draws give a triangular spread around the intended
+  // target. Less composed finishers can pull a corner attempt past the post.
   const error = (ctx.rng() - ctx.rng()) * (1.9 - 1.5 * skill)
   const side = ctx.rng() < 0.5 ? -1 : 1
-  const targetZ = side * (2.45 + 0.8 * ctx.rng() + error)
+  const central = ctx.rng() < 0.08
+  const target = central ? 0.8 * ctx.rng() : 2.8 + 0.4 * ctx.rng()
+  const targetZ = side * (target + error)
   const z = clamp(targetZ / (11 * 0.38), -1, 1)
   // Inside-foot spin comes from the lateral movement stick. Both sticks
   // are world-relative, including when a regulation penalty faces -X.
-  const curl = end * foot * 0.3
+  const curl = central ? 0 : end * foot * 0.3
   c.move = { x: end * Math.sqrt(1 - curl * curl), z: curl }
   c.aim = { x: end * Math.sqrt(1 - z * z), z }
   c.action = 'shot'
   c.edge = 'release'
-  c.held = 0.42 + 0.12 * skill + 0.28 * ctx.rng()
+  c.held = (central ? 0.47 : 0.43) + 0.12 * skill + 0.25 * ctx.rng()
 }
 
 /**
@@ -435,7 +439,7 @@ function restart(s, ctx, team, bots, mates, r) {
 }
 
 /**
- * Fill unassigned outfield commands once per tick, after human selection.
+ * Fill unassigned outfield commands and any nominated AI penalty taker.
  * Only reads the current snapshot and which command slots are occupied.
  * @param {State} s
  * @param {Context} ctx
@@ -461,7 +465,9 @@ export function planAI(s, ctx) {
     const players = active.filter(p => p.team === team)
     const mates = players.filter(p => p.position !== 'GK')
     const bots = []
-    for (const p of mates) {
+    for (const p of players) {
+      // C08 owns all other keeper inputs, including the defending keeper.
+      if (p.position === 'GK' && !(r && r.kind === 'penalty' && r.team === team && r.takerId === p.id)) continue
       if (Object.hasOwn(commands, p.id)) continue
       commands[p.id] = idle(s, p)
       if (!grounded(p)) bots.push(p)

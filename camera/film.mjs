@@ -19,7 +19,7 @@ export function createFilm(T, renderer, {
   const low = quality === 'low' || quality === 0
   let direct = (low && (!volume || !banks.length)) || quality === 'overhead' ||
     !renderer.capabilities?.isWebGL2 ||
-    !renderer.extensions.has('EXT_color_buffer_float') || renderer.capabilities.logarithmicDepthBuffer ||
+    (!low && !renderer.extensions.has('EXT_color_buffer_float')) || renderer.capabilities.logarithmicDepthBuffer ||
     renderer.capabilities.reversedDepthBuffer
 
   /** @param {import('three').Scene} scene
@@ -114,7 +114,9 @@ function createPipeline(T, renderer, emitters, bloom, volume, grade, low) {
   const seed = bloom ? target(2, 'bright') : null
   const core = bloom ? target(4, 'core') : null
   const halo = bloom ? target(8, 'halo') : null
-  const mist = volume && emitters.length ? target(low ? 8 : 4, 'air') : null
+  const mist = volume && emitters.length ? target(low ? 8 : 4, 'air', {
+    type: low ? T.UnsignedByteType : T.HalfFloatType
+  }) : null
 
   const geometry = new T.BufferGeometry()
   geometry.setAttribute('position', new T.Float32BufferAttribute([-1,-1,0, 3,-1,0, -1,3,0], 3))
@@ -156,6 +158,11 @@ function createPipeline(T, renderer, emitters, bloom, volume, grade, low) {
       renderer.setRenderTarget(rt)
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
         throw new Error(rt.texture.name + ' framebuffer incomplete')
+      // A color-only framebuffer can be complete even if depth allocation
+      // failed. Check once per size before sampling the Low scene depth.
+      if (low && rt === hdr && gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER,
+          gl.DEPTH_ATTACHMENT, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) !== gl.TEXTURE)
+        throw new Error('Film scene depth texture unavailable')
     }
   }
 

@@ -124,10 +124,18 @@ void main() {
   ivec2 pixel = ivec2(gl_FragCoord.xy);
   vec4 scene = texelFetch(source, pixel, 0);
   if (volume) {
-    float z = distanceZ(texelFetch(zBuffer, pixel, 0).r);
+    float z = distanceZ(texture2D(zBuffer, st).r);
     vec4 air = texture2D(mist, st);
-    float weight = 1.0 - smoothstep(1.0, 5.0, air.a - z);
-    scene.rgb = sqrt(scene.rgb * scene.rgb + air.rgb * weight);
+    float sampleZ = air.a * 255.0;
+    // Reject background at close silhouettes, allowing half a metre for
+    // quantization. A steeper depth slope on distant turf needs more room.
+    float weight = 1.0 - smoothstep(0.5, clamp(0.1 * z, 1.25, 5.0), sampleZ - z);
+    // When the bilinear footprint includes a much closer player, the depth
+    // ratio estimates how much background survived. Bound compensation
+    // to the near stands to avoid amplifying sky at the roofline.
+    float coverage = clamp(sampleZ / min(z, 64.0), 0.4, 1.0);
+    air.rgb /= coverage;
+    scene.rgb = sqrt(scene.rgb * scene.rgb + air.rgb * air.rgb * weight);
   }
   gl_FragColor = scene;
 }`

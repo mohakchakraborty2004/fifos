@@ -19,9 +19,12 @@ test('Low uses one scene draw, a reduced air target and one presentation pass', 
   let target = null
   const renderer = {
     capabilities: { isWebGL2: true, maxTextureSize: 4096 },
-    extensions: { has: () => true }, xr: {}, debug: {}, info: { autoReset: true },
+    extensions: { has: () => false }, xr: {}, debug: {}, info: { autoReset: true },
     outputColorSpace: T.SRGBColorSpace, toneMapping: T.NeutralToneMapping,
-    getContext: () => ({ checkFramebufferStatus: () => 1, FRAMEBUFFER_COMPLETE: 1 }),
+    getContext: () => ({
+      checkFramebufferStatus: () => 1, FRAMEBUFFER_COMPLETE: 1,
+      getFramebufferAttachmentParameter: () => 2, TEXTURE: 2
+    }),
     getScissorTest: () => false, getRenderTarget: () => target,
     setRenderTarget: rt => { target = rt },
     getDrawingBufferSize: size => size.set(960, 540),
@@ -34,6 +37,7 @@ test('Low uses one scene draw, a reduced air target and one presentation pass', 
   assert.equal(base.object, scene)
   assert.equal(base.target.texture.type, T.UnsignedByteType)
   assert.equal(base.target.samples, 0)
+  assert.equal(air.target.texture.type, T.UnsignedByteType)
   assert.deepEqual([air.target.width, air.target.height], [120, 68])
   const u = air.object.material.uniforms
   assert.equal(u.zBuffer.value, base.target.depthTexture)
@@ -58,9 +62,9 @@ test('Low uses one scene draw, a reduced air target and one presentation pass', 
   assert.equal(released, resources.length)
 })
 
-test('overhead, disabled Low and missing float support stay direct with banks', () => {
+test('overhead, disabled Low and High without float support stay direct with banks', () => {
   for (const [quality, volume, supported] of [
-    ['overhead', true, true], ['low', false, true], ['low', true, false], ['high', true, false]
+    ['overhead', true, true], ['low', false, true], ['high', true, false]
   ]) {
     const scene = new T.Scene(), camera = new T.PerspectiveCamera()
     const calls = []
@@ -77,7 +81,7 @@ test('overhead, disabled Low and missing float support stay direct with banks', 
 
 // Same optional local Chromium as B11-film. Use a single actual far-side
 // bank so the fixed foreground strip cannot be lit by a second, nearer bank.
-test('WebGL2 clips air at thin silhouettes against sky and ground on both tiers',
+test('WebGL2 clips air at thin silhouettes on both tiers and falls back on Low target failure',
   { skip: !process.env.B11_CHROME }, async t => {
     const { chromium } = await import('playwright')
     const browser = await chromium.launch({ executablePath: process.env.B11_CHROME,
@@ -141,7 +145,43 @@ test('WebGL2 clips air at thin silhouettes against sky and ground on both tiers'
         film.dispose()
         if (renderer.info.memory.textures) throw Error('Film retained textures')
       }
+      // Detach a real attachment on first bind. A missing depth texture
+      // still leaves a complete color target. Both failures must present
+      // exactly the direct-rendered frame and stop allocating on retry.
+      const bind = renderer.setRenderTarget.bind(renderer)
+      const readFrame = () => {
+        const { width, height } = renderer.domElement
+        const color = new Uint8Array(width * height * 4)
+        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, color)
+        return color
+      }
+      renderer.render(scene, camera)
+      const reference = readFrame()
+      const warnings = [], warn = console.warn
+      console.warn = (...args) => warnings.push(args.join(' '))
+      for (const depth of [true, false]) {
+        let attempts = 0
+        renderer.setRenderTarget = target => {
+          bind(target)
+          if (target?.texture.name !== (depth ? 'Film Low' : 'Film air')) return
+          attempts++
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, depth ? gl.DEPTH_ATTACHMENT : gl.COLOR_ATTACHMENT0,
+            gl.TEXTURE_2D, null, 0)
+        }
+        const film = createFilm(T, renderer, { quality: 'low', floodlights: [bank] })
+        for (let frame = 0; frame < 2; frame++) {
+          film.render(scene, camera, 0)
+          if (renderer.getRenderTarget() || renderer.info.memory.textures ||
+              readFrame().some((c, i) => c !== reference[i]) || gl.getError()) throw Error('Bad Low fallback')
+        }
+        film.dispose()
+        if (attempts !== 1) throw Error('Unexpected framebuffer retries')
+      }
+      renderer.setRenderTarget = bind
+      console.warn = warn
       renderer.dispose()
+      if (warnings.length !== 2 || !warnings[0].includes('depth texture unavailable') ||
+          !warnings[1].includes('framebuffer incomplete')) throw Error(warnings.join())
       return rows
     }, [import.meta.resolve('three'), import.meta.resolve('../camera/film.mjs'),
       floodlights.find(b => b.position.x === 0 && b.position.z < 0)])

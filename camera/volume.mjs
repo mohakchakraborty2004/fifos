@@ -59,7 +59,7 @@ uniform float density;
 const float aperture = ${aperture};
 const float spread = ${spread};
 const float reach = ${reach.toFixed(1)};
-const int steps = ${low ? 5 : 12};
+const int steps = ${low ? 4 : 12};
 
 // Clip the view ray against the end planes and then solve
 // |perpendicular(t)|² <= (aperture + spread * axial(t))².
@@ -144,6 +144,9 @@ void main() {
     }
     sum += power[i] * (energy * stride);
   }
-  gl_FragColor = vec4(sum * density, z);
+  // Square-root encoding preserves faint radiance in Low's RGBA8 target.
+  // Alpha stores view depth in metres up to the end of the stadium.
+  ${low ? 'gl_FragColor = vec4(sqrt(sum * density), z / 255.0);'
+        : 'gl_FragColor = vec4(sum * density, z);'}
 }`
 }

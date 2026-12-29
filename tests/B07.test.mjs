@@ -1,0 +1,204 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as THREE from 'three'
+import { createLighting } from '../lighting/index.mjs'
+
+function rig(quality) {
+  const scene = new THREE.Scene()
+  const grass = new THREE.Mesh(new THREE.PlaneGeometry(116, 78))
+  grass.rotation.x = -Math.PI / 2
+  scene.add(grass)
+  const original = grass.material
+  const renderer = {
+    capabilities: { getMaxAnisotropy: () => 4, maxTextureSize: 4096 },
+    toneMapping: THREE.NoToneMapping, toneMappingExposure: 0.9,
+    shadowMap: { enabled: false, type: THREE.BasicShadowMap }
+  }
+  const lighting = createLighting(THREE, scene, { renderer, grass, quality })
+  const contact = scene.getObjectByName('Ball contact shadow')
+  const key = scene.children.find(child => child.castShadow)
+  return { scene, renderer, grass, original, contact, key, ...lighting }
+}
+
+test('mipmapped grass has gentle bands and local wear at both ends on both tiers', () => {
+  const high = rig('high'), low = rig('low')
+  const { map, normalMap, isMeshStandardMaterial } = high.grass.material
+  assert.ok(isMeshStandardMaterial && high.grass.receiveShadow)
+  for (const texture of [map, normalMap]) {
+    assert.ok(texture.generateMipmaps)
+    assert.equal(texture.minFilter, THREE.LinearMipmapLinearFilter)
+    assert.equal(texture.anisotropy, 4)
+  }
+  assert.equal(map.colorSpace, THREE.SRGBColorSpace)
+  assert.equal(low.grass.material.normalMap, null)
+  assert.deepEqual(low.grass.material.map.image.data, map.image.data)
+  const { data, width, height } = map.image
+  function average(x, z, channel) {
+    const centre = (height / 2 + z * 8) * width + width / 2 + x * 8
+    let sum = 0
+    for (let j = -8; j < 8; j++) {
+      for (let i = -8; i < 8; i++) sum += data[(centre + j * width + i) * 4 + channel]
+    }
+    return sum / 256
+  }
+  for (const sign of [-1, 1]) {
+    const contrast = Math.abs(average(sign * 2, 0, 1) - average(sign * 8, 0, 1))
+    assert.ok(contrast > 5 && contrast < 24)
+    assert.ok(average(sign * 51, 0, 0) > average(sign * 51, 10, 0) + 10)
+  }
+  assert.ok(low.key.shadow.mapSize.x < high.key.shadow.mapSize.x)
+  high.dispose()
+  low.dispose()
+})
+
+test('fixed shadow map covers both boxes and contact follows the presented ball on cuts', () => {
+  const { key, contact, update, dispose } = rig()
+  const camera = new THREE.PerspectiveCamera(16, 336 / 188, 0.1, 250)
+  key.updateMatrixWorld()
+  key.shadow.updateMatrices(key)
+  const fixed = key.shadow.matrix.clone()
+  for (const x of [-52.5, 0, 52.5]) {
+    for (const z of [-34, 0, 34]) {
+      camera.position.set(x, 25, 92)
+      camera.lookAt(x, 0, -4.5)
+      const pos = Object.freeze({ x, y: 0.11, z })
+      const state = Object.freeze({ ball: Object.freeze({ pos }) })
+      update(state, 1 / 60, camera)
+      key.updateMatrixWorld()
+      key.shadow.updateMatrices(key)
+      assert.ok(key.shadow.matrix.equals(fixed))
+      const uv = new THREE.Vector3(x, 0, z).applyMatrix4(fixed)
+      assert.ok(uv.toArray().every(n => n > 0 && n < 1))
+      assert.ok(contact.visible && contact.position.x === x && contact.position.z === z)
+      const { opacity } = contact.material
+      const width = contact.scale.x
+      update({ ball: { pos: { x, y: 0.55, z } } }, 0, camera)
+      assert.ok(contact.scale.x > width && contact.material.opacity < opacity)
+      update({ ball: { pos: { x, y: 3, z } } }, 0, camera)
+      assert.equal(contact.visible, false)
+    }
+  }
+  dispose()
+})
+
+test('dispose restores renderer and B01 mesh, releasing only owned resources once', () => {
+  const { scene, renderer, grass, original, contact, key, dispose } = rig()
+  key.shadow.map = new THREE.WebGLRenderTarget()
+  const owned = [grass.material, grass.material.map, grass.material.normalMap,
+    contact.geometry, contact.material, contact.material.map, key.shadow.map]
+  let released = 0
+  for (const item of owned) item.addEventListener('dispose', () => released++)
+  original.addEventListener('dispose', () => assert.fail('disposed pitch material'))
+  assert.ok(renderer.shadowMap.enabled)
+  dispose()
+  dispose()
+  assert.equal(released, owned.length)
+  assert.deepEqual(scene.children, [grass])
+  assert.equal(grass.material, original)
+  assert.equal(grass.receiveShadow, false)
+  assert.deepEqual(renderer.shadowMap, { enabled: false, type: THREE.BasicShadowMap })
+  assert.equal(renderer.toneMapping, THREE.NoToneMapping)
+  assert.equal(renderer.toneMappingExposure, 0.9)
+})
+
+// Opt in with B07_CHROMIUM=/path/to/chromium in the integrated checkout.
+// Serve only local modules via Playwright. No web server or remote assets.
+test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
+  skip: !process.env.B07_CHROMIUM
+}, async t => {
+  const { chromium } = await import('playwright')
+  const { fileURLToPath } = await import('node:url')
+  const browser = await chromium.launch({
+    executablePath: process.env.B07_CHROMIUM,
+    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']
+  })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
+  await page.route('http://pitch.test/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/') return route.fulfill({
+      contentType: 'text/html',
+      body: '<script type="importmap">{"imports":{"three":"/three.module.js"}}</script>'
+    })
+    if (!/^\/(three\.(core|module)\.js|(pitch|lighting)\/\w+\.mjs)$/.test(path)) return route.abort()
+    const url = path.startsWith('/three.')
+      ? new URL(path.slice(1), import.meta.resolve('three'))
+      : new URL('..' + path, import.meta.url)
+    return route.fulfill({ path: fileURLToPath(url), contentType: 'text/javascript' })
+  })
+  await page.goto('http://pitch.test/')
+  const samples = await page.evaluate(async () => {
+    const T = await import('three')
+    const { createPitch, pitch } = await import('/pitch/index.mjs')
+    const { createLighting } = await import('/lighting/index.mjs')
+    const renderer = new T.WebGLRenderer({ antialias: true })
+    const w = 1008, h = 564
+    renderer.setSize(w, h)
+    const gl = renderer.getContext()
+    const scene = new T.Scene()
+    const { grass } = createPitch(T, scene)
+    const camera = new T.PerspectiveCamera(16, w / h, 0.1, 250)
+    const ball = new T.Mesh(new T.SphereGeometry(pitch.ballRadius, 24, 16),
+      new T.MeshStandardMaterial({ color: 0xffffff }))
+    const player = new T.Mesh(new T.CapsuleGeometry(0.24, 1.32),
+      new T.MeshStandardMaterial({ color: 0xffffff }))
+    player.castShadow = true
+    scene.add(ball, player)
+    // Exercise the contact term independently of the directional map.
+    const frames = []
+    function patch(x, y, z) {
+      const centre = new T.Vector3(x, y, z).project(camera)
+      const pixels = new Uint8Array(4 * 9 * 9)
+      gl.readPixels(Math.floor((centre.x + 1) * w / 2) - 4,
+        Math.floor((centre.y + 1) * h / 2) - 4, 9, 9, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+      const luma = Array.from({ length: 81 }, (_, i) =>
+        (pixels[i * 4] + 2 * pixels[i * 4 + 1] + pixels[i * 4 + 2]) / 4)
+      return { min: Math.min(...luma), max: Math.max(...luma),
+        mean: luma.reduce((a, b) => a + b) / 81 }
+    }
+    for (const quality of ['high', 'low']) {
+      const rig = createLighting(T, scene, { renderer, grass, quality })
+      for (const end of [-1, 1]) {
+        player.position.set(end * 38, 0.9, 8)
+        for (let frame = 0; frame < 8; frame++) {
+          const x = end * (40 + frame * 0.18)
+          camera.position.set(x, 25, 92)
+          camera.lookAt(x, 0, -4.5)
+          ball.position.set(x, pitch.ballRadius, -6 + frame * 1.5)
+          rig.update({ ball: { pos: ball.position } }, 1 / 60, camera)
+          renderer.render(scene, camera)
+          const turf = patch(end * 38, 0, -14)
+          const lit = patch(x, pitch.ballRadius, ball.position.z)
+          const cast = patch(player.position.x + 0.44, 0, 7.4)
+          // Same pixels without the foreground objects or their shadows.
+          ball.visible = player.visible = false
+          rig.update({ ball: { pos: { x, y: 3, z: ball.position.z } } }, 0, camera)
+          renderer.render(scene, camera)
+          const ground = patch(x, pitch.ballRadius, ball.position.z)
+          const bare = patch(player.position.x + 0.44, 0, 7.4)
+          frames.push({ end, quality, turf: turf.mean, highlight: lit.max - ground.max,
+            contact: ground.min - lit.min, cast: bare.mean - cast.mean })
+          ball.visible = player.visible = true
+        }
+      }
+      rig.dispose()
+    }
+    return frames
+  })
+  assert.deepEqual(errors, [])
+  for (const quality of ['high', 'low']) {
+    for (const end of [-1, 1]) {
+      const group = samples.filter(s => s.end === end && s.quality === quality)
+      const means = group.map(s => s.turf)
+      const drift = Math.max(...means) - Math.min(...means)
+      const highlight = Math.min(...group.map(s => s.highlight))
+      const contact = Math.min(...group.map(s => s.contact))
+      const cast = Math.min(...group.map(s => s.cast))
+      t.diagnostic(JSON.stringify({ quality, end, drift, highlight, contact, cast }))
+      assert.ok(drift < 3 && highlight > 60 && contact > 15 && cast > 4)
+    }
+  }
+})

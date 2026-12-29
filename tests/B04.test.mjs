@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { createInput } from '../input/index.mjs'
 
 const dt = 1 / 60
@@ -498,5 +499,151 @@ test('reset and disposal still retire the prior seat during a probe', () => {
     s.input.resume({ continuous: true })
     s.key('KeyJ', false)
     assert.equal(s.frame(true, { matchId: dispose ? 'friendly' : 'next' }).action, 'none')
+  }
+})
+
+const penaltyView = { x: 0.3, z: -Math.sqrt(1 - 0.3 ** 2) }
+const diagonal = { x: Math.SQRT1_2, z: Math.SQRT1_2 }
+
+test('penalty placement affects only a digital diagonal on the chosen aim source', () => {
+  function command(keys, axes, penaltyTaker, attacking = true) {
+    const s = seat()
+    for (const code of keys) s.key(code)
+    s.pad.axes = axes
+    s.key('KeyK')
+    return s.frame(attacking, { forward: penaltyView, penaltyTaker })
+  }
+  for (const [keys, axes, attacking] of [
+    [[], []], [['ArrowDown'], []], [['ArrowRight'], []],
+    [['ArrowDown', 'ArrowUp', 'ArrowLeft'], []],
+    [[], [0.7, 0.7]], [[], [0, 0, 1, 1]],
+    [['ArrowRight'], [0, 0, 0, 0.8]],
+    [['ArrowRight', 'ArrowDown'], [0, 0, -0.5, 0.25]],
+    [['KeyS'], [1, 0]], [['KeyS', 'KeyD'], [0, 0, 0.6, -0.8]],
+    [['KeyS', 'KeyD'], [], false], [['ArrowRight', 'ArrowDown'], [], false],
+  ]) {
+    assert.deepEqual(command(keys, axes, true, attacking), command(keys, axes, false, attacking))
+  }
+  for (const [keys, axes] of [
+    [['ArrowRight', 'ArrowDown'], []], [['KeyD', 'KeyS'], []],
+    [['ArrowRight', 'ArrowDown'], [-0.5, 0.75, 0, 0]],
+    [['KeyD', 'KeyS'], [0, 0, 0.02, -0.05]],
+  ]) {
+    const ordinary = command(keys, axes, false)
+    assert.notDeepEqual(ordinary.aim, diagonal)
+    assert.deepEqual(command(keys, axes, true), { ...ordinary, aim: diagonal })
+  }
+  const pad = seat({ aerial: 10, aimRight: 15, aimDown: 13 })
+  pad.button(15)
+  pad.button(13)
+  assert.deepEqual(pad.frame(true, { forward: penaltyView, penaltyTaker: true }).aim, diagonal)
+})
+
+test('penalty aim follows the current context through release and turnover', () => {
+  for (const taker of [true, false]) {
+    const s = seat()
+    const frame = penaltyTaker => s.frame(true, { penaltyTaker, forward: penaltyView })
+    s.key('ArrowRight')
+    s.key('ArrowDown')
+    const normal = frame(false).aim
+    s.key('KeyK')
+    assert.deepEqual(frame(taker).aim, taker ? diagonal : normal)
+    s.key('KeyK', false)
+    const release = frame(!taker)
+    assert.equal(release.edge, 'release')
+    assert.deepEqual(release.aim, taker ? normal : diagonal)
+    s.key('KeyK')
+    frame(true)
+    const turnover = s.frame(false, { penaltyTaker: true, forward: penaltyView })
+    assert.deepEqual([turnover.action, turnover.aim], ['cancel', normal])
+  }
+})
+
+// The isolated input branch has no host, camera or npm dependencies. Exercise
+// the real broadcast camera and ball path whenever the integration tree exists.
+test('penalty diagonals keep their screen quadrant and remain saveable at both goals', {
+  skip: !existsSync(new URL('../integration/simulation.mjs', import.meta.url)) && 'requires the integrated game',
+}, async () => {
+  const THREE = await import('three')
+  const { createCamera } = await import('../camera/index.mjs')
+  const { create, step } = await import('../integration/simulation.mjs')
+
+  function prepare(team, shootout) {
+    const s = create({ matchId: 'aim', clubs: ['CBA', 'VGR'], seed: 3379855367,
+      settings: shootout ? { halfSeconds: 2, knockout: true } : undefined })
+    if (shootout) {
+      s.competition.shootoutKick = team
+      while (s.phase !== 'shootout' && s.tick < 2400) step(s, [null, null], [false, false])
+      assert.equal(s.phase, 'shootout')
+    } else {
+      s.phase = 'restart'
+      s.restart = { kind: 'penalty', team, pos: { x: s.attack[team] * 41.5, z: 0 } }
+    }
+    step(s)
+    assert.equal(s.restart.team, team)
+    assert.equal(s.selected[team], s.restart.takerId)
+    return s
+  }
+
+  function view(s, options) {
+    const camera = new THREE.PerspectiveCamera(20, 16 / 9, 0.2, 300)
+    const rig = createCamera(THREE, camera, options)
+    rig.update(s, dt, s.restart.team)
+    const { x, z } = camera.getWorldDirection(new THREE.Vector3())
+    rig.dispose()
+    return { x: x / Math.hypot(x, z), z: z / Math.hypot(x, z) }
+  }
+
+  function shoot(initial, forward, keys, ms, dive) {
+    const s = structuredClone(initial)
+    const team = s.restart.team
+    const taker = timedSeat()
+    const keeper = seat()
+    const samples = Math.ceil(ms / (1000 * dt))
+    for (const code of [...keys, 'KeyK']) taker.key(code, true, 100)
+    for (let i = 0; i <= samples; i++) {
+      if (i === samples - 9) {
+        keeper.key(dive > 0 ? 'ArrowDown' : 'ArrowUp')
+        keeper.key('KeyI')
+      }
+      if (i === samples) taker.key('KeyK', false, 100 + ms)
+      const frame = { forward, tick: s.tick + 1, matchId: s.matchId, dt }
+      const inputs = []
+      inputs[team] = taker.sample(100 + i * dt * 1000, true, { ...frame, penaltyTaker: true })
+      inputs[1 - team] = keeper.frame(false, frame)
+      if (i === samples) assert.equal(inputs[team].held, ms / 1000)
+      step(s, inputs)
+    }
+    assert.equal(s.lastRestart.dive, dive)
+    const speed = Math.hypot(s.ball.vel.x, s.ball.vel.z)
+    const until = s.tick + 100
+    while (s.tick < until && !s.lastTouch?.save && !s.shootout?.kicks.length && s.phase !== 'goal') step(s)
+    return { speed, saved: !!s.lastTouch?.save, goal: s.phase === 'goal' || s.shootout?.kicks[0]?.decision === 'goal' }
+  }
+
+  for (const shootout of [false, true]) for (const team of [0, 1]) {
+    const initial = prepare(team, shootout)
+    const views = [undefined, { height: 18, zoom: 1.35 }, { height: 36, zoom: 0.75, reducedMotion: true }]
+      .map(options => view(initial, options))
+    for (const right of [-1, 1]) for (const down of [-1, 1]) {
+      const keys = [right > 0 ? 'ArrowRight' : 'ArrowLeft', down > 0 ? 'ArrowDown' : 'ArrowUp']
+      for (const forward of views) {
+        const s = seat()
+        for (const key of keys) s.key(key)
+        const { aim } = s.frame(true, { forward, penaltyTaker: true })
+        assert.equal(Math.sign(-forward.z * aim.x + forward.x * aim.z), right)
+        assert.equal(Math.sign(-forward.x * aim.x - forward.z * aim.z), down)
+        assert.equal(Math.abs(aim.z), Math.SQRT1_2)
+      }
+      const shot = shoot(initial, views[0], keys, 520, -down)
+      assert.ok(shot.goal)
+      assert.ok(shoot(initial, views[0], keys, 520, down).saved)
+      if (right === down) {
+        const light = shoot(initial, views[0], keys, 240, down)
+        const full = shoot(initial, views[0], keys, 850, down)
+        assert.ok(light.saved && full.saved)
+        assert.ok(light.speed < shot.speed && shot.speed < full.speed)
+      }
+    }
   }
 })

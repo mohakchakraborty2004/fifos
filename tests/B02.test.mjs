@@ -266,6 +266,21 @@ test('catch requires reach, a keeper and the correct penalty area after changing
   }
 })
 
+test('shootout catches use the +X goal for both teams regardless of period direction', () => {
+  for (const team of [0, 1]) {
+    for (const x of [52, -52]) {
+      const s = state(v(x, 1))
+      s.phase = 'shootout'
+      s.shootout = { attempt: team === 1 ? 1 : 2 }
+      s.attack = team === 0 ? [1, -1] : [-1, 1]
+      s.players.push({ id: 'gk', team, position: 'GK' })
+      tick(s, [contact({ playerId: 'gk', team, kind: 'catch', pos: v(x, 1), save: true })])
+      assert.equal(s.ball.heldBy, x > 0 ? 'gk' : null)
+      assert.equal(s.events.length, x > 0 ? 1 : 0)
+    }
+  }
+})
+
 test('keeper deflections preserve save kind and never attach', () => {
   for (const kind of ['parry', 'tip', 'punch']) {
     const s = state(v(0, 1))

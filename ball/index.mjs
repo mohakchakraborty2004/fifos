@@ -246,7 +246,9 @@ function canCatch(s, c) {
   const keeper = s.players.find(p => p.id === c.playerId)
   if (keeper?.position !== 'GK' || keeper.team !== c.team || keeper.red) return false
   const p = s.ball.pos
-  const depth = pitch.halfLength + s.attack[c.team] * p.x
+  // C08 selects the defending keeper. Both teams shoot towards +X in a shootout.
+  const sign = s.phase === 'shootout' ? -1 : s.attack[c.team]
+  const depth = pitch.halfLength + sign * p.x
   const dx = Math.max(0, -depth, depth - pitch.penaltyArea.depth)
   const dz = Math.max(0, Math.abs(p.z) - pitch.penaltyArea.halfWidth)
   return dx * dx + dz * dz <= R * R

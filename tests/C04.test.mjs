@@ -1,7 +1,7 @@
 import test from 'node:test'
 import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
-import { planStrikes } from '../strike/index.mjs'
+import { liveStrikePower, planStrikes } from '../strike/index.mjs'
 
 const dt = 1 / 60
 const zero = () => ({ x: 0, y: 0, z: 0 })
@@ -149,6 +149,13 @@ test('all four releases are single requests with no steering on later ticks', ()
   }
 })
 
+test('live power stays empty for non-strikes, unknown actions and negative holds', () => {
+  for (const action of ['none', 'run', 'tackle', 'cancel', 'throw', 'unknown', 'toString']) {
+    assert.equal(liveStrikePower(action, 0.7), 0)
+  }
+  assert.equal(liveStrikePower('shot', -0.1), 0)
+})
+
 test('actions retain their kind, charge saturates, and launch speeds stay in range', () => {
   for (const action of ['pass', 'driven', 'through', 'loft', 'cross', 'cutback',
     'oneTwo', 'shot', 'placed', 'power', 'chip', 'volley', 'header']) {
@@ -161,6 +168,13 @@ test('actions retain their kind, charge saturates, and launch speeds stay in ran
       else assert.equal(k.foot, 'R')
       return norm(v)
     }
+    const half = liveStrikePower(action, 0.35)
+    assert.equal(half, action === 'chip' ? 0.5 : 0.4825)
+    assert.equal(liveStrikePower(action, 0), 0)
+    assert.equal(liveStrikePower(action, 0.70), 1)
+    assert.equal(liveStrikePower(action, 2), 1)
+    const power = (speed(0.35) - speed(0)) / (speed(0.70) - speed(0))
+    assert.ok(Math.abs(power - half) < 1e-10, action)
     assert.ok(speed(0) < speed(0.7))
     assert.equal(speed(0.7), speed(2))
     if (action === 'pass') assert.ok(Math.abs(speed(0) - 8) < 1e-10 && Math.abs(speed(0.7) - 18) < 1e-10)

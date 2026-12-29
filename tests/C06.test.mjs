@@ -1365,16 +1365,6 @@ test('both 30 Hz phases preserve the loaded support and delayed turn contacts', 
         assert.ok(hit.endGapMm>0)
       }
       if (!live) continue
-      if (route==='outside-late' && track.phase==='odd') {
-        const [from,to] = [151,153].map(t=>track.frames.find(f=>f.tick===t).players[0])
-        for (const level of ['close','broadcast']) {
-          const a = from[level].L, b = to[level].L
-          const yaw = b.yaw-a.yaw
-          assert.ok(Math.abs(Math.atan2(Math.sin(yaw),Math.cos(yaw)))<.8)
-          assert.ok(Math.hypot(a.fore.x-b.fore.x,a.fore.z-b.fore.z)<.25)
-          assert.ok(a.minMm>20 && b.minMm>20)
-        }
-      }
       const i = Object.keys(track.players).indexOf(id)
       const steps = track.frames.filter(f=>f.tick>=146 && f.tick<=tick+1)
         .map(f=>f.players[i].jointStep)
@@ -1525,49 +1515,6 @@ test('slide starts from the loaded sole, rolls off and folds behind the leading 
     }
     t.diagnostic(hz+' Hz phase '+phase+' support drift '+(worst*1000).toFixed(3)+' mm, clearance '+release.toFixed(1)+' mm')
     assert.ok(worst<.001 && release>50)
-    m.dispose()
-  }
-})
-
-test('earlier legal cuts keep the braking toe in place and pass weight onto the next foot', {
-  skip:!existsSync(new URL('../sim-qa/duel-inputs.mjs',import.meta.url))
-},async () => {
-  const {createPractice} = await import('../integration/practice.mjs')
-  const {playDuel} = await import('../sim-qa/duel-inputs.mjs')
-  const {bootGeometry} = await import('../sim-qa/boot-contacts.mjs')
-  const {soleProbe} = await import('../sim-qa/stance.mjs')
-  for (const [route,id,start] of [['inside','CBA-orl',188],['outside','VGR-hal',160]]) {
-    const commands = []
-    const {cut} = await playDuel(42,route,c=>{commands[c.tick]=structuredClone(c)})
-    const game = createPractice({seed:42})
-    const s = game.getState()
-    const actor = s.players.find(p=>p.id===id)
-    const m = modelFor(actor)
-    const feet = surfaces(m.root).map(mesh=>['left','right'].map(side=>{
-      const boot = bootGeometry(mesh,side)
-      const sample = soleProbe(mesh,boot)
-      return ()=>{boot.draw();return sample()}
-    }))
-    const anchors = []
-    for (let t=1;t<=start+(route==='inside'?4:10);t++) {
-      const c = commands[t]
-      const {move,sprint} = t>=cut-3 && t<cut+20 ? commands[t+3] : c
-      game.step({...c,move,sprint})
-      m.draw(s,60,{tickFraction:1})
-      if (t<start) continue
-      for (const [i,[left,right]] of feet.entries()) {
-        const l = left(), r = right()
-        if (route==='outside') {
-          assert.ok(Math.min(l.minMm,r.minMm)<20,'pass recovery '+t)
-          continue
-        }
-        const toe = l.fore
-        if (t===start) anchors[i] = toe
-        const shift = Math.hypot(toe.x-anchors[i].x,toe.z-anchors[i].z)
-        if (toe.minMm<10) assert.ok(shift<.02,'braking slide '+t)
-        if (t===start+4) assert.ok(toe.minMm>20)
-      }
-    }
     m.dispose()
   }
 })

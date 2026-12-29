@@ -24,7 +24,6 @@ export function createLeg(THREE, joints, side, sign) {
   const prior = new THREE.Vector3()
   const plant = new THREE.Vector3()
   const correction = new THREE.Vector3()
-  let pivot = 0, pivotDuration, braking = false
   let touchdown = false
   let releasing = false
   let locked = false, lockYaw = 0
@@ -35,7 +34,7 @@ export function createLeg(THREE, joints, side, sign) {
   let lastPhase = 0, stanceEnd = 0
   let pitch = 0, resting = false
 
-  function gait(root, phase, duty, strideTime, vx, vz, run, turn, width, reset, swingPose, slowing) {
+  function gait(root, phase, duty, strideTime, vx, vz, run, turn, width, reset, swingPose) {
     const yaw = root.rotation.y
     const base = yaw + sign * .085
     const lateral = thigh.position.x + sign * width
@@ -72,7 +71,6 @@ export function createLeg(THREE, joints, side, sign) {
     pitch = (1-blend)*lift*(.17+1.16*run)*(1-u) + blend*clamp(swingPose[3],0,.75)
 
     if (reset) {
-      braking = false
       resting = false
       plantYaw = heading
       planted = false
@@ -88,7 +86,6 @@ export function createLeg(THREE, joints, side, sign) {
       heading = plantYaw
     } else {
       if (planted) {
-        braking = slowing && locked
         // Preserve the last contact through a velocity change at toe-off.
         correction.subVectors(plant, target)
         correction.y = 0
@@ -110,18 +107,6 @@ export function createLeg(THREE, joints, side, sign) {
       pitch = Math.max(pitch, (.57 + .18*run)*roll)
       const rise = toe.position.z*sin(pitch) + toe.position.y*(1-cos(pitch))
       target.y = Math.max(target.y,sole + rise + .02*roll)
-      // During braking the cadence can be slower than the matched run.
-      // Let the heel rise about a fixed toe, then carry the free boot
-      // forward only as the knee clears the ground.
-      if (braking && u>0 && u<.38) {
-        const toeOff = smooth((trail/reach-.19)/.28)*smooth((forward-1)/1.6)*
-          (1-smooth((forward-3.5)/2))*(1-smooth(u/.38))
-        const lift = .069*sin(Math.PI*u/.38)*toeOff*smooth((u-.04)/.115)
-        const follow = (1-smooth((u-.04)/.16))*smooth(toeOff*1.6)
-        target.x += (lockedAt.x-target.x)*follow
-        target.z += (lockedAt.z-target.z)*follow
-        target.y += lift
-      }
     }
     heading = yaw + clamp(heading - yaw, -1.05, 1.05)
   }
@@ -171,24 +156,9 @@ export function createLeg(THREE, joints, side, sign) {
 
   // Unannounced contact may arrive after the wind-up. Bound the ankle's
   // approach in world space instead of teleporting to an unreachable touch.
-  function constrain(dt, limit, reset, root, contact, spin) {
-    // Release before the hip rotates too far over a fixed ankle. Aim a
-    // short step under the socket, with an airborne arc through mid-turn.
-    if (reset || contact) pivot = 0
-    else if (!pivot && locked && spin && spin*wrap(root.rotation.y-lockYaw)>9.2) {
-      pivotDuration = clamp(1/Math.abs(spin),.095,.135)
-      pivot = dt
-      locked = false
-    }
-    if (pivot) {
-      const t = clamp(pivot/pivotDuration,0,1)
-      const yaw = root.rotation.y+sign*.085+spin*.05
-      target.lerp(lockedAt,1-smooth(t))
-      target.y += .079*sin(Math.PI*t)
-      heading = priorYaw+clamp(wrap(yaw-priorYaw),-19*dt,19*dt)
-      pitch *= smooth(t)
-      pivot = t<1 ? pivot+dt : 0
-    }
+  function constrain(dt, limit, reset, root, contact) {
+    // Capture the loaded sole, including soft landings outside the nominal
+    // gait duty phase. A correction belongs to the swing, never the plant.
     const supporting = locked
     if (reset || contact || target.y>sole+(touchdown ? .010*reach : .006) || Math.abs(pitch)>.055) locked = false
     if (locked) {

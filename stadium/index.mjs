@@ -1,24 +1,29 @@
+import {windscreens} from './glass.mjs'
 import {bowl, finishes} from './grounds.mjs'
 import {supporters} from './crowd.mjs'
 import {hangNet} from './nets.mjs'
 import {touchline} from './touchline.mjs'
 
+export {floodlights} from './roof.mjs'
+
 /**
  * Mount Harbour around the B01 pitch. The host supplies lighting and camera.
  * @param {typeof import('three')} THREE
  * @param {import('three').Object3D} scene
- * @param {{quality?: string|number}} [options]
+ * @param {{quality?: string|number, renderer?: import('three').WebGLRenderer}} [options]
  */
-export function createStadium(THREE, scene, {quality} = {}) {
+export function createStadium(THREE, scene, {quality, renderer} = {}) {
   const root = new THREE.Group()
   root.name = 'Harbour'
   const compact = quality === 'low' || quality === 0
   let seed = 0x5183
   const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296)
   const crowd = supporters(THREE, compact, random)
-  const materials = finishes(THREE)
+  const materials = finishes(THREE, compact)
   const {frame, north} = bowl(THREE, root, materials, crowd, compact, random)
-  north.add(touchline(THREE, root, materials, random))
+  const technical = touchline(THREE, root, materials, random, compact)
+  north.add(technical)
+  const reflect = compact ? null : windscreens(THREE, scene, root, technical, renderer)
   const west = hangNet(THREE, root, -1)
   const east = hangNet(THREE, root, 1)
   scene.add(root)
@@ -59,6 +64,7 @@ export function createStadium(THREE, scene, {quality} = {}) {
     west(left, s.tick)
     east(right, s.tick)
     crowd.react(s, goal, gasp)
+    reflect?.(camera)
   }
 
   function dispose() {
@@ -72,6 +78,7 @@ export function createStadium(THREE, scene, {quality} = {}) {
       if (!node.isMesh) return
       resources.add(node.geometry)
       resources.add(node.material)
+      if (node.material.normalMap) resources.add(node.material.normalMap)
       if (node.material.map) resources.add(node.material.map)
     })
     for (const resource of resources) resource.dispose()

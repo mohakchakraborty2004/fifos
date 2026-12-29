@@ -1,3 +1,5 @@
+import {canopy} from './roof.mjs'
+
 // One texture for the perimeter, the balcony and supporter banners. Each
 // strip has its own bleed to keep neighbouring signs apart in the mip chain.
 const signs = [
@@ -43,9 +45,39 @@ function signMap(T) {
   return texture
 }
 
-export function finishes(T) {
+// Fine grit and shallow normal variation on the concrete and painted steel.
+// A separate seed keeps the seating layout independent of texture resolution.
+function concrete(T) {
+  const size = 128
+  const colour = new Uint8Array(size * size * 4), normal = colour.slice()
+  let seed = 0x4267
+  function noise() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 4294967296 - .5
+  }
+  for (let i = 0; i < colour.length; i += 4) {
+    const value = 223 + 42 * noise() + 10 * Math.sin(i / (size * 32))
+    colour.set([value, value, value, 255], i)
+    normal.set([128 + 58 * noise(), 128 + 58 * noise(), 252, 255], i)
+  }
+  function tile(data) {
+    const map = new T.DataTexture(data, size, size)
+    map.wrapS = map.wrapT = T.RepeatWrapping
+    map.generateMipmaps = true
+    map.minFilter = T.LinearMipmapLinearFilter
+    map.magFilter = T.LinearFilter
+    map.needsUpdate = true
+    return map
+  }
+  return new T.MeshStandardMaterial({
+    map: tile(colour), normalMap: tile(normal), normalScale: new T.Vector2(.47, .47),
+    vertexColors: true, side: T.DoubleSide, roughness: .83
+  })
+}
+
+export function finishes(T, compact) {
   return {
-    structure: new T.MeshBasicMaterial({side: T.DoubleSide, vertexColors: true}),
+    structure: compact ? new T.MeshBasicMaterial({side: T.DoubleSide, vertexColors: true}) : concrete(T),
     print: new T.MeshBasicMaterial({side: T.DoubleSide, vertexColors: true, map: signMap(T)})
   }
 }
@@ -64,6 +96,10 @@ export function panels(T, parent, materials) {
     if (sign != null) {
       const t = 1 - sign / signs.length
       uv.push(0, t - .113, 1, t - .113, 1, t - .012, 0, t - .012)
+    } else if (mat.normalMap) {
+      const span = (p, q) => Math.hypot(p[0]-q[0], p[1]-q[1], p[2]-q[2]) / 3
+      const u = span(a, b), v = span(a, d)
+      uv.push(0, 0, u, 0, u, v, 0, v)
     }
     triangles.push(start, start + 1, start + 2, start, start + 2, start + 3)
   }
@@ -74,6 +110,7 @@ export function panels(T, parent, materials) {
       geo.setAttribute('color', new T.Float32BufferAttribute(data.rgb, 3))
       if (data.uv.length) geo.setAttribute('uv', new T.Float32BufferAttribute(data.uv, 2))
       geo.setIndex(data.triangles)
+      if (mat.normalMap) geo.computeVertexNormals()
       parent.add(new T.Mesh(geo, mat))
     }
   }
@@ -86,6 +123,7 @@ const halfX = 53, halfZ = 34.5
 /** Straight stands joined by quadrant terraces that expand with each row. */
 export function bowl(T, root, materials, crowd, compact, random) {
   const banks = []
+  const roofline = canopy(T, compact)
   for (let i = 0; i < 8; i++) {
     const bank = new T.Group()
     bank.name = ['North', 'NE', 'East', 'SE', 'South', 'SW', 'West', 'NW'][i] + ' stand'
@@ -98,6 +136,7 @@ export function bowl(T, root, materials, crowd, compact, random) {
     const cz = -Math.round(Math.cos(angle)) * halfZ
     const half = i % 4 === 0 ? halfX : halfZ
     const bays = corner ? 3 : i % 4 === 0 ? 10 : 6
+    if (!corner) roofline.install(bank, i, half, bays)
     // Coordinates along the bank, above ground and radially outwards.
     const bearing = u => corner ? angle + Math.PI * (.25 - .5 * u) : angle
     function point(u, y, d) {
@@ -187,18 +226,9 @@ export function bowl(T, root, materials, crowd, compact, random) {
       strip(u, v, roof - .9, 6, roof, 6, 0x102e3d)
       strip(u, v, roof, 6, roof + .16, 6, copper)
       strip(u, u + w*3, roof - .9, 6, roof + 1, back, 0x728692)
-      for (let k = 0; k < 4; k++) {
-        const a = u + (v - u) * k / 4
-        const c = a + (v - u) / 4
-        strip(a, c, roof - .7, 5.96, roof - .3, 5.96, 0x49606a)
-        strip(a+w, c-w, roof - .63, 5.92, roof - .4, 5.92, 0xeaf7ff)
-      }
-      strip(u, v, roof - 1.57, 6.1, roof - 1.49, 6.1, 0x9aaab0)
-      for (let k = 0; k < 8; k++) {
-        const a = u + (v-u) * k / 8
-        const c = a + (v-u) / 8
-        const y = roof - (k%2 ? 1.54 : .88), h = roof - (k%2 ? .88 : 1.54)
-        quad(point(a,y,6.1), point(c,h,6.1), point(c,h+.08,6.1), point(a,y+.08,6.1), 0x627785)
+      if (corner) {
+        strip(u, v, roof - 1.57, 6, roof - 1.49, 6, 0x9aaab0)
+        strip(u, u + w*2, roof - 1.57, 6, roof - .9, 6, 0x728692)
       }
       // Bound crowd draws to a few blocks so a box camera can cull most seats.
       if ((b + 1) % 3 === 0 || b === bays - 1) {
@@ -219,14 +249,16 @@ export function bowl(T, root, materials, crowd, compact, random) {
   }
   // The broadcast lens can sit well behind the canopy. Keep only banks
   // on the field side of the eye, including their rails and boards.
-  const eye = new T.Vector3()
+  const eye = new T.Vector3(), projection = new T.Matrix4(), frustum = new T.Frustum()
   function frame(camera) {
     if (!camera) return
     camera.getWorldPosition(eye)
     for (const {bank, cx, cz} of banks) {
       bank.visible = eye.x * Math.sign(cx) < halfX + 3 && eye.z * Math.sign(cz) < halfZ + 3
     }
-    crowd.cull(camera)
+    frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
+    crowd.cull(frustum)
+    roofline.cull(frustum)
   }
   return {frame, north: banks[0].bank}
 }

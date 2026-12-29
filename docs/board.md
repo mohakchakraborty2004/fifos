@@ -9,10 +9,10 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | A03 | roster | 8c789e4e | — | verified | a6d9126 184 players, both opening XIs on D01 |
 | A04 | rooms | d825f04e | — | verified | 4da2112 D01 invalid and simultaneous join, resume |
 | B01 | pitch | 3834652f | — | verified | aee4e96 ball and referee geometry D02 |
-| B02 | ball | 38c04db9 | B01 | verified | 413a7ab D02 travel, rebound and crossings, browser spin |
+| B02 | ball | 38c04db9 | B01 | verified | 08249af shared flight and explicit boot contact, D02 strict and network checks |
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
 | B04 | input | d08ff89b | A02 | verified | 3b41230 11 rapid trials on 4b56b25, both J and K held times matched DOM timestamps |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 2ed129f full snapshot floor and queue tests |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 899d3be capped forfeit history, full snapshot floor and queue tests |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
 | B07 | lighting | 53fb93e0 | B01 | ready for integration | 999b97f scene bounce, high HDR and low views tested in browser |
 | B08 | stadium | c860cc09 | B01–02 | ready for integration | a51469d planar reflections and stadium integrated, comparison pending |
@@ -23,11 +23,11 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C01 | sync | a148b098 | B03 B05 | verified | 38ee6a4 predicted impacts and both seats confirmed |
 | C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e 45 s timeout on 4fb2fa4, reload sequence floor and stale tick checks passed |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
-| C04 | strike | 2b559c51 | B02–04 | verified | 60ca6e1 D02 passing and D01 kick |
+| C04 | strike | 2b559c51 | B02–04 | verified | c9636d5 includes 8856a10 strike transfer and chip fix, D02 and mirrored kicks |
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
 | C06 | motion | 1057dae0 | B03 B10 | ready for integration | 83c9778 both boot approaches and two LODs pass D02 d09f450 |
-| C07 | tactics | 9fc7342a | C13 B03 | ready for integration | 736d8f7 integrated D02 and two-client power shot |
-| C08 | keeper | 5089bfa9 | B02–03 | verified | 4ec3e1f D02 keeper and rebound cases |
+| C07 | tactics | 9fc7342a | C13 B03 C12 | active | 736d8f7 open play passed, AI shootout remains tied after 52 attempts |
+| C08 | keeper | 5089bfa9 | B02–03 | active | 4ec3e1f live chip restored, four standalone tests require C12 migration |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
 | C10 | discipline | 8ec83ee6 | C05 B02 | verified | 82ba626 D02 retake and delay |
 | C11 | referee | 06f101cc | B01–02 C09–10 | verified | c64c329 D02 rulings |
@@ -35,7 +35,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
 | C14 | hud | f63ae291 | A03 B11 | ready for integration | f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
 | C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
-| C16 | replay | e6a84264 | B12 C01 | ready for integration | 99b30b3 impact history and seek probe passed |
+| C16 | replay | e6a84264 | B12 C01 | ready for integration | 3e4a4b0 impact history and confirmed post-goal tail, seek and restart passed |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | ready for integration | 639d1ae live substitution and reload at 0a6d17f, halftime follow-up pending |
 | D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 49e08ae 1–0, rematch and owner latency runs at 50, 100 and 180 ms on fb09d7b |
 | D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | d09f450 all 80 strict tests passed including reset, both meshes and impact expiry |
@@ -89,13 +89,22 @@ The integration contact checks use live simulation to measure a confirmed power 
 
 | Owner / path | Dependencies | State | Required combined check |
 |---|---|---|---|
-| B02 ball | C04 | active | Magnus, bounce and impulse, confirmed anatomical foot and surface point, preserve legacy contacts |
+| B02 ball | C04 | verified | 08249af exports predictFlight. Confirmed centre and boot surface survive C01 and C16 |
 | B07 lighting | B10 C06 | active | Instanced grass, directional response and moving contact shadows after the current pose |
 | B08 stadium | B02 C16 | active | Cloth response to confirmed net events across direct seek, replay and rematch |
-| C04 strike | B02 C06 | active | Strike weighting and left-footed central strike through both clients |
+| C04 strike | B02 C06 | verified | c9636d5 weighted strike, restored chip, Sarlo central pass and both mirrored approaches |
 | C06 motion | B10 C04 C08 | active | Motion matching, stance lock, boot warping and visible keeper contact on both meshes |
 | C08 keeper | B02 | active | Integrate after predictFlight, preserve the world target and replay fields |
-| C16 replay | B02 B05 C01 | active | Confirm net tail up to 84 ticks inside the authoritative 180-tick hold and skip |
+| C16 replay | B02 B05 C01 | verified | 3e4a4b0 confirmed goal tail inside 180-tick hold, backward seek and accepted-event filtering |
 | D02 sim-qa | C06 C08 | active | Seed 20260064 currently gives mirrored parries at tick 25, wide goals at 31. Hand gaps of 357 and 370 mm reported by D02 remain open |
 
-The optional foot, contactPoint and keeper target round trips are compatibility tests until the respective publishers land. They do not establish rendered contact accuracy. Final capture needs the combined revisions above, new strict checks and two-client verification.
+The optional keeper target round trip is a compatibility check while the final C08 publisher is pending. The boot metadata checks use actual B02 contacts. Final capture needs the combined revisions above, new strict checks and two-client verification.
+
+
+## Contact and rules checkpoint
+
+The integrated run of B02 08249af, C04 c9636d5, C06 83c9778 and D02 d09f450 passed all 80 strict simulation checks. Sarlo's central pass confirmed foot L, centre x=0.58 m, boot contact x=0.47 m and tick fraction 0.15. Mirrored moving passes retained foot, contactPoint, centre, t and spin through both seats and seek. C16 3e4a4b0 consumed only accepted envelopes. The real net hit reappeared once on forward seek and disappeared before the hit on reverse seek. B05 899d3be caps terminal forfeit history too.
+
+A real dangerous slide in the area produced one penalty kick at tick 32 and one goal at 60. With seed 42, both manual shootout takers used the common +X goal and finished 3–0 on tick 2293. Regulation remained 0–0. The AI-only regression is open. It reached the test guard at tick 18000 with 52 attempts and no winner. Four C08 cases still call the live-only C04 planner directly during shootouts. The production route uses C12. Run `node --test tests/integration-penalties.test.mjs tests/C08.test.mjs` to reproduce.
+
+C08 3f13c36 and D02 d5f39ec remain isolated overlays. Seven of nine glove, dive-range and boot tests passed in the joint overlay. Both 1.5 m shots reached the current glove collider but missed the visible mesh by about 0.36 m. Both 3.25 m controls and all four mirrored boot cases passed. No final recording, release or public deployment.

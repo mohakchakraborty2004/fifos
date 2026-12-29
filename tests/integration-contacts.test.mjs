@@ -100,21 +100,17 @@ test('mirrored passes retain sub-tick ball centres and optional v1 fields across
     assert.equal(kick.t,s.lastTouch.t)
     compareSeats(before,s)
 
-    // Exercise optional fields on older publishers too. This is a codec
-    // and replay compatibility check, separate from the real pass above.
     const extended = structuredClone(s)
     const touch = extended.lastTouch
     const event = extended.events.find(e=>e.id===kick.id)
-    const foot = z<0?'L':'R'
-    const contactPoint = touch.contactPoint ?? {...touch.pos,x:touch.pos.x-radius}
     for (const item of [touch,event]) {
-      item.foot ??= foot
-      item.contactPoint ??= contactPoint
-      assert.equal(item.foot,foot)
-      assert.deepEqual(item.contactPoint,contactPoint)
+      assert.equal(item.foot,z<0?'L':'R')
+      assert.deepEqual(item.contactPoint,touch.contactPoint)
       const delta = ['x','y','z'].map(k=>item.pos[k]-item.contactPoint[k])
       assert.ok(Math.abs(Math.hypot(...delta)-radius)<1e-6)
     }
+    // Probe v1 compatibility with the optional intercept field before the
+    // keeper revision lands. No injected data enters the simulation.
     const keeper = extended.players.find(p=>p.position==='GK')
     keeper.keeper = {...keeper.keeper,target:xyz(48,.78,-1)}
     keeper.keeper.target.t = .21
@@ -191,4 +187,77 @@ test('keeper hand, intercept and confirmed parry survive the next 20 Hz frame fr
     assert.equal(s.ball.heldBy,null)
     assert.ok(Math.hypot(s.ball.vel.x,s.ball.vel.z)>0)
   }
+})
+
+test('Sarlo uses his left foot on a central pass with a distinct ball surface point',async()=>{
+  const {s,tick} = (await matchFactory(42))()
+  const player = s.players.find(p=>p.id==='CBA-sar')
+  place(player,0,0)
+  s.selected[0]=player.id
+  launch(s,xyz(.58,radius,0))
+  const before = structuredClone(s)
+  tick({action:'pass',edge:'release',held:.4})
+  const touch = s.lastTouch
+  assert.equal(touch.playerId,player.id)
+  assert.equal(touch.foot,'L')
+  assert.deepEqual(touch.pos,xyz(.58,radius,0))
+  assert.ok(Math.abs(touch.pos.x-touch.contactPoint.x-radius)<1e-8)
+  const kick = s.events.find(e=>e.type==='kick')
+  assert.equal(kick.foot,'L')
+  assert.deepEqual(kick.contactPoint,touch.contactPoint)
+  compareSeats(before,s)
+})
+
+test('confirmed goal tail can seek back across net impact without leaking or replaying it',async()=>{
+  const {s,runner,tick} = (await matchFactory(42))()
+  place(runner,35,0)
+  launch(s,xyz(35.62,radius,0))
+  const replay = createReplay({seat:0,send:assert.fail})
+  const client = createSync({seat:0,send:assert.fail})
+  const frames = []
+  let previous,hit,goal
+  const record = () => {
+    const envelope = packet(s,previous)
+    assert.ok(client.receive(envelope))
+    previous = envelope.state ?? {...previous,...envelope.patch,tick:envelope.tick}
+    replay.record(previous)
+    frames.push(previous)
+  }
+  record()
+  while (s.tick<250 && s.phase!=='kickoff') {
+    const phase = s.phase
+    tick(s.tick ? undefined : {action:'power',edge:'release',held:.7})
+    for (const event of s.events.filter(e=>e.tick===s.tick)) {
+      const msg = wire({v:1,type:'event',event})
+      assert.ok(receiveEvent(client,replay,msg))
+      assert.equal(receiveEvent(client,replay,msg),false)
+      if (event.type==='net') hit ??= msg.event
+    }
+    if (s.tick%3===0 || s.phase!==phase) record()
+    if (!goal && s.phase==='goal') {
+      goal = s.tick
+      assert.equal(replay.sample(0).tick,0)
+    }
+    if (goal && s.tick===goal+90) {
+      assert.ok(hit && hit.tick>goal)
+      const frame = frames.find(f=>f.tick>=hit.tick)
+      // The short approach is played at real speed, preceded by 2x lead-in.
+      const at = n => (n-Math.max(0,goal-30)/2)*1000/60+.01
+      const after = replay.sample(at(frame.tick))
+      assert.deepEqual(after,frame)
+      assert.deepEqual(after.events.filter(e=>e.type==='net'),[hit])
+      after.events.length=0
+      assert.ok(replay.sample(at(goal)).events.every(e=>e.type!=='net'))
+      assert.deepEqual(replay.sample(at(frame.tick)),frame)
+      assert.ok(replay.sample(at(goal+84)).tick>goal)
+      assert.equal(replay.sample(3000),null)
+    }
+  }
+  assert.ok(goal && hit)
+  assert.equal(s.phase,'kickoff')
+  assert.equal(s.tick-goal,180)
+  assert.equal(replay.sample(0),null)
+  assert.deepEqual(s.score,[1,0])
+  replay.dispose()
+  client.dispose()
 })

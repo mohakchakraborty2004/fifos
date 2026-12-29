@@ -202,6 +202,8 @@ function createSolver(THREE, { root, joints }) {
     const corrected = elapsed===0 && (yawGoal!==facing || p.stride!==stride)
     const rebase = live !== (cursor!==undefined) || (live &&
       (own!==selected || corrected || elapsed<0 || elapsed>12))
+    const linked = live && cursor!=null && match===s.matchId && player===p.id &&
+      elapsed>=0 && elapsed<=3 && distance<.56 && s.tick>=tick && !placed
     cursor = live ? poseTick : undefined
     selected = own
     const reset = rebase || placed || match !== s.matchId || player !== p.id || tick === undefined ||
@@ -283,13 +285,15 @@ function createSolver(THREE, { root, joints }) {
     previous.balance = p.balance
     previous.recovery = p.recovery
     sample(p, s, yawGoal, reset, tickFraction, advance)
+    gloves.settle(contact,s.tick)
     const touch = s.lastTouch
     if (touch?.playerId === p.id && touch.tick === s.tick && contact?.tick === s.tick &&
         !s.ball.heldBy && Number.isFinite(tickFraction) && tickFraction > contact.fraction && tickFraction <= 1) {
       const elapsed = (tickFraction-contact.fraction)/HZ
       if (touch.kind === 'parry') gloves.withdraw(point,s.ball.pos,elapsed)
-      if (touch.kind === 'throw') gloves.open(point,s.ball.pos,elapsed)
+      if (touch.kind === 'throw') gloves.open(point,s.ball.pos,elapsed,contact)
     }
+    gloves.guide(live && keeperRole(p,s) && (s.ball.heldBy===p.id || contact?.kind==='throw'), linked, contact, s, tickFraction, elapsed)
   }
 
   function displayOffset(s,fraction) {

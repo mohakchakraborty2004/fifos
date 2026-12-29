@@ -2504,46 +2504,116 @@ test('a low central parry lets the rebound-side palm open on an outfield rig',()
   }
 })
 
-test('keeper carries a high catch into a running throw without a wrist reset',async t=>{
-  const {matchFactory}=await import('../sim-qa/match.mjs')
-  const {place,launch,xyz,xy}=await import('../sim-qa/support.mjs')
-  const make=await matchFactory(20260064)
-  const {s,teams,tick}=make()
-  const p=place(teams[1].find(q=>q.position==='GK'),51,0)
-  s.selected[0]=place(teams[0].find(q=>q.id==='CBA-orl'),35,0).id
-  launch(s,xyz(35.55,.11,.13))
-  const views=[[30,0],[30,1],[60],[120]].map(([hz,phase])=>{
-    const m=modelFor(p), meshes=surfaces(m.root)
-    t.after(()=>m.dispose())
-    return {hz,phase,m,gaps:meshes.map(gloveSurface),motions:meshes.map(gloveProbe)}
-  })
-  let peak=0, impact=0, overlap=0
-  for (let i=1;i<=136;i++) {
-    tick(i===1 ? {action:'chip',edge:'release',held:.45,aim:xy(1,1.5/16)} : undefined,
-      i<=97 ? undefined : {move:xy(0,1),sprint:true,
-        ...(i===109 ? {action:'pass',edge:'release',held:.3,aim:xy(-1,0)} : {})})
-    if (i===97) assert.equal(s.lastTouch.kind,'catch')
-    if (i===109) {
-      assert.equal(s.lastTouch.kind,'throw')
-      assert.equal(s.lastTouch.tick,i)
-    }
-    for (const {hz,phase,m,gaps,motions} of views) {
-      if (hz===30 && i%2!==phase) continue
-      const replay=hz===120
-      m.draw(s,hz,{tickFraction:1,replay})
-      if (i<106) continue
-      for (const measure of motions) peak=Math.max(peak,measure(i))
-      if (i<109) continue
-      for (const gap of gaps) overlap=Math.max(overlap,-gap(vector().copy(s.ball.pos)))
-      if (i===109) {
-        const pos=s.lastTouch.pos
-        m.draw({...s,ball:{...s.ball,pos}},hz,{tickFraction:s.lastTouch.t,replay})
-        for (const gap of gaps) impact=Math.max(impact,Math.abs(gap(vector().copy(pos))))
+for (const [action,x,z,held,caught,release] of [
+  ['loft',40,2.7,.15,61,91],
+  ['chip',35,1.5,.45,97,98],
+  ['chip',35,1.5,.45,97,109],
+  ['chip',35,1.5,.45,97,145]
+]) for (const sign of [1,-1]) {
+  test(`keeper carries a high catch into a running throw without a wrist reset, ${release} direction ${sign}`,async t=>{
+    const {matchFactory}=await import('../sim-qa/match.mjs')
+    const {place,launch,xyz,xy}=await import('../sim-qa/support.mjs')
+    const make=await matchFactory(20260064)
+    const {s,teams,tick}=make()
+    const p=place(teams[1].find(q=>q.position==='GK'),51,0)
+    s.selected[0]=place(teams[0].find(q=>q.id==='CBA-orl'),x,0).id
+    launch(s,xyz(x+.55,.11,.13))
+    const views=[[30,0],[30,1],[60],[120]].map(([hz,phase])=>{
+      const m=modelFor(p), meshes=surfaces(m.root)
+      t.after(()=>m.dispose())
+      return {hz,phase,m,gaps:meshes.map(gloveSurface),motions:meshes.map(gloveProbe)}
+    })
+    let peak=0, impact=0, overlap=0
+    for (let i=1;i<=release+27;i++) {
+      tick(i===1 ? {action,edge:'release',held,aim:xy(1,z/(51-x))} : undefined,
+        i<=caught ? undefined : {move:xy(0,sign),sprint:true,
+          ...(i===release ? {action:'pass',edge:'release',held:.3,aim:xy(-1,0)} : {})})
+      if (i===caught) assert.equal(s.lastTouch.kind,'catch')
+      if (i===release) {
+        assert.equal(s.lastTouch.kind,'throw')
+        assert.equal(s.lastTouch.tick,i)
+      }
+      for (const {hz,phase,m,gaps,motions} of views) {
+        if (hz===30 && i%2!==phase) continue
+        const replay=hz===120
         m.draw(s,hz,{tickFraction:1,replay})
+        if (i<release-3) continue
+        for (const measure of motions) peak=Math.max(peak,measure(i))
+        if (i<release) continue
+        for (const gap of gaps) overlap=Math.max(overlap,-gap(vector().copy(s.ball.pos)))
+        if (i===release) {
+          const endpoint=gaps.map(gap=>gap(vector().copy(s.ball.pos)))
+          const pos=s.lastTouch.pos
+          m.draw({...s,ball:{...s.ball,pos}},hz,{tickFraction:s.lastTouch.t,replay})
+          for (const gap of gaps) impact=Math.max(impact,Math.abs(gap(vector().copy(pos))))
+          m.draw(s,hz,{tickFraction:1,replay})
+          gaps.forEach((gap,k)=>close(gap(vector().copy(s.ball.pos)),endpoint[k]))
+        }
       }
     }
-  }
-  t.diagnostic('Peak mm for glove travel/tick, release error and overlap '+
-    [peak,impact,overlap].map(v=>(v*1000).toFixed(2)))
-  assert.ok(peak<.26 && impact<.025 && overlap<.01)
-})
+    t.diagnostic('Peak mm for glove travel/tick, release error and overlap '+
+      [peak,impact,overlap].map(v=>(v*1000).toFixed(2)))
+    assert.ok(peak<.26 && impact<.025 && overlap<.01)
+  })
+}
+
+// A release on a packet boundary can be displayed several times while the
+// keeper switches from local prediction to the remote interpolation cursor.
+for (const phase of [0,1]) {
+  test(`running throw keeps both seats clear through a playerTicks handoff, phase ${phase}`,async t=>{
+    const {matchFactory}=await import('../sim-qa/match.mjs')
+    const {place,launch,xyz,xy,command}=await import('../sim-qa/support.mjs')
+    const {encodeSnapshot,createSync}=await import('../sync/index.mjs')
+    const make=await matchFactory(20260064)
+    const {s,teams,tick}=make()
+    const p=place(teams[1].find(q=>q.position==='GK'),51,0)
+    s.selected[0]=place(teams[0].find(q=>q.id==='CBA-orl'),40,0).id
+    launch(s,xyz(40.55,.11,.13))
+    let now=0,base
+    const views=[0,1].map(seat=>{
+      const model=modelFor(p), meshes=surfaces(model.root)
+      t.after(()=>model.dispose())
+      return {seat,model,sync:createSync({seat,send(){},now:()=>now}),
+        gaps:meshes.map(gloveSurface),steps:meshes.map(gloveProbe),seen:0}
+    })
+    for (let i=0;i<=126;i++) {
+      now=i*1000/60
+      if (i) {
+        const shot=i===1 ? {action:'loft',edge:'release',held:.15,aim:xy(1,2.7/11)} : {}
+        const run=i<=61 ? {} : {move:xy(0,1),sprint:true,
+          ...(i===91 ? {action:'pass',edge:'release',held:.3,aim:xy(-1,0)} : {})}
+        for (const {sync,seat} of views) sync.input(command(s,seat,seat ? run : shot))
+        tick(shot,run)
+      }
+      if (!i || i%3===phase) {
+        const packet=encodeSnapshot(s,base,i,1.8e12+now)
+        base=structuredClone(s)
+        for (const {sync} of views) assert.ok(sync.receive(packet))
+      }
+      for (const half of [0,.5]) {
+        now=(i+half)*1000/60
+        for (const v of views) {
+          const timing={},frame=v.sync.sample(now,timing)
+          const actor=frame.players.find(q=>q.id===p.id)
+          const options={poseTick:timing.playerTicks[p.id]}
+          assert.ok(Number.isFinite(options.poseTick))
+          const touch=frame.lastTouch, fraction=timing.ballTick-frame.tick+1
+          if (touch?.playerId===p.id && touch.tick===frame.tick && fraction>=touch.t && fraction<=1)
+            options.tickFraction=fraction
+          v.model.draw(frame,120,options,actor)
+          if (i>=90) {
+            const angles=Object.values(v.model.joints).map(j=>j.quaternion.toArray())
+            v.model.draw(frame,120,options,actor)
+            assert.deepEqual(Object.values(v.model.joints).map(j=>j.quaternion.toArray()),angles)
+          }
+          if (i<90) continue
+          for (const step of v.steps) assert.ok(step(2*i+2*half)<.26,`seat ${v.seat} draw ${i+half}`)
+          if (i<91) continue
+          if (touch?.kind==='throw' && touch.tick===91) v.seen++
+          for (const gap of v.gaps) assert.ok(gap(vector().copy(frame.ball.pos))>-.01,`seat ${v.seat} draw ${i+half}`)
+        }
+      }
+    }
+    for (const {seen} of views) assert.ok(seen>0)
+  })
+}

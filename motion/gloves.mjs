@@ -1,3 +1,4 @@
+import { createThrowGuide } from './throw.mjs'
 import { clamp, smooth } from './legs.mjs'
 
 const { sin, cos } = Math
@@ -29,7 +30,9 @@ export function createGloves(THREE, root, joints) {
   let commitment = 0, flight = 0, travel = 0, struck = 0, recovery = 0
   const plant = new THREE.Vector3()
   let support, push, planted, stepping, launchWeight, launchFlight
-  const pose = { restore, withdraw, open, brace, aim, track, launch, fold, lift:0, hinge:0, flight:0, lean: 0, roll: 0, drop: 0 }
+  const guide = createThrowGuide(THREE,joints,height,side=>pads[side] ??= pad(side,side==='left' ? 1 : -1))
+
+  const pose = { settle, guide:guide.update, restore, withdraw, open, brace, aim, track, launch, fold, lift:0, hinge:0, flight:0, lean: 0, roll: 0, drop: 0 }
 
   function track(p, point, yaw, held, save, throwing, age, blend, ball, tick, fraction, dt, stopped, choice, landing) {
     const g = p.keeper
@@ -192,20 +195,67 @@ export function createGloves(THREE, root, joints) {
     return hands
   }
 
-  // Keep the impact orientation for
-  // same-tick retries and the following IK solve, including replay seeks.
+  // Restore the contact solution before another IK solve or a same-tick
+  // retry. Only the displayed pose includes post-impact displacement.
   const impactRotation = new THREE.Quaternion()
-  let yielding
+  const elbowRotation = new THREE.Quaternion()
+  let yielding, flexing, follow
   function restore() {
+    guide.restore()
     if (yielding) yielding.quaternion.copy(impactRotation)
-    yielding = undefined
+    if (flexing) flexing.quaternion.copy(elbowRotation)
+    yielding = flexing = undefined
   }
 
-  // For a sideways release open the guiding palm out of the throw lane.
-  // Choose the shortest clear arc at one ball diameter along the observed
-  // direction, then travel it at bounded speed from the original pose.
+  // Ease the extra opening back into the regular follow-through. A reset
+  // or replacement contact owns a different object, even on the same tick.
+  function settle(contact,tick) {
+    if (!follow) return
+    const age = tick-contact?.tick
+    if (contact!==follow.event || !age || age>3) {
+      follow = undefined
+      return
+    }
+    const weight = 1-smooth(age/3.5)
+    yielding = follow.arm
+    flexing = follow.fore
+    impactRotation.copy(yielding.quaternion)
+    elbowRotation.copy(flexing.quaternion)
+    yielding.quaternion.multiply(q.identity().slerp(follow.shoulder,weight*.32))
+    flexing.quaternion.multiply(q.identity().slerp(follow.elbow,weight))
+  }
+
+  // Search eight directions per ring around the current joint-to-palm
+  // axis. Transform the ball into pad space instead of reskinning per trial.
+  function clearArc(hand,points,centre,forearm) {
+    direction.crossVectors(axis,down).normalize()
+    if (!direction.lengthSq()) return
+    lead.crossVectors(direction,axis)
+    hand.getWorldQuaternion(inverse).invert()
+    hand.getWorldPosition(residual)
+    const rings = forearm ? 7 : 3
+    let best=-Infinity, angle=0, arc=0
+    for (let i=0;i<=rings*8;i++) {
+      const a = (i-1)*Math.PI/4
+      const delta = forearm ? Math.ceil(i/8)*.02 : Math.ceil(i/8)*.32/3
+      local.copy(direction).multiplyScalar(cos(a)).addScaledVector(lead,-sin(a))
+      q.setFromAxisAngle(local,-delta)
+      ballCentre.subVectors(centre,elbow).applyQuaternion(q).add(elbow)
+      ballCentre.sub(residual).applyQuaternion(inverse)
+      let gap = Infinity
+      for (const pt of points) gap = Math.min(gap,pt.distanceToSquared(ballCentre))
+      const score = forearm ? Math.min(.112,Math.sqrt(gap))-.012*delta :
+        Math.min(.119,Math.sqrt(gap))-.015*delta-(i ? .001*(1-cos(a)) : 0)
+      if (!i && score>=(forearm ? .109 : .116)) return
+      if (score>best) { best=score; angle=a; arc=delta }
+    }
+    if (!arc) return
+    local.copy(direction).multiplyScalar(cos(angle)).addScaledVector(lead,-sin(angle))
+    return {arc,best}
+  }
+
   const exit = new THREE.Vector3()
-  function open(point,ball,elapsed) {
+  function open(point,ball,elapsed,event) {
     if (!gathering) return
     const yaw = root.rotation.y
     lead.subVectors(ball,point).normalize()
@@ -218,32 +268,28 @@ export function createGloves(THREE, root, joints) {
     if (palm.distanceTo(exit) > .24) return
     arm.getWorldPosition(elbow)
     axis.subVectors(palm,elbow).normalize()
-    direction.crossVectors(axis,down).normalize()
-    if (!direction.lengthSq()) return
-    lead.crossVectors(direction,axis)
-    hand.getWorldQuaternion(inverse).invert()
-    hand.getWorldPosition(residual)
     const points = pads[side] ??= pad(side,lateral>0 ? 1 : -1)
-    // Test the current pose and three rings of eight shoulder rotations
-    // against the rigid pads. Prefer a small downward opening in a tie.
-    let best=-Infinity, angle=0, arc=0
-    for (let i=0;i<=24;i++) {
-      const a = (i-1)*Math.PI/4
-      const delta = Math.ceil(i/8)*.32/3
-      local.copy(direction).multiplyScalar(cos(a)).addScaledVector(lead,-sin(a))
-      q.setFromAxisAngle(local,-delta)
-      ballCentre.subVectors(exit,elbow).applyQuaternion(q).add(elbow)
-      ballCentre.sub(residual).applyQuaternion(inverse)
-      let gap = Infinity
-      for (const pt of points) gap = Math.min(gap,pt.distanceToSquared(ballCentre))
-      const score = Math.min(.119,Math.sqrt(gap))-.015*delta-(i ? .001*(1-cos(a)) : 0)
-      if (!i && score>=.116) return
-      if (score>best) { best=score; angle=a; arc=delta }
-    }
-    if (!arc) return
-    local.copy(direction).multiplyScalar(cos(angle)).addScaledVector(lead,-sin(angle))
-    q.setFromAxisAngle(local,arc)
-    swing(arm,Math.min(arc,20*elapsed))
+    const turn = clearArc(hand,points,exit,false)
+    if (!turn) return
+    q.setFromAxisAngle(local,turn.arc)
+    swing(arm,Math.min(turn.arc,20*elapsed))
+    if (turn.best>=.109) return
+
+    // The shoulder can run out of room on a sideways throw. Let the
+    // forearm yield up to eight degrees against the actual displayed ball.
+    const fore = joints[side+'ForeArm']
+    fore.getWorldPosition(elbow)
+    axis.subVectors(hand.getWorldPosition(residual),elbow).normalize()
+    const bend = clearArc(hand,points,ball,true)
+    if (!bend) return
+    flexing = fore
+    elbowRotation.copy(fore.quaternion)
+    q.setFromAxisAngle(local,Math.min(bend.arc,8.4*elapsed))
+    arm.getWorldQuaternion(inverse)
+    fore.quaternion.copy(q.multiply(inverse).premultiply(inverse.invert()).multiply(elbowRotation))
+    follow = {arm,fore,event,
+      shoulder:impactRotation.clone().invert().multiply(arm.quaternion),
+      elbow:elbowRotation.clone().invert().multiply(fore.quaternion)}
   }
 
   function withdraw(point,ball,elapsed) {

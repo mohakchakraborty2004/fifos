@@ -224,3 +224,68 @@ test('timing, weak foot, balance, pressure and incoming momentum affect the impu
   moving.ball.vel = { x: -30, y: 0, z: 0 }
   assert.ok(Math.abs(norm(strike(moving).k.impulse) - 16) < 1e-9)
 })
+
+// B04 reports a one-frame release, followed by idle samples until another action.
+function incomingTap() {
+  const f = fixture('placed', { held: dt })
+  f.ball.pos.x = 1.6
+  f.ball.vel.x = -9
+  planStrikes(f.s, f.ctx)
+  assert.deepEqual(f.ctx.contacts, [])
+  return f
+}
+
+function nextFrame(f, x, action = 'none') {
+  f.s.tick++
+  f.s.ball.pos.x = x
+  f.ctx.contacts = []
+  f.ctx.commands.k = {
+    ...f.c, tick: f.s.tick, seq: f.s.tick, aim: { x: 0, z: 1 },
+    action, edge: action === 'none' ? 'hold' : 'press', held: 0
+  }
+  planStrikes(f.s, f.ctx)
+  return f.ctx.contacts
+}
+
+test('a receiving tap survives a JSON round trip, retaining release aim and firing once', () => {
+  const f = incomingTap()
+  f.c.aim.x = -1
+  f.s = JSON.parse(JSON.stringify(f.s))
+  for (const x of [1.45, 1.3, 1.15]) assert.deepEqual(nextFrame(f, x), [])
+  const contacts = nextFrame(f, 1)
+  assert.equal(contacts.length, 1)
+  assert.equal(contacts[0].kind, 'placed')
+  assert.ok(contacts[0].impulse.x > 0 && contacts[0].impulse.z === 0)
+  assert.deepEqual(nextFrame(f, 0.85), [])
+})
+
+test('cancel, turnover, opponent touch, keeper possession and stoppage discard a receiving tap', () => {
+  for (const reason of ['cancel', 'turnover', 'touch', 'keeper', 'stoppage', 'new action']) {
+    const f = incomingTap()
+    if (reason === 'turnover') f.s.possession = 1
+    if (reason === 'touch') f.s.lastTouch = { playerId: 'd', team: 1, tick: f.s.tick }
+    if (reason === 'keeper') f.ball.heldBy = 'keeper'
+    if (reason === 'stoppage') f.s.phase = 'stoppage'
+    const action = reason === 'cancel' ? 'cancel' : reason === 'new action' ? 'pass' : 'none'
+    assert.deepEqual(nextFrame(f, 1, action), [], reason)
+    Object.assign(f.s, { possession: 0, lastTouch: null, phase: 'live' })
+    f.ball.heldBy = null
+    assert.deepEqual(nextFrame(f, 0.85), [], reason)
+  }
+})
+
+test('the receiving window expires after nine ticks and excludes long holds and departing balls', () => {
+  for (const ticks of [9, 10]) {
+    const f = incomingTap()
+    for (let i = 1; i < ticks; i++) assert.deepEqual(nextFrame(f, 1.6 - i * 0.055), [])
+    assert.equal(nextFrame(f, 1).length, ticks === 9 ? 1 : 0)
+  }
+  for (const [held, vx] of [[0.35, -9], [dt, 9]]) {
+    const f = fixture('shot', { held })
+    f.ball.pos.x = 1.6
+    f.ball.vel.x = vx
+    planStrikes(f.s, f.ctx)
+    assert.deepEqual(f.ctx.contacts, [])
+    assert.deepEqual(nextFrame(f, 1), [])
+  }
+})

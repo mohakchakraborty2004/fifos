@@ -1,0 +1,268 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import * as THREE from 'three'
+import { createCamera } from '../camera/index.mjs'
+
+const dt = 1 / 60
+const player = (id, x, z, team = 0, position = 'FW') =>
+  ({ id, team, position, red: false, pos: { x, z }, vel: { x: 0, z: 0 } })
+
+// Only the read-only slice of a v1 snapshot consumed by the camera.
+function scene(x, z, players = []) {
+  return {
+    matchId: 'broadcast', tick: 0, phase: 'live', attack: [1, -1],
+    possession: 0, lastTouch: null, players, selected: ['server', 'keeper'],
+    ball: { pos: { x, y: 0.11, z }, vel: { x: 0, y: 0, z: 0 }, spin: { x: 0, y: 0, z: 0 } }
+  }
+}
+
+function view(width = 480, height = 270, options) {
+  const camera = new THREE.PerspectiveCamera(60, width / height, 0.1, 500)
+  const rig = createCamera(THREE, camera, options)
+  function project(x, z, y = 0) {
+    const p = new THREE.Vector3(x, y, z).project(camera)
+    assert.ok(Math.abs(p.z) < 1)
+    return [(1 + p.x) * width / 2, (1 - p.y) * height / 2]
+  }
+  function stature(x, z) {
+    return project(x, z)[1] - project(x, z, 1.8)[1]
+  }
+  return { ...rig, camera, project, stature }
+}
+
+function band(value, low, high) {
+  assert.ok(value >= low && value <= high, `${value} outside [${low}, ${high}]`)
+}
+
+test('A01 midfield calibration and upright markers at 336×188', t => {
+  const { update, project, stature } = view(336, 188)
+  // Establish A01's reference aim just off centre for the frozen projection.
+  update(scene(0.45, 0), dt)
+  const [x, y] = project(0, 0)
+  const left = project(-9.15, 0)[0], right = project(9.15, 0)[0]
+  const coverage = 336 * 18.3 / (right - left)
+  band(x, 163, 167)
+  band(y, 100, 104)
+  band(left, 98, 102)
+  band(right, 227, 231)
+  band(coverage, 46, 49)
+  band(project(0, -9.15)[1], 85, 89)
+  band(project(0, 9.15)[1], 119, 123)
+  band(project(0, -34)[1], 52, 56)
+  const far = stature(-11.5, -15), near = stature(6.3, 22)
+  band(far, 8, 12)
+  band(near, 14, 18)
+  t.diagnostic(`spot ${x.toFixed(1)},${y.toFixed(1)} circle ${(right - left).toFixed(1)} px, ${coverage.toFixed(1)} m wide, far/near ${far.toFixed(1)}/${near.toFixed(1)} px`)
+
+  const [u, v] = project(11.5, -11, 0.11)
+  band(u, 236, 240)
+  band(v, 81, 85)
+})
+
+test('A01 diagonal release from rest with tracking enabled', t => {
+  const { update, project } = view(336, 188)
+  const s = scene(11.5, -11, [player('server', 11, -11), player('receiver', 20, 1)])
+  update(s, dt)
+  s.ball.vel = { x: 8 / 0.9, y: 0, z: 12 / 0.9 }
+  const spot = []
+  for (; s.tick <= 54; s.tick++) {
+    const u = s.tick / 54
+    s.ball.pos = { x: 11.5 + 8 * u, z: -11 + 12 * u, y: 0.11 }
+    update(s, s.tick ? dt : 0)
+    spot.push(project(0, 0)[0])
+    for (const p of [s.ball.pos, ...s.players.map(p => p.pos)]) {
+      const [u, v] = project(p.x, p.z, p.y)
+      band(u, 10, 326)
+      band(v, 10, 178)
+    }
+  }
+  const delay = spot.findIndex((value, i) => value - spot[i + 2] >= 1)
+  t.diagnostic(`first 1 px pan over three samples at ${delay} ticks`)
+  band(delay * dt, 0.08, 0.18)
+})
+
+test('left box still, active 480×270 crop with the top 45 px excluded', t => {
+  const { update, project, stature } = view()
+  // Approximate ground positions inferred from the posts and penalty area.
+  update(scene(-45.5, -5.5, [player('server', -41.5, -5.3), player('keeper', -47, -5, 1, 'GK')]), dt)
+  const [x, y] = project(-45.5, -5.5, 0.11)
+  const far = stature(-34, -29), near = stature(-35, 13)
+  band(x / 480, 0.36, 0.40)
+  band(y / 270, 0.41, 0.45)
+  band(far, 14, 17)
+  band(near, 21, 25)
+  for (const [px, pz, u, v] of [[-52.5, 3.66, 72, 136], [-52.5, -3.66, 105, 116],
+    [-36, -20.16, 319, 90], [-36, 20.16, 192, 210], [-52.5, -34, 206, 55]]) {
+    const [a, b] = project(px, pz)
+    band(a, u - 5, u + 5)
+    band(b, v - 5, v + 5)
+  }
+  t.diagnostic(`ball ${(x / 4.8).toFixed(1)}%,${(y / 2.7).toFixed(1)}%, far/near ${far.toFixed(1)}/${near.toFixed(1)} px`)
+})
+
+// Synthetic deliveries, including launch from rest, reception and settling.
+// Measure jitter on stationary turf to exclude motion of the ball itself.
+function delivery(cross, side, wing, options, corner = false) {
+  const { update, camera, project, stature } = view(480, 270, options)
+  const x = side * (corner ? 52 : cross ? 42 : -8)
+  const z = wing * (corner ? 34 : 30)
+  const dx = side * (cross ? 46 : 8) - x
+  const dz = wing * (cross ? -5 : -30) - z
+  const ticks = cross ? 108 : 150
+  const server = player('server', x, z)
+  const receiver = player('receiver', x + dx - 5 * side, z + dz)
+  receiver.vel.x = 5 * side / (ticks * dt)
+  const players = [server, receiver]
+  if (cross) players.push(player('runner', side * 39, 7), player('keeper', side * 50, 0, 1, 'GK'))
+  const s = scene(x, z, players)
+  update(s, dt)
+  const initial = camera.fov
+  let widest = initial, margin = 1, minHeight = Infinity
+  let last, previous, acceleration = 0, maxStep = 0, maxZoomStep = 0
+  for (; s.tick <= ticks + 90; s.tick++) {
+    const u = Math.min(1, s.tick / ticks)
+    const duration = ticks * dt
+    s.ball.pos = { x: x + u * dx, y: 0.11 + 4.905 * duration ** 2 * u * (1 - u), z: z + dz * u }
+    s.ball.vel = u === 1 ? { x: 0, y: 0, z: 0 }
+      : { x: dx / duration, y: 4.905 * duration * (1 - 2 * u), z: dz / duration }
+    receiver.pos.x = x + dx - 5 * side * (1 - u)
+    if (u === 1) {
+      receiver.vel.x = 0
+      s.selected[0] = receiver.id
+    }
+    const before = camera.fov
+    update(s, dt)
+    widest = Math.max(widest, camera.fov)
+    maxZoomStep = Math.max(maxZoomStep, Math.abs(camera.fov - before))
+    const landmark = project(x + dx / 2, 0)
+    if (last) {
+      const step = landmark.map((p, i) => p - last[i])
+      maxStep = Math.max(maxStep, Math.hypot(...step))
+      if (previous) acceleration = Math.max(acceleration, Math.hypot(...step.map((d, i) => d - previous[i])))
+      previous = step
+    }
+    last = landmark
+    const visible = (p, h = 0) => {
+      const [a, b] = project(p.x, p.z, h)
+      margin = Math.min(margin, a / 480, 1 - a / 480, b / 270, 1 - b / 270)
+    }
+    visible(s.ball.pos, s.ball.pos.y)
+    for (const p of players) {
+      if (p === server && u > 0.35) continue
+      visible(p.pos)
+      visible(p.pos, 1.8)
+      minHeight = Math.min(minHeight, stature(p.pos.x, p.pos.z))
+    }
+    assert.ok(camera.position.z > 34)
+    assert.ok(project(1, 0)[0] > project(0, 0)[0])
+  }
+  return { initial, widest, margin, minHeight, maxStep, acceleration, maxZoomStep }
+}
+
+for (const cross of [false, true]) {
+  test(cross ? 'cross keeps runners and keeper readable' : 'long switch widens through reception', t => {
+    for (const side of [-1, 1]) for (const wing of [-1, 1]) {
+      const m = delivery(cross, side, wing)
+      if (side === 1) t.diagnostic(`${wing > 0 ? 'near' : 'far'} wing, min margin ${(100 * m.margin).toFixed(1)}%, ` +
+        `peak step ${m.maxStep.toFixed(2)} px, peak second difference ${m.acceleration.toFixed(3)} px/frame², ` +
+        `peak FOV step ${m.maxZoomStep.toFixed(3)}°`)
+      if (!cross) assert.ok(m.widest > m.initial * 1.04)
+      assert.ok(m.margin > 0.05)
+      assert.ok(m.minHeight > 10)
+      assert.ok(m.maxStep < 4)
+      assert.ok(m.acceleration < 0.4)
+      assert.ok(m.maxZoomStep < 0.15)
+    }
+  })
+}
+
+test('corner deliveries keep the passer, runners and keeper inside the frame', () => {
+  for (const wing of [-1, 1]) {
+    const m = delivery(true, 1, wing, {}, true)
+    assert.ok(m.margin > 0.05)
+    assert.ok(m.acceleration < 0.4)
+  }
+})
+
+test('touch noise stays in the dead zone and a new match cuts immediately', () => {
+  const { update, project, camera } = view()
+  const s = scene(0, 0)
+  update(s, dt)
+  const spot = project(0, 0)
+  for (let i = 0; i < 120; i++) {
+    s.tick++
+    const sign = i % 2 ? 1 : -1
+    s.ball.pos = { x: 0.4 * sign, z: -0.5 * sign, y: 0.3 + sign * 0.1 }
+    s.ball.vel = { x: 6 * sign, z: -8 * sign, y: sign }
+    update(s, dt)
+    assert.deepEqual(project(0, 0), spot)
+    band(camera.fov, 15.999, 16.001)
+  }
+  const restart = scene(12, 0)
+  restart.matchId = 'rematch'
+  restart.tick = s.tick + 1
+  update(restart, dt)
+  const fresh = view()
+  fresh.update(restart, dt)
+  assert.deepEqual(project(12, 0), fresh.project(12, 0))
+})
+
+test('independent seats, read-only snapshots, live settings and disposal', () => {
+  const a = view(), b = view()
+  const s = scene(0, 0, [player('server', -9, 0), player('keeper', 9, 0, 1, 'GK')])
+  const snapshot = structuredClone(s)
+  a.update(s, dt)
+  b.update(s, dt, 1)
+  assert.ok(a.project(0, 0)[0] > 240)
+  assert.ok(b.project(0, 0)[0] < 240)
+  const second = b.project(0, 0)
+  a.configure({ height: 31, zoom: 1.2, speed: 1.5 })
+  for (let i = 0; i < 180; i++) a.update(s, dt)
+  band(a.camera.position.y, 30.99, 31.01)
+  band(a.camera.fov, 13, 14)
+  assert.deepEqual(b.project(0, 0), second)
+  assert.deepEqual(s, snapshot)
+  const final = a.project(0, 0)
+  a.dispose()
+  a.update(scene(40, 0), dt)
+  assert.deepEqual(a.project(0, 0), final)
+})
+
+test('speed, frame-rate independence and reduced motion', () => {
+  function pan(hz, speed) {
+    const { update, project } = view(480, 270, { speed })
+    update(scene(0, 0), 0)
+    const s = scene(10, 0)
+    for (let i = 0; i < hz / 5; i++) update(s, 1 / hz)
+    return 240 - project(0, 0)[0]
+  }
+  assert.ok(pan(60, 1.5) > pan(60, 0.75))
+  band(Math.abs(pan(30, 1) - pan(120, 1)), 0, 0.01)
+  for (const cross of [false, true]) {
+    const regular = delivery(cross, 1, 1)
+    const steady = delivery(cross, 1, 1, { reducedMotion: true })
+    assert.ok(steady.margin > 0.05)
+    assert.ok(steady.acceleration < regular.acceleration)
+    assert.ok(steady.maxZoomStep < regular.maxZoomStep)
+  }
+})
+
+test('A01 proposed 30 m switch measures horizontal coverage at halfway', t => {
+  const { update, project } = view(336, 188)
+  const s = scene(0, -15)
+  const coverage = () => 336 * 18.3 / (project(9.15, 0)[0] - project(-9.15, 0)[0])
+  update(s, dt)
+  const initial = coverage()
+  let widest = initial
+  s.ball.vel.z = 24
+  for (; s.tick <= 75; s.tick++) {
+    const u = s.tick / 75
+    s.ball.pos.z = -15 + 30 * u
+    s.ball.pos.y = 0.11 + 4.905 * 1.25 ** 2 * u * (1 - u)
+    update(s, dt)
+    widest = Math.max(widest, coverage())
+  }
+  const gain = (widest / initial - 1) * 100
+  t.diagnostic(`centre coverage ${initial.toFixed(1)} → ${widest.toFixed(1)} m (+${gain.toFixed(1)}%)`)
+  band(gain, 1, 10)
+})

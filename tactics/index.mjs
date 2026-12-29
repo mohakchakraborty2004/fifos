@@ -353,14 +353,44 @@ function attack(s, commands, { team, bots, mates, rivals, style }) {
 }
 
 /**
+ * C12 fixes the forward axis and maps stick Z to a slope of 0.38.
+ * Pick a target on the goal line, then allow for execution error. Only
+ * the match's seeded stream and the taker's own profile inform the kick.
  * @param {State} s
- * @param {Context['commands']} commands
+ * @param {Context} ctx
+ * @param {Player} p
+ * @param {Command} c
+ */
+function penalty(s, ctx, p, c) {
+  const end = s.phase === 'shootout' ? 1 : s.attack[p.team]
+  const club = ctx.clubs.find(q => q.id === s.clubs[p.team])
+  const foot = club?.players.find(q => q.id === p.id)?.foot === 'L' ? -1 : 1
+  const { shooting, composure } = p.attributes
+  const skill = (shooting + composure) / 200
+  const error = (ctx.rng() - ctx.rng()) * (1.9 - 1.5 * skill)
+  const side = ctx.rng() < 0.5 ? -1 : 1
+  const targetZ = side * (2.45 + 0.8 * ctx.rng() + error)
+  const z = clamp(targetZ / (11 * 0.38), -1, 1)
+  // Inside-foot spin comes from the lateral movement stick. Both sticks
+  // are world-relative, including when a regulation penalty faces -X.
+  const curl = end * foot * 0.3
+  c.move = { x: end * Math.sqrt(1 - curl * curl), z: curl }
+  c.aim = { x: end * Math.sqrt(1 - z * z), z }
+  c.action = 'shot'
+  c.edge = 'release'
+  c.held = 0.42 + 0.12 * skill + 0.28 * ctx.rng()
+}
+
+/**
+ * @param {State} s
+ * @param {Context} ctx
  * @param {number} team
  * @param {Player[]} bots
  * @param {Player[]} mates
  * @param {NonNullable<State['restart']>} r
  */
-function restart(s, commands, team, bots, mates, r) {
+function restart(s, ctx, team, bots, mates, r) {
+  const { commands } = ctx
   const sign = s.attack[team]
   const ours = r.team === team
   const taker = ours && (mates.find(p => p.id === r.takerId) ??
@@ -368,6 +398,10 @@ function restart(s, commands, team, bots, mates, r) {
   for (const p of bots) {
     const c = commands[p.id]
     if (p === taker) {
+      if (r.kind === 'penalty') {
+        penalty(s, ctx, p, c)
+        continue
+      }
       // Keep approaching and offering a release through any dead-ball delay.
       // Only the restart/contact planner can actually put the ball in play.
       steer(c, p, r.pos)
@@ -376,7 +410,7 @@ function restart(s, commands, team, bots, mates, r) {
         const d = distance(q.pos, r.pos)
         return Math.abs(d - 10) + (r.kind === 'kickoff' && sign * q.pos.x > 0 ? 20 : 0)
       })
-      const shot = r.kind === 'penalty' || (r.kind === 'direct' && goal - sign * r.pos.x < 25)
+      const shot = r.kind === 'direct' && goal - sign * r.pos.x < 25
       if (shot) {
         kick(c, r.pos, { x: sign * goal, z: p.number % 2 ? 2.7 : -2.7 }, 'shot', 0.45)
       } else if (r.kind === 'corner') {
@@ -434,7 +468,7 @@ export function planAI(s, ctx) {
     }
     if (!bots.length) continue
     if (r) {
-      restart(s, commands, team, bots, players, r)
+      restart(s, ctx, team, bots, players, r)
     } else if (live) {
       const rivals = active.filter(p => p.team !== team)
       const club = ctx.clubs.find(c => c.id === s.clubs[team])

@@ -632,6 +632,160 @@ for (const size of [21, 26]) {
   })
 }
 
+test('a delayed kickoff release 20 uses the original charge once despite a second release 25', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+  const { pair, loops, simulation } = setup(t)
+  const consumed = []
+  simulation.create = integrated.create
+  simulation.step = (s, commands, connected) => {
+    integrated.step(s, commands, connected)
+    if (commands[0]) consumed.push([s.tick, commands[0].seq])
+  }
+  const { a, b, load } = pair()
+  const matchId = load()
+  const loop = loops[0]
+  loop.advance(205 / 60)
+  const send = (seq, edge, held, action = 'pass') =>
+    a.post('input', input(matchId, { tick: 205, seq, action, edge, held, aim: { x: -1, z: 0 } }))
+  send(1, 'press', 1 / 60)
+  loop.advance(10 / 60)
+  t.mock.timers.tick(180)
+  for (let seq = 2; seq <= 19; seq++) send(seq, 'hold', seq / 60)
+  send(20, 'release', 19 / 60)
+  assert.equal(send(21, 'hold', 0, 'none').code, 'RATE_LIMITED')
+  send(22, 'press', 1 / 60)
+  loop.advance(1 / 60)
+  assert.equal(a.last('delta').ack, 19)
+  t.mock.timers.tick(21)
+  assert.equal(send(23, 'hold', 2 / 60).code, 'RATE_LIMITED')
+  loop.advance(1 / 60)
+  const live = a.last('snapshot')
+  assert.deepEqual([live.state.phase, live.ack, live.inputSeq], ['live', 20, 22])
+  const { x, z } = live.state.ball.vel
+  assert.ok(Math.abs(Math.hypot(x, z) - 12.543) < 0.01)
+  t.mock.timers.tick(9)
+  assert.equal(send(24, 'hold', 3 / 60).code, 'RATE_LIMITED')
+  loop.advance(1 / 60)
+  t.mock.timers.tick(20)
+  send(25, 'release', 3 / 60)
+  loop.advance(13 / 60)
+  assert.deepEqual(consumed, [[206, 1], [216, 19], [217, 20], [218, 22], [219, 25]])
+  assert.equal(a.last('delta').ack, 25)
+  for (const peer of [a, b]) assert.deepEqual(peer.received.filter(m => m.event?.type === 'kick')
+    .map(m => m.event.tick), [217])
+})
+
+test('only validated action edges can borrow, and the next two refills repay the debt', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+  const { pair, loops, steps } = setup(t)
+  const { a, b, load } = pair()
+  const matchId = load()
+  const cmd = controls(matchId)
+  for (let i = 0; i < 18; i++) a.post('input', cmd('rush'))
+  for (const action of ['none', 'rush', 'pass']) {
+    assert.equal(a.post('input', cmd(action)).code, 'RATE_LIMITED')
+  }
+  assert.equal(a.post('input', cmd('none', 'press')).code, 'RATE_LIMITED')
+  for (const [invalid, code] of [
+    [{ matchId: 'old' }, 'STALE_MATCH'], [{ seq: 18 }, 'STALE_SEQ'], [{ tick: 999 }, 'STALE_TICK'],
+    [{ team: 1 }, 'INVALID_INPUT'], [{ score: [1, 0] }, 'INVALID_INPUT'], [{ held: -1 }, 'INVALID_INPUT']
+  ]) assert.equal(a.post('input', cmd('pass', 'release', 0, invalid)).code, code)
+  const cancel = cmd('cancel', 'press')
+  a.post('input', cancel)
+  assert.equal(a.post('input', cancel).code, 'STALE_SEQ')
+  const tackle = cmd('tackle', 'press')
+  a.post('input', tackle)
+  for (let i = 0; i < 30; i++) assert.equal(a.post('input', cmd('switch', 'press')).code, 'RATE_LIMITED')
+  loops[0].advance(3 / 60)
+  assert.deepEqual(steps.map(s => s.inputs[0]?.seq), [18, cancel.command.seq, tackle.command.seq])
+  assert.equal(a.last('delta').ack, tackle.command.seq)
+  assert.equal(b.last('delta').ack, -1)
+  assert.deepEqual(steps.at(-1).state.score, [0, 0])
+  t.mock.timers.tick(49)
+  assert.equal(a.post('input', cmd()).code, 'RATE_LIMITED')
+  t.mock.timers.tick(1)
+  const stop = cmd()
+  a.post('input', stop)
+  loops[0].advance(3 / 60)
+  assert.equal(a.last('delta').ack, stop.command.seq)
+  assert.equal(a.post('input', cmd('switch', 'press')).code, 'RATE_LIMITED')
+})
+
+test('repeated bursts cannot sustain more than 60 samples per second after borrowing', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+  const { pair, loops } = setup(t)
+  const { a, load } = pair()
+  const cmd = controls(load())
+  let sent = 0
+  for (let burst = 0; burst <= 20; burst++) {
+    // Alternate coalesced movement with real edges, offering 100/s after
+    // the initial burst. Each interval repays both edges before admitting more.
+    const count = burst ? 10 : 20
+    for (let i = 0; i < count; i++) {
+      const msg = i < count - 2 ? cmd() : cmd('pass', i === count - 2 ? 'press' : 'release')
+      msg.command.tick = burst * 6 + 1
+      a.post('input', msg)
+      sent++
+    }
+    const rejected = a.received.filter(m => m.type === 'error')
+    assert.ok(rejected.every(m => m.code === 'RATE_LIMITED'))
+    assert.equal(sent - rejected.length, 20 + 6 * burst)
+    loops[0].advance(6 / 60)
+    assert.equal(a.last('delta').ack, sent)
+    t.mock.timers.tick(100)
+  }
+})
+
+test('a borrowed edge cannot displace a queued action or overdraw the distinct action limit', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+  const { pair, steps, loops } = setup(t)
+  const { a, load } = pair()
+  const cmd = controls(load())
+  for (let i = 0; i < 12; i++) a.post('input', cmd())
+  for (let i = 0; i < 6; i++) a.post('input', cmd('switch', 'press'))
+  a.post('input', cmd('cancel', 'press'))
+  for (let i = 0; i < 2; i++) {
+    assert.match(a.post('input', cmd('tackle', 'press')).message, /queued/)
+  }
+  loops[0].advance(9 / 60)
+  assert.deepEqual(steps.map(s => s.inputs[0]?.seq), [12, 13, 14, 15, 16, 17, 18, 19, undefined])
+  assert.equal(a.post('input', cmd('tackle', 'press')).code, 'RATE_LIMITED')
+  loops[0].advance(3 / 60)
+  assert.equal(a.last('delta').ack, 19)
+})
+
+test('a fresh socket cannot reset debt or replay queued edges, a rematch starts fresh', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 })
+  const { pair, connect, steps, loops, simulation } = setup(t)
+  const { a, b, load } = pair()
+  const cmd = controls(load())
+  for (let i = 0; i < 18; i++) a.post('input', cmd())
+  a.post('input', cmd('shot', 'press'))
+  const release = cmd('shot', 'release')
+  a.post('input', release)
+  a.close()
+  const fresh = connect()
+  fresh.post('resume', { token: a.last('welcome').token })
+  const restored = fresh.last('snapshot')
+  assert.deepEqual([restored.ack, restored.inputSeq], [-1, 20])
+  assert.equal(fresh.post('input', cmd('tackle', 'press')).code, 'RATE_LIMITED')
+  const step = simulation.step
+  simulation.step = (...args) => { step(...args); args[0].phase = 'fulltime' }
+  loops[0].advance(1 / 60)
+  assert.deepEqual(steps[0].inputs, [null, null])
+  simulation.step = step
+  fresh.post('rematch')
+  b.post('rematch')
+  const { matchId } = fresh.last('load')
+  for (const peer of [fresh, b]) peer.post('loaded', { matchId })
+  assert.equal(fresh.last('snapshot').inputSeq, -1)
+  assert.equal(fresh.post('input', release).code, 'STALE_MATCH')
+  fresh.post('input', input(matchId, { seq: 1, action: 'pass', edge: 'press' }))
+  loops[1].advance(3 / 60)
+  assert.equal(fresh.last('delta').ack, 1)
+  assert.equal(steps[1].inputs[0].action, 'pass')
+})
+
 test('paced and retransmitted kickoff inputs yield one identical impulse and consumed ACKs', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
   const { pair, loops, simulation } = setup(t)

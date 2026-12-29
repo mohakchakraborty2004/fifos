@@ -20,7 +20,7 @@ World units are metres and seconds. Y points up, X toward the away goal in perio
 | B12 | `createMatch({matchId,seed,settings,clubs})` initializes the kickoff. C17 fills ratings and anchors in the A03 XI slots. |
 | C12 | `prepareRestart(s,ctx)` arranges legal positions before selection. |
 | C13 | `selectPlayers(s,inputs,ctx)` writes both selections. Glue assigns humans by player ID. |
-| C07, C08, B03 | `planAI(s,ctx)`, `planKeepers(s,ctx)`, then `movePlayer(p,c,ctx)` on active players. |
+| C07, C08, B03 | `planAI(s,ctx)`, `planKeepers(s,ctx)`, then `movePlayer(p,c,ctx)` on active players. C07 also supplies the nominated AI goalkeeper’s penalty command. C08 handles the defending keeper. |
 | C12, C08 | `executeRestart(s,ctx)` owns dead-ball deliveries. `keeperContacts(s,ctx)` plans glove contacts. |
 | C04, C05, C03 | Open play uses `planStrikes`, `planDuels`, `planTouches` in order with (s,ctx). |
 | B02 | `stepBall(s,ctx)` alone integrates, records ordered path and touches and emits confirmed kicks. It continues free flight during a goal hold. C08 plans catch, parry, tip, punch and throw. Only a confirmed legal catch sets heldBy. |
@@ -48,7 +48,7 @@ C17 `applyTactics(roomOrState,seat,msg,ctx)` validates lobby {matchId:null,seq,x
 | B04 | `createInput({target,bindings})` offers sample({tick,matchId,attacking,forward,dt}), getBindings and rebind. Keep the attacking side stable through loose passes. |
 | B06 | `createLobby({root,clubs,send,onPractice,onSettings,onControls,onLineup})` offers update({room,seat,status,ping,error}) and setVisible. |
 | C14, C17 | `createHUD({root,clubs,seat}).update(s,{ping,status,power,seat,project,replayActive,summaryRoot})` receives CSS pixels. `createLineup({root,send,clubs,seat})` offers update(roomOrState), open and close. |
-| C15, C16 | `createSound()` offers unlock, update(s,seat) and setVolume. `createReplay({send,seat})` offers record(s), sample(nowMs) and skip. Feed both confirmed frames only. Replay never feeds live audio or match logic. |
+| C15, C16 | `createSound()` offers unlock, update(s,seat) and setVolume. `createReplay({send,seat})` offers record(s), recordEvent(event), sample(nowMs) and skip. Pass event envelopes to recordEvent only after C01 accepts them. Feed both confirmed frames only. Replay never feeds live audio or match logic. |
 
 Presentation is read-only. Dispose retired resources on replacement. `integration/main.mjs` owns the current transport and view instances. `integration/scene.mjs` owns Three.js and projections.
 
@@ -64,6 +64,12 @@ The rendering contracts below describe the upgrade interfaces. [The board](../do
 - Build B08 with `{quality,renderer}` before B07 with `{renderer,grass,quality,floodlights}`. B08 exports 16 floodlights with position and normalized direction in world space. B07 owns the environment, direct renderer tone mapping and exposure. Dispose lighting before pitch.
 - B11 `camera/film.mjs` exports `createFilm(THREE,renderer,{quality,floodlights})` with render(scene,camera,dt) and dispose. High quality composites linear light and applies one output transform. Use the current drawing buffer dimensions on resize.
 - Update the broadcast camera and lighting before stadium reflections. Render through film or directly, then call onFrame. No view may alter the simulation.
+
+### Replay angle
+
+The 3D view accepts `configure({replayAngle:'broadcast'|'pitchside',reducedMotion})`. Default to Broadcast. Pass `draw(s,dt,seat,replayActive=false)` the actual C16 sample and set the fourth argument to true only while displaying that sample. A goal phase alone does not activate the replay camera. Overhead and reduced motion suspend Pitchside without losing the user's choice.
+
+B11 supplies `createPitchside(THREE,camera)` from `camera/pitchside.mjs`. Integration keeps a second perspective camera, updates Broadcast first, resets Pitchside on entry and lets B11 detect timeline cuts while active. Lighting, stadium reflections, film and HUD projections use the displayed camera. Input always reads the broadcast forward direction. Both cameras resize with the canvas. For every C16 frame, including Broadcast replays, pass the same optional `{replay:true}` to `motion.update(p,s,dt,options)` and `ball.update(s,dt,options)`. Live updates leave options undefined. No additional event, protocol field or server command is involved.
 
 ## Strike, flight and confirmed contact data
 

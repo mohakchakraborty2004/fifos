@@ -14,20 +14,20 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B04 | input | d08ff89b | A02 | verified | 3b41230 11 rapid trials on 4b56b25, both J and K held times matched DOM timestamps |
 | B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 899d3be capped forfeit history, full snapshot floor and queue tests |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
-| B07 | lighting | 53fb93e0 | B01 | ready for integration | 22eebea high and low pose shadows, ball and blades tested |
+| B07 | lighting | 53fb93e0 | B01 | ready for integration | 86c3b6e instanced grass verified at replay distance |
 | B08 | stadium | c860cc09 | B01–02 | ready for integration | 1ec1694 connected net, real goal tail seeks and kickoff reset |
 | B09 | identity | 93180a53 | A03 | ready for integration | a6213a6 22 players shared fabric maps, one disposal per map |
 | B10 | athlete | f0f526a5 | A03 B09 | ready for integration | aff9041 broadcast LOD and MakeHuman provenance included |
-| B11 | camera | 09dac2c5 | A01 B01 | ready for integration | 3501949 high film and low bypass integrated |
+| B11 | camera | 09dac2c5 | A01 B01 | ready for integration | a372068 opt-in Pitchside integrated, final framing pending |
 | B12 | match | b8591aa0 | A03 C11 | verified | d528248 D02, official passes, fresh rematch stats and control-share audit |
 | C01 | sync | a148b098 | B03 B05 | verified | 38ee6a4 predicted impacts and both seats confirmed |
 | C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e 45 s timeout on 4fb2fa4, reload sequence floor and stale tick checks passed |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | c9636d5 includes 8856a10 strike transfer and chip fix, D02 and mirrored kicks |
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
-| C06 | motion | 1057dae0 | B03 B10 | ready for integration | 83c9778 both boot approaches and two LODs pass D02 d09f450 |
-| C07 | tactics | 9fc7342a | C13 B03 C12 | active | 736d8f7 open play passed, AI shootout remains tied after 52 attempts |
-| C08 | keeper | 5089bfa9 | B02–03 | active | 4ec3e1f live chip restored, four standalone tests require C12 migration |
+| C06 | motion | 1057dae0 | B03 B10 | ready for integration | fb05626 both boots, low glove and curve checks pass at three frame rates, repeated seeks pending |
+| C07 | tactics | 9fc7342a | C13 B03 C12 | verified | 82be763 nominated keeper included, AI shootout complete |
+| C08 | keeper | 5089bfa9 | B02–03 | verified | 2ca5090 receding rebound and real penalty checks passed |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
 | C10 | discipline | 8ec83ee6 | C05 B02 | verified | 82ba626 D02 retake and delay |
 | C11 | referee | 06f101cc | B01–02 C09–10 | verified | c64c329 D02 rulings |
@@ -38,7 +38,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C16 | replay | e6a84264 | B12 C01 | ready for integration | 3e4a4b0 impact history and confirmed post-goal tail, seek and restart passed |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | ready for integration | 639d1ae live substitution and reload at 0a6d17f, halftime follow-up pending |
 | D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 49e08ae 1–0, rematch and owner latency runs at 50, 100 and 180 ms on fb09d7b |
-| D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | d09f450 all 80 strict tests passed including reset, both meshes and impact expiry |
+| D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 1a5704b all 102 strict tests passed, including goals at 189 and 415 |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | ready for integration | 0d44373 matched capture driver, comparison pending |
 | D04 | perf | cbdc3a77 | A02 B05 D01 | ready for integration | b474f95 deferred and raw comparison pending |
 | D05 | distribution | 49601609 | D01–04 | ready for integration | 5489617 2/2 package tests, MakeHuman files present, production checks 6/6 |
@@ -66,8 +66,8 @@ Use the same loopback environment with `node --test tests/integration-reload.tes
 | B10 athlete | B09 C06 | ready for integration | aff9041 22 models, two levels and athlete/MAKEHUMAN.md |
 | B11 camera | B07 B08 | ready for integration | 3501949 tests/B11-film.test.mjs passed including shader and paint checks |
 | C05 duels | B03 C04 | verified | a7c2a9d strike timing, pressure and live slide passed |
-| C06 motion | B10 C05 | active | 83c9778 includes baf8db8 dual-LOD floor correction, glove alignment pending |
-| C07 tactics | B03 | verified | 736d8f7 strict opening tests, AI and real power shot journey |
+| C06 motion | B10 C05 | active | fb05626 impact and movement checks passed, repeated replay seeks pending |
+| C07 tactics | B03 | verified | 82be763 AI shootout, keeper taker and strict opening checks |
 | C12 restarts | B03 C05 | verified | 469f0cf unplaced keeper, legal keeper and relocated outfielder clear impact and fall recovery |
 | C14 hud | B12 | verified | f093ce5 two-client summary and compact rematch |
 | D01–D05 QA | Combined upgrades | active | Repeat integrated checks before release |
@@ -90,15 +90,15 @@ The integration contact checks use live simulation to measure a confirmed power 
 | Owner / path | Dependencies | State | Required combined check |
 |---|---|---|---|
 | B02 ball | C04 | verified | 08249af exports predictFlight. Confirmed centre and boot surface survive C01 and C16 |
-| B07 lighting | B10 C06 | verified | 22eebea blade culling, animated torso and ball shadow on both settings |
+| B07 lighting | B10 C06 | verified | 86c3b6e blade culling, animated torso and ball shadow on both settings |
 | B08 stadium | B02 C16 | verified | 1ec1694 real cloth response matches after seeking backward then forward, clears on kickoff |
 | C04 strike | B02 C06 | verified | c9636d5 weighted strike, restored chip, Sarlo central pass and both mirrored approaches |
 | C06 motion | B10 C04 C08 | active | Motion matching, stance lock, boot warping and visible keeper contact on both meshes |
-| C08 keeper | B02 | active | Integrate after predictFlight, preserve the world target and replay fields |
+| C08 keeper | B02 | verified | 2ca5090 real targets through both seats and replay, low and curling saves |
 | C16 replay | B02 B05 C01 | verified | 3e4a4b0 confirmed goal tail inside 180-tick hold, backward seek and accepted-event filtering |
-| D02 sim-qa | C06 C08 | active | Seed 20260064 currently gives mirrored parries at tick 25, wide goals at 31. Hand gaps of 357 and 370 mm reported by D02 remain open |
+| D02 sim-qa | C06 C08 | active | Seed 20260064 currently gives mirrored parries at tick 25, wide goals at 31. Earlier hand gaps resolved, repeated poses under review |
 
-The optional keeper target round trip is a compatibility check while the final C08 publisher is pending. The boot metadata checks use actual B02 contacts. Final capture needs the combined revisions above, new strict checks and two-client verification.
+The keeper target round trip uses real C08 predictions on both seats. The boot metadata checks use actual B02 contacts. Final capture needs the combined revisions above, new strict checks and two-client verification.
 
 
 ## Contact and rules checkpoint
@@ -117,3 +117,10 @@ The comparison run on 893a348 passed all six D05 production checks. D01 confirme
 B07 22eebea and B08 1ec1694 were then integrated with their owner tests. The browser check traversed 22 athletes from both seats, replacement, a slide, backward seek and quality changes. It found instanced ground shadows at the grounded torso and a ball shadow at ground level. Grass blade patches are culled beyond 4 m on high and 3 m on low. Broadcast eye height is 18–36 m, so broadcast uses the directional turf material. Close views use the stems. On a real B02 power shot, the connected east net moved after impact. C16 rewind restored the rest geometry, a repeated seek reconstructed identical positions and the kickoff cleared all deformation.
 
 Provisional overlays remain separate from this branch. C07 834f803 completed the AI shootout 3–4 at tick 2469 with the current keeper, then 5–4 at 1809 with C08 3f13c36. The respective manual checks finished 3–0 at tick 2293. With C06 7c38732, C07 834f803 and C08 3f13c36, D02 e2bf780 passed 98/101. All five glove cases, both moving central passes and the placed and broadcast shots passed. Both stationary central L directions measured 0.420 mm support-foot drift at 30 Hz. The prior straight shot on seed 20260056 was parried at tick 170. Recheck these before recording. The older glove discrepancies above describe the previous animation.
+
+
+## Current gameplay and replay angle
+
+The combined run on C06 fb05626, C07 82be763, C08 2ca5090, C16 3e4a4b0 and D02 1a5704b passed 226/226 including all 102 D02 tests. Run `D02_STRICT=1 node --test tests/{C06,C07,C08,C16,D02,integration-contacts,integration-simulation,integration-penalties}.test.mjs` in Bash. Seed 42 finished 5–3 after nine AI penalties at tick 1882. The manual shootout finished 3–0 at tick 2293. The shot and cutback scored at 189 and 415, the curl was saved at 183 and the camera-relative shot scored at 181. The two older D01 journeys on 00dc71d ended 0–0 with saves, recovery and rematch. They give no online goal coverage for this candidate.
+
+In Settings choose Replay angle → Pitchside. Broadcast is the default and always supplies input directions. Reduced motion and Overhead suspend the close angle. With B11 a372068 and B07 86c3b6e the Chromium high replay check showed twelve nearby detailed models and 620 stems within a metre of the ball. Motion and ball updates receive the replay flag independently of camera selection. This is a wiring checkpoint. Final camera framing and repeated seek checks for player poses and ball rotation remain open.

@@ -341,7 +341,7 @@ function render(force = false) {
   const frame = replayFrame ?? sync?.sample(now) ?? latest
   if (!replayFrame && document.activeElement === element('skip')) focusField()
   element('skip').hidden = !replayFrame
-  scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat)
+  scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat,replayFrame !== null)
   lastFrame = now
   const summaryRoot = !local && latest.phase === 'fulltime'
     ? element('lobby').querySelector('[data-match-summary]') : undefined
@@ -355,7 +355,14 @@ function backdrop() {
   scene.draw(preview,DT,0)
 }
 
-const cameraSettings = {}
+const cameraSettings = {replayAngle:'broadcast',reducedMotion:false}
+function updateCameraSettings() {
+  const selector = element('settings').querySelector('[name="replayAngle"]')
+  const overhead = scene.quality === 'overhead'
+  selector.disabled = overhead || cameraSettings.reducedMotion
+  selector.value = selector.disabled ? 'broadcast' : cameraSettings.replayAngle
+  scene.configure(cameraSettings)
+}
 element('settings').oninput = ({target}) => {
   if (target.name === 'volume') {
     volume = target.valueAsNumber
@@ -363,8 +370,9 @@ element('settings').oninput = ({target}) => {
   }
   else if (target.name === 'quality') changeView(target.value)
   else {
-    cameraSettings[target.name] = target.type === 'checkbox' ? target.checked : target.valueAsNumber
-    scene.configure(cameraSettings)
+    if (target.name === 'replayAngle') cameraSettings.replayAngle = target.value
+    else cameraSettings[target.name] = target.type === 'checkbox' ? target.checked : target.valueAsNumber
+    updateCameraSettings()
   }
 }
 document.addEventListener('focusin',event => {
@@ -400,12 +408,13 @@ function changeView(quality) {
   const canvas = scene ? replaceCanvas() : element('field')
   try {
     scene = createScene(canvas,{quality})
-    scene.configure(cameraSettings)
+    updateCameraSettings()
     if (latest) render()
     else backdrop()
   } catch (error) {
     console.warn('Stadium graphics unavailable',error)
     scene = createOverview(replaceCanvas())
+    updateCameraSettings()
     if (latest) render()
     else backdrop()
   }

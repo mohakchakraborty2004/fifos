@@ -5,11 +5,14 @@ import { createBallVisual } from '../ball/visual.mjs'
 import { createStadium, floodlights } from '../stadium/index.mjs'
 import { createLighting } from '../lighting/index.mjs'
 import { createFilm } from '../camera/film.mjs'
+import { createPitchside } from '../camera/pitchside.mjs'
 import { createCamera } from '../camera/index.mjs'
 import { chooseKits, kitTexture, kitSurface } from '../identity/index.mjs'
 import { createAthlete } from '../athlete/index.mjs'
 import { createMotion } from '../motion/index.mjs'
 import { clubs } from '../roster/index.mjs'
+
+const replayOptions = Object.freeze({replay:true})
 
 /** One shared scene for the lobby, both seats, offline games and practice. */
 export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
@@ -24,8 +27,18 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
   const capped = software && requested !== 'high'
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(0x27405a)
-  const camera = new THREE.PerspectiveCamera(20,1,0.2,300)
-  const broadcast = createCamera(THREE,camera)
+  // The replay lens never changes the coordinate system for live controls.
+  const liveCamera = new THREE.PerspectiveCamera(20,1,0.2,300)
+  const replayCamera = liveCamera.clone()
+  const broadcast = createCamera(THREE,liveCamera)
+  const pitchside = createPitchside(THREE,replayCamera)
+  let camera = liveCamera
+  let replayAngle = 'broadcast', reducedMotion = false
+  function configure(options) {
+    broadcast.configure(options)
+    replayAngle = options.replayAngle ?? replayAngle
+    reducedMotion = options.reducedMotion ?? reducedMotion
+  }
   const field = createPitch(THREE,scene)
   const stadium = createStadium(THREE,scene,{quality,renderer})
   const lights = createLighting(THREE,scene,{renderer,grass:field.grass,quality,floodlights})
@@ -65,17 +78,27 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     submitted = 0
     return now >= nextFrame
   }
-  function draw(s,dt,seat) {
+  function draw(s,dt,seat,replayActive = false) {
+    const options = replayActive ? replayOptions : undefined
     prepare(s.clubs)
     if (s.players.length) surface ??= kitSurface(THREE)
     for (const id of models.keys()) if (!s.players.some(p => p.id === id && !p.red)) remove(id)
     for (const p of s.players) {
       if (p.red) continue
       if (!models.has(p.id)) add(p)
-      models.get(p.id).motion.update(p,s,dt)
+      models.get(p.id).motion.update(p,s,dt,options)
     }
-    ball.update(s,dt)
+    ball.update(s,dt,options)
     broadcast.update(s,dt,seat)
+    const close = replayActive && replayAngle === 'pitchside' && !reducedMotion
+    if (close) {
+      // B11 also detects rewinds, forward seeks and match changes.
+      if (camera !== replayCamera) pitchside.reset()
+      pitchside.update(s,dt)
+      camera = replayCamera
+    } else {
+      camera = liveCamera
+    }
     lights.update(s,dt,camera)
     stadium.update(s,dt,camera)
     film.render(scene,camera,dt)
@@ -88,15 +111,17 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     return {x:(1+point.x)*canvas.clientWidth/2,y:(1-point.y)*canvas.clientHeight/2}
   }
   function forward() {
-    const d = camera.getWorldDirection(new THREE.Vector3())
+    const d = liveCamera.getWorldDirection(new THREE.Vector3())
     const length = Math.hypot(d.x,d.z) || 1
     return {x:d.x/length,z:d.z/length}
   }
   function resize() {
     renderer.setPixelRatio(capped ? Math.min(1,960/innerWidth) : Math.min(devicePixelRatio,quality === 'low' ? 1 : 1.5))
     renderer.setSize(innerWidth,innerHeight,false)
-    camera.aspect = innerWidth/innerHeight
-    camera.updateProjectionMatrix()
+    for (const lens of [liveCamera,replayCamera]) {
+      lens.aspect = innerWidth/innerHeight
+      lens.updateProjectionMatrix()
+    }
   }
   let disposed = false
   function dispose() {
@@ -114,5 +139,5 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     renderer.forceContextLoss()
   }
   resize()
-  return {quality,ready,draw,forward,project,resize,configure:broadcast.configure,dispose}
+  return {quality,ready,draw,forward,project,resize,configure,dispose}
 }

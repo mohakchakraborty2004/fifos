@@ -20,7 +20,7 @@ async function open(t) {
   return page
 }
 
-test('explicit 3D quality observes both seats and replay seeks without changing match data', options, async t => {
+async function scenePage(t) {
   const page = await open(t)
   // Use the real server import map without running a second renderer or client.
   await page.route(url+'/', async route => {
@@ -28,6 +28,11 @@ test('explicit 3D quality observes both seats and replay seeks without changing 
     await route.fulfill({response,body:(await response.text()).replace(/<script type="module".*?<\/script>/,'')})
   })
   await page.goto(url)
+  return page
+}
+
+test('explicit 3D quality observes both seats and replay seeks without changing match data', options, async t => {
+  const page = await scenePage(t)
   const frames = await page.evaluate(async () => {
     const {createScene} = await import('/integration/scene.mjs')
     const {createPractice} = await import('/integration/practice.mjs')
@@ -149,11 +154,22 @@ test('practice switches active views in Settings and continues with the same pla
   await click('Menu')
   await click('Settings')
   const quality = page.getByLabel('Graphics quality')
+  const angle = page.getByLabel('Replay angle')
+  const reduced = page.getByLabel('Reduced motion')
+  assert.equal(await angle.inputValue(),'broadcast')
+  await angle.selectOption('pitchside')
+  await reduced.check()
+  assert.equal(await angle.isDisabled(),true)
+  assert.equal(await angle.inputValue(),'broadcast')
+  await reduced.uncheck()
+  assert.equal(await angle.inputValue(),'pitchside')
   const clock = await page.locator('#clock').innerText()
   for (const value of ['overhead','high','low','auto']) {
     await quality.selectOption(value)
     const stadium = await page.locator('#field').evaluate(canvas=>!!canvas.getContext('webgl2'))
     assert.equal(stadium,value!=='overhead')
+    assert.equal(await angle.isDisabled(),!stadium)
+    assert.equal(await angle.inputValue(),stadium?'pitchside':'broadcast')
     assert.equal(await page.locator('#players > *').count(),22)
     assert.equal(await page.locator('#clock').innerText(),clock)
   }
@@ -161,4 +177,71 @@ test('practice switches active views in Settings and continues with the same pla
   await page.locator('#field:focus').waitFor()
   await page.keyboard.press('KeyD',{delay:300})
   await page.waitForFunction(old=>document.querySelector('#hud > div').shadowRoot.querySelector('#clock').innerText!==old,clock)
+})
+
+test('Pitchside follows an actual replay, preserves control direction and restores broadcast',options,async t=>{
+  const {playOpeningGoal} = await import('../sim-qa/opening.mjs')
+  const {createReplay} = await import('../replay/index.mjs')
+  const replay = createReplay({seat:0,send:assert.fail})
+  t.after(replay.dispose)
+  const result = await playOpeningGoal(42,(_,s)=>{
+    if (s.tick%3===0 || s.phase==='goal') replay.record(s)
+  })
+  assert.equal(result.goals.length,1)
+  const start = replay.sample(0)
+  const first = replay.sample(750)
+  const later = replay.sample(1250)
+  assert.ok(start.tick<first.tick && first.tick<later.tick)
+  const page = await scenePage(t)
+  const views = await page.evaluate(async ([first,later])=>{
+    const {createScene} = await import('/integration/scene.mjs')
+    const canvas = document.getElementById('field')
+    const views = []
+    const view = createScene(canvas,{quality:'high',onFrame({camera,scene,models,ball}){
+      const blades = scene.getObjectByName('Turf blades')
+      let nearBall = 0
+      if (blades.visible) {
+        const stems = blades.instanceMatrix.array
+        for (let i=0;i<blades.count;i++) {
+          const dx = stems[i*16+12]-ball.position.x
+          const dz = stems[i*16+14]-ball.position.z
+          if (dx*dx+dz*dz<1) nearBall++
+        }
+      }
+      views.push({nearBall,
+        eye:camera.position.toArray(),forward:view.forward(),
+        near:[...models.values()].filter(m=>m.athlete.root.levels[0].object.visible).length,
+        blades:blades.visible?blades.count:0
+      })
+    }})
+    view.draw(first,0,0,true)
+    view.configure({replayAngle:'pitchside'})
+    view.draw(first,0,0,false)
+    view.draw(first,0,0,true)
+    view.draw(later,1/60,0,true)
+    view.draw(first,1/60,0,true)
+    view.configure({reducedMotion:true})
+    view.draw(first,0,0,true)
+    view.configure({reducedMotion:false})
+    view.draw(first,0,0,true)
+    view.draw(first,0,0,false)
+    view.dispose()
+    return views
+  },[first,later])
+  const [standard,live,close,moved,rewound,reduced,resumed,exit] = views
+  for (const view of [standard,live,reduced,exit]) {
+    assert.equal(view.eye[2],92)
+    assert.equal(view.near,0)
+    assert.equal(view.blades,0)
+  }
+  for (const view of [close,moved,rewound,resumed]) {
+    assert.ok(view.eye[1]<2 && view.near>0 && view.blades>0)
+  }
+  assert.ok(close.nearBall>0)
+  assert.deepEqual(close.forward,live.forward)
+  assert.notDeepEqual(close.eye,moved.eye)
+  assert.deepEqual(close.eye,rewound.eye)
+  assert.deepEqual(close.eye,resumed.eye)
+  assert.deepEqual(standard.eye,exit.eye)
+  t.diagnostic(JSON.stringify(close))
 })

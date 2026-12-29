@@ -1,5 +1,5 @@
 /**
- * @typedef {import('../contracts/index.mjs').Player} Player
+ * @typedef {import('../contracts/index.mjs').Player & {nextDribbleTick?:number}} Player
  * @typedef {import('../contracts/index.mjs').Command} Command
  * @typedef {import('../contracts/index.mjs').Ball} Ball
  * @typedef {import('../contracts/index.mjs').Context} Context
@@ -17,6 +17,11 @@ const strikes = new Set(['pass', 'driven', 'through', 'loft', 'cross', 'cutback'
 
 /** @param {number} x */
 const clamp = x => Math.max(0, Math.min(1, x))
+
+/** @param {Command|undefined} command */
+function strideDelay(command) {
+  return command?.sprint && !command.shield ? 0.32 : 0.18
+}
 
 // Each half stride offers a leading foot. Offset the reachable volume towards
 // the toes so a ball behind the hips has a shorter interception window.
@@ -130,16 +135,16 @@ export function planTouches(s, ctx) {
   /** @type {Contact|undefined} */
   let best
   let nearest = Infinity
-  for (const p of s.players) {
+  for (const p of /** @type {Player[]} */ (s.players)) {
     if (p.red || p.recovery > 0 || ctx.contacts.some(c => c.playerId === p.id)) continue
+    if (p.nextDribbleTick != null && s.tick < p.nextDribbleTick) continue
     const command = ctx.commands[p.id]
     if (command?.action === 'slide' || command?.action === 'tackle') continue
     // A missed release must not silently turn into a successful dribble.
     if (command?.edge === 'release' && strikes.has(command.action)) continue
-    const sprint = command?.sprint && !command.shield
     if (s.lastTouch?.playerId === p.id) {
       const elapsed = (s.tick - s.lastTouch.tick) * ctx.dt
-      if (elapsed < (sprint ? 0.32 : 0.18)) continue
+      if (elapsed < strideDelay(command)) continue
     }
     const hit = interception(p, s.ball, ctx.dt)
     if (!hit) continue
@@ -165,6 +170,17 @@ export function planTouches(s, ctx) {
  * @param {Context} ctx
  */
 export function updatePossession(s, ctx) {
+  // Only a confirmed touch commits the foot. Store its recovery on the
+  // player so another player's touch cannot reset it, even across snapshots.
+  for (const touch of ctx.touches) {
+    if (touch.kind !== 'dribble') continue
+    /** @type {Player|undefined} */
+    const player = s.players.find(p => p.id === touch.playerId)
+    if (player) {
+      const delay = strideDelay(ctx.commands[player.id])
+      player.nextDribbleTick = touch.tick + Math.ceil(delay / ctx.dt)
+    }
+  }
   const {heldBy, pos, vel} = s.ball
   if (heldBy != null) {
     s.possession = s.players.find(p => p.id === heldBy && !p.red)?.team ?? null

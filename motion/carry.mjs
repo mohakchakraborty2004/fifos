@@ -29,30 +29,47 @@ export function createCarry(THREE, legs) {
       sweep = false
       crouch = 0
     }
-    if (!dribble || p.impact || age>.18) sweep = false
+    const release = sweep && !dribble && !p.impact && age<=1/60
+    if (!dribble || p.impact || age>.202) sweep = false
     else if (age<=1/60) {
       sweep = ahead<-.31 && ahead>-.53 && abs(across)>.255 && abs(across)<.46 &&
         kicking.sign*cross<-.48 && forward>0 && ball.pos.y<.2
     }
-    crouch=clamp(crouch+(sweep && age<.10 ? .205 : -.124),0,1)
+    crouch=clamp(crouch+((sweep && age<.145) || release ? .267 : -.124),0,1)
     if (!sweep || age<=1/60) {
       pivotYaw = undefined
       return
     }
     const back = clamp(age/.070,0,1)
-    const through = clamp((age-.070)/.067,0,1)
+    // While the ball is crossing the heels it can still be played
+    // with this instep. Keep a low backswing until the ball reaches
+    // the centre lane, then lift away to make room for the other foot.
+    const lane = kicking.sign*across
+    const through = smooth((.142-lane)/.09)*smooth((age-.095)/.047)
     const stride = smooth(hypot(p.vel.x,p.vel.z)/1.52)
     const side = kicking.sign
-    const x = across+side*(-.23+.176*back*stride+.16*sin(through*PI*.72))
-    const z = ahead+.10-.426*smooth(back)+.538*smooth(through)
-    const lift = (.092+.030*stride)*(1-through)+.124*stride*sin(PI*back)+.17*sin(PI*through)
-    target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,kicking.sole+lift,
-      p.pos.z - sin(yaw)*x + cos(yaw)*z)
-    const pitch = -.15*sin(PI*through)
-    kicking.pose(target,yaw+side*(.35+.63*(1-back))*(1-through),pitch,1-smooth((through-.75)/.25))
+    // Keep the outside edge clear of the rolling ball. At speed the
+    // heel rises sooner and the ankle can settle beside either tangent.
+    const arc = sin(PI*back)
+    const outward = .241*sin(through*PI*.70)+.058*sin(2*PI*through)*(1-through)
+    const x = across+side*(-.23+.176*back*stride+outward)
+    const z = ahead+.10-.426*smooth(back*1.10)+.456*through
+    const lift = (.092+.030*stride)*(1-through)+.036*sin(PI*through)+
+      stride*(.044*arc**3+.107*(1-back)**2)
+    const cushion = stride*smooth((age-.021)/.033)*(1-smooth(through/.7))
+    const laneX = x+(across+side*.151-x)*cushion
+    const laneZ = z+(ahead-.206-z)*cushion-.065*stride*arc**6
+    target.set(p.pos.x + cos(yaw)*laneX + sin(yaw)*laneZ,kicking.sole+lift,
+      p.pos.z - sin(yaw)*laneX + cos(yaw)*laneZ)
+    const pitch = -.09*sin(PI*through)
+    const turn = (.35+.63*(1-back))*(1-.45*through)*(1-.68*cushion)
+    kicking.pose(target,yaw+side*turn,pitch,1-smooth((age-.167)/.035))
     const other = legs[Number(side>0)]
     if (age<.04) pivotYaw = other.anchor(pivot)
-    if (pivotYaw!==undefined) other.pose(pivot,pivotYaw,0,1-smooth((age-.103)/.062))
+    if (pivotYaw!==undefined) {
+      const transfer = smooth((through-.23)/.86)
+      other.pose(pivot,pivotYaw+side*.22*sin(PI*transfer),0,1-transfer)
+    }
   }
   function rear(p,ball,yaw,ahead,across,cross,age,reset,dribble,kicking) {
     if (reset || p.impact) { load = 0; receiving = null }
@@ -216,5 +233,5 @@ export function createCarry(THREE, legs) {
     leg.pose(target,yaw+angle*(1-heel),0,weight)
     return 0
   }
-  return {circle,get crouch(){return smooth(crouch)},backstep,prepare,anchor,rear,ready,get loading(){return smooth(load)}}
+  return {get crossing(){return sweep},circle,get crouch(){return smooth(crouch)},backstep,prepare,anchor,rear,ready,get loading(){return smooth(load)}}
 }

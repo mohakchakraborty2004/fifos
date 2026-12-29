@@ -1731,3 +1731,53 @@ test('heel transfer follows observed travel before release, including a no-pass 
   assert.equal(observed.size,9)
   assert.ok(gap<.01 && point<.01)
 })
+
+test('diagonal receipt keeps a reachable support through delayed release and a change of foot', {
+  skip:!existsSync(new URL('../sim-qa/locomotion-inputs.mjs',import.meta.url))
+}, async t=>{
+  const {playPassTransfer} = await import('../sim-qa/locomotion-inputs.mjs')
+  if (!playPassTransfer) return t.skip('requires D02 pass transfer input fixture')
+  const history = []
+  let angle=0, step=0, impact=0
+  for (const [release,x,z] of [
+    ...Array.from({length:10},(_,i)=>[45-i,.8,.6]),[38,.6,-.8],[38,1,0],[40,.6,.8]
+  ]) {
+    let model, prior, angles
+    await playPassTransfer(42,release,(_,s)=>{
+      const p = s.players.find(q=>q.id==='CBA-sar')
+      model ??= modelFor(p)
+      const m = model
+      const hit = s.lastTouch?.tick===s.tick && s.lastTouch.playerId===p.id ? s.lastTouch : null
+      m.draw(s,60,{tickFraction:hit?.t??1},p)
+      const pose = JOINTS.map(name=>m.joints[name].matrixWorld.toArray())
+      if (s.tick<release) {
+        history[s.tick] ??= pose
+        assert.deepEqual(pose,history[s.tick])
+      }
+      const ankles = ['left','right'].map(k=>m.joints[k+'Foot'].getWorldPosition(vector()))
+      const current = anglesOf(m.joints)
+      if (s.tick>=34 && s.tick<=release+4) {
+        angle = Math.max(angle,angularStep(current,angles))
+        for (const [i,a] of ankles.entries()) step = Math.max(step,prior[i].distanceTo(a))
+      }
+      if (s.tick===release) {
+        assert.equal(hit?.kind,'pass')
+        const side = hit.foot==='L'?'left':'right'
+        if (side==='right') close(ankles[0].distanceTo(prior[0]),0)
+        for (const mesh of surfaces(m.root)) {
+          impact = Math.max(impact,bootDistance(mesh,side,hit.contactPoint),
+            Math.abs(bootDistance(mesh,side,hit.pos)-.11))
+        }
+      }
+      if (hit) m.draw(s,60,{tickFraction:1},p)
+      if (s.tick>=release) for (const mesh of surfaces(m.root)) {
+        for (const side of ['left','right']) assert.ok(bootDistance(mesh,side,s.ball.pos)>=.11-1e-6)
+      }
+      prior = ankles
+      angles = current
+    },{x,z})
+    model.dispose()
+  }
+  t.diagnostic(JSON.stringify({step,angle,impact}))
+  assert.ok(impact<.01 && step<=.250001 && angle<.72)
+})

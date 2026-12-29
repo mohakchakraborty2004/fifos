@@ -111,12 +111,33 @@ function createSolver(THREE, { root, joints }) {
         origin.z - sin(yaw)*side - cos(yaw)*.145)
       supportYaw = yaw + standing.sign*.10
     }
+    const exchange = !reset && carry.crossing
+    if (exchange && planted===undefined) standing.land(support,.094)
+    // Keep an open instep after the trap. A side release rolls the
+    // boot inward, a forward release can use the outside of the toe.
+    let skip = 0
     kickYaw = yaw + clamp(atan2(side - kicking.sign * .095, Math.max(.22, fore)), -.94, .94)
+    if (exchange && passes.has(kind) && event.contactPoint && !transfer) {
+      const dir = atan2(point.x-event.contactPoint.x,point.z-event.contactPoint.z)
+      const along = cos(dir-yaw)
+      const open = smooth((along-.66)/.30)
+      kickYaw = yaw+clamp(wrap(dir-yaw)*.42+kicking.sign*.20,-.16,.16)*(1-open)+
+        open*clamp(wrap(kickYaw-yaw),-.43,.43)
+      // A hard cross-body ball can leave directly through the support
+      // lane. Step over the outgoing path after the accepted touch.
+      const vx = s.ball.vel.x, vz = s.ball.vel.z
+      const speed = hypot(vx,vz)
+      const cross = (vx*cos(yaw)-vz*sin(yaw))*standing.sign
+      if (speed>5 && cross>speed*.55 && planted!==undefined) {
+        const d = ((support.x-point.x)*vz-(support.z-point.z)*vx)*standing.sign/speed
+        skip = clamp((.24+d)*speed/cross,0,.32)
+      }
+    }
     boot.place(kicking,point,event.contactPoint,kickYaw)
     const power = shots.has(kind) ? 1 : passes.has(kind) || kind === 'kick' ? .74 :
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     contact = {
-      tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
+      exchange, skip, tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
       extended:named===kicking && Math.abs(side)>.71 && fore<0, missed:event.outcome === 'miss', rear:fore < -.4 && Math.abs(side)<.26,
       slidePlant:kind==='slide' && planted!==undefined,
       cycle:clamp(.51*speed-1.24,1.8,3.8), previousCycle:contact?.cycle,
@@ -338,6 +359,13 @@ function createSolver(THREE, { root, joints }) {
         // the hips. The ground solve blends the rest of the slide.
         const push = response.slide && contact.slidePlant && contact.tick===p.impact?.tick ? smooth(response.progress/.061) : 0
         standing.pose(support, supportYaw, .44*push, 1 - release)
+        if (contact.skip) {
+          const u = clamp((s.tick-contact.tick)/3,0,1)
+          const lead = contact.skip*(1-(1-u)**2)*(1-release)
+          standing.target.x += sin(contact.landingYaw)*lead
+          standing.target.z += cos(contact.landingYaw)*lead
+          standing.target.y += .129*sin(PI*u)
+        }
         standing.target.y += push*.171
         standing.target.y += .038 * sin(PI*release) * reposition
       }
@@ -403,7 +431,7 @@ function createSolver(THREE, { root, joints }) {
     for (const leg of legs) {
       if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball)
       const recoverMiss = contact?.missed && age<.1
-      const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble)) ||
+      const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||
         (contact?.running && age<.57) ? 15 : 0
       const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) &&
         !(moving && dribble && gait.marking>.85 && age>.065)

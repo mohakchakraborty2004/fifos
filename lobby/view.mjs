@@ -55,7 +55,7 @@ function rules(clubs, settings, locked) {
   </div>`
 }
 
-function duel({clubs, room, seat, practice, phase}, selecting) {
+function duel({clubs, room, seat, practice, phase, paired}, selecting) {
   const local = !room
   const sides = [0, 1].map(i => {
     const id = local ? practice.clubs[i] : room.seats[i]?.clubId
@@ -67,7 +67,8 @@ function duel({clubs, room, seat, practice, phase}, selecting) {
     const player = room?.seats[i]
     const me = seat === i
     const pick = selecting && (local || (player && me))
-    const name = local ? (i ? 'Computer' : 'You') : (player?.nickname || 'Waiting for friend')
+    const emptySeat = paired ? 'Seat closed' : 'Waiting for friend'
+    const name = local ? (i ? 'Computer' : 'You') : (player?.nickname || emptySeat)
     let state = player?.ready ? 'Ready' : 'Choosing'
     if (player && !player.connected) state = 'Disconnected'
     else if (phase === 'loading') state = player?.loaded ? 'Loaded' : 'Loading'

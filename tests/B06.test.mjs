@@ -190,6 +190,39 @@ test('two browser contexts create, recover, join, choose, swap and ready via A04
   }
 })
 
+test('a fresh lobby restores Change Teams for either survivor and resets on room changes', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  const {room} = fixture()
+  const fresh = {...room,phase:'lobby',code:'J4HX6F',paired:false,seats:[room.seats[0],null]}
+  for (const index of [0,1]) {
+    const c = await client(browser)
+    const button = name => c.page.getByRole('button',{name,exact:true})
+    // The first welcome after reload has no earlier two-seat snapshot.
+    const survivor = {...room,phase:'lobby',paired:true,seats:room.seats.map((p,i) => i === index ? p : null)}
+    await c.update({room:survivor,seat:index})
+    assert.ok(await button('Change Teams').isVisible())
+    assert.equal(await button('Copy Code').count(),0)
+    assert.doesNotMatch(await c.page.locator('.match').textContent(),/Waiting for/)
+    await c.click('Change Teams')
+    assert.deepEqual(await c.next(),{v:1,type:'changeTeams'})
+
+    await c.update({room:fresh,seat:0})
+    assert.ok(await button('Copy Code').isVisible())
+    assert.equal(await button('Change Teams').count(),0)
+    await c.update({room:{...room,phase:'lobby',paired:true},seat:index})
+    assert.ok(await button('Ready').isEnabled())
+    assert.equal(await button('Change Teams').count(),0)
+    await c.update({room:survivor})
+    assert.ok(await button('Change Teams').isVisible())
+    await c.update({room:null,seat:null})
+    assert.ok(await button('Create Room').isVisible())
+    await c.update({room:{...fresh,code:room.code},seat:0})
+    assert.ok(await button('Copy Code').isVisible())
+    assert.equal(await button('Change Teams').count(),0)
+  }
+})
+
 test('invite, recovery messages, local options, visibility and disposal', async t => {
   const browser = await browserFor(t)
   if (!browser) return

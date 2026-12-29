@@ -90,10 +90,10 @@ function gloveProbe(views,s,p,fps) {
 // Record the real broadcast-camera inputs, including four ticks of recoil.
 // Replay commands through fresh practice sessions and check every state
 // against the live run before drawing the corresponding keeper pose.
-async function curveReplay(seed) {
+async function curveReplay(seed,kitMotion) {
   const {createPractice} = await import('../integration/practice.mjs')
   const commands = [], states = []
-  const views = createViews()
+  const views = createViews({kitMotion})
   let probe,live
   try {
     const trace = await playCurvedShot(seed,(command,s) => {
@@ -123,11 +123,11 @@ async function curveReplay(seed) {
 
 /** Signed nearest surface separation and largest vertex step around a save.
  * The non-save control uses the time of closest approach instead. */
-export async function inspectGloves(seed,z) {
+export async function inspectGloves(seed,z,{kitMotion=false}={}) {
   const curve = z==='curve'
-  const run = curve ? await curveReplay(seed) : null
+  const run = curve ? await curveReplay(seed,kitMotion) : null
   const make = run?.make ?? await matchFactory(seed)
-  const views = createViews()
+  const views = createViews({kitMotion})
   try {
     const low = z==='low'
     const reports = replayRates(make,run?.ticks ?? (low ? 66 : 36),(m,fps) => {

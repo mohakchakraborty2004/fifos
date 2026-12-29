@@ -774,3 +774,47 @@ at impact. The named right pass at 38 penetrates by 88 mm at impact and
 92 mm at the endpoint. Stride at 127 has about 54 mm impact penetration
 and 12 mm endpoint penetration on broadcast. Tests check the traces and measurement
 method. The measured defects can improve without invalidating the tests.
+
+### Optional B10 cloth comparisons
+
+Use the athlete revision with `updateKit` and `resetKit` (29ccdda or later).
+Default locomotion runs keep secondary garment motion off. For a paired
+comparison, run each command on the same assembly and seed.
+
+```sh
+node sim-qa/locomotion-report.mjs --json --impacts
+node sim-qa/locomotion-report.mjs --json --impacts --kit
+node sim-qa/kit-report.mjs seeks
+node sim-qa/kit-report.mjs slide inside outside loss fall loss-late outside-late
+node sim-qa/kit-report.mjs slide inside fall --hz 30 --odd
+D02_KIT=1 D02_STRICT=1 node --test tests/D02.test.mjs tests/B10.test.mjs tests/C06.test.mjs
+```
+
+`inspectLocomotion(seed,route,{kitMotion:true})` and
+`inspectGloves(seed,z,{kitMotion:true})` in `gloves.mjs` use the same
+motion-then-kit order on every draw. Locomotion includes hidden C16 steps.
+`kit.mjs` exports `inspectKitSeeks(seed)` and
+`inspectKit(seed,route,{hz:60,odd:false})`. The latter runs full triangle
+scans. Use 30 without `--odd` for the even draw phase. Every route emits
+one JSON line. Replay seeks compare both skinned XYZ and local normal
+buffers for Sarlo and Ventel on both levels. After an explicit kit reset
+the test supplies a new C16 callback so history is replayed from the start.
+
+For slide 92–154 and duels 105–167, `control` and `kit` count inter-player
+crossings. Each player's `hands` isolates hand versus same-side thigh,
+including shorts. Labels use the largest bone weight. `deepest` requires
+a vertex with six outward exits, so open surfaces can cross without a depth
+estimate. `added` and `removed` count self-intersecting face pairs involving
+at least one displaced vertex. This includes intentional overlaps at seams,
+hems and trims. Shared vertices, coplanar faces and endpoint-only touches
+are excluded. `floorMm` is the minimum Y of displaced vertices only.
+Visibility requires a separate camera review.
+
+On 3654c3d with B10 29ccdda and seed 42, seven locomotion traces reproduced
+the motion-only results. No opposing mesh crossings occurred in slide or
+the five standing duels at 60 Hz and both 30 Hz phases. Fall already had
+crossings. Broadcast at 152 changed from 29 to 46 face pairs, mostly
+forearm against sleeve, with unchanged deepest sampled penetration.
+Inside at 141 added seven broadcast face pairs between Ventel's left hand
+and shorts at 60 Hz. Loss-late at 163 had pre-existing left hand contact
+on Orlen, with close depth changing from 17.18 to 17.61 mm.

@@ -2,11 +2,11 @@ import {parseArgs} from 'node:util'
 import {inspectLocomotion,locomotionRoutes} from './index.mjs'
 
 const {values,positionals}=parseArgs({allowPositionals:true,options:{
-  hz:{type:'string'},phase:{type:'string',default:'both'},seed:{type:'string',default:'42'},
+  kit:{type:'boolean'},hz:{type:'string'},phase:{type:'string',default:'both'},seed:{type:'string',default:'42'},
   player:{type:'string',multiple:true},json:{type:'boolean'},frames:{type:'boolean'},impacts:{type:'boolean'}
 }})
 const routes=positionals.length?positionals:Object.keys(locomotionRoutes)
-const options={rates:values.hz?[Number(values.hz)]:[30,60,120],phase:values.phase,
+const options={kitMotion:values.kit,rates:values.hz?[Number(values.hz)]:[30,60,120],phase:values.phase,
   ids:values.player,frames:values.frames,measureImpacts:values.impacts}
 const seed=Number(values.seed)
 if(!Number.isInteger(seed)||seed<0||seed>0xffffffff)throw new RangeError('Expected uint32 seed')

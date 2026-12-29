@@ -78,9 +78,9 @@ function timed(hit){
 // Each sub-tick observation gets its own 60 Hz rig. Rebuild the same
 // preceding endpoints up to the hit, then stop. Never advance gameplay,
 // redraw a live rig at another time, or substitute a nearby boot.
-function impacts(states,ids) {
+function impacts(states,ids,kitMotion) {
   const results=[]
-  const views=createViews()
+  const views=createViews({kitMotion})
   try{
     for(const frame of states.slice(1)){
       const hit=frame.lastTouch
@@ -153,8 +153,8 @@ function observer(views,initial,route){
   return {id:p.id,rows,update,dispose:model.dispose}
 }
 
-function scan(states,scenario,ids,hz,phase,replay,frames) {
-  const views=createViews(),lens=views.camera.clone(),pitchside=createPitchside(THREE,lens)
+function scan(states,scenario,ids,hz,phase,replay,frames,kitMotion) {
+  const views=createViews({kitMotion}),lens=views.camera.clone(),pitchside=createPitchside(THREE,lens)
   const actors=ids.map(id=>observer(views,states[1].players.find(p=>p.id===id),scenario.route))
   const drawn=[],warmed=[],cameras=[]
   function draw(s,dt,hidden=false){
@@ -204,7 +204,7 @@ function scan(states,scenario,ids,hz,phase,replay,frames) {
 }
 
 /** Fixed 60 Hz log, then independent draw histories. No extra physics steps. */
-export async function scanLocomotion(seed,route,{rates=[30,60,120],phase='both',frames=false,ids,measureImpacts=false}={}){
+export async function scanLocomotion(seed,route,{rates=[30,60,120],phase='both',frames=false,ids,measureImpacts=false,kitMotion=false}={}){
   const states=[],commands=[]
   const scenario=await playLocomotion(seed,route,(c,s)=>{
     states[s.tick]=structuredClone(s)
@@ -218,10 +218,10 @@ export async function scanLocomotion(seed,route,{rates=[30,60,120],phase='both',
   for(const hz of rates){
     check([30,60,120].includes(hz),'draw rate',hz)
     for(const offset of hz!==30?[undefined]:phase==='both'?['even','odd']:[phase])
-      tracks.push(scan(states,scenario,actors,hz,offset,null,frames))
+      tracks.push(scan(states,scenario,actors,hz,offset,null,frames,kitMotion))
     if(scenario.events.some(e=>e.type==='goal'))
-      tracks.push(scan(states,scenario,actors,hz,undefined,createReplay({seat:0,send(){}}),frames))
+      tracks.push(scan(states,scenario,actors,hz,undefined,createReplay({seat:0,send(){}}),frames,kitMotion))
   }
-  return {scenario,tracks,commands:frames?commands:undefined,
-    impacts:measureImpacts?impacts(states,actors):undefined}
+  return {scenario,tracks,kitMotion,commands:frames?commands:undefined,
+    impacts:measureImpacts?impacts(states,actors,kitMotion):undefined}
 }

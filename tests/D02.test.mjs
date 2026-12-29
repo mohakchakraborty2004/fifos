@@ -436,3 +436,27 @@ test('D02 named pass measures impact independently of the visible endpoint',{ski
     assert.ok([endpoint.R,impact[level].R.gapMm,impact[level].R.pointMm].every(Number.isFinite))
   }
 })
+
+// Optional B10 staging. Keep the motion-only control runnable on its own.
+if(process.env.D02_KIT==='1'){
+  test('D02 B10 kit keeps the right pass and both sole tracks unchanged',async()=>{
+    const {inspectLocomotion}=await import('../sim-qa/index.mjs')
+    const options={measureImpacts:true}
+    const control=await inspectLocomotion(42,'pass',options)
+    const kit=await inspectLocomotion(42,'pass',{...options,kitMotion:true})
+    assert.equal(kit.kitMotion,true)
+    assert.deepEqual(kit.tracks,control.tracks)
+    assert.deepEqual(kit.impacts,control.impacts)
+  })
+
+  test('D02 B10 repeat, reverse and reset seeks reproduce both teams and meshes',async()=>{
+    const {inspectKitSeeks}=await import('../sim-qa/kit.mjs')
+    const {snapshots,results}=await inspectKitSeeks()
+    assert.ok(snapshots>1)
+    for(const label of ['seek','reset']){
+      const rows=results.filter(r=>r.label===label)
+      assert.ok(rows[0].hidden>0)
+      assert.ok(rows.some((r,i)=>i && r.tick<rows[i-1].tick))
+    }
+  })
+}

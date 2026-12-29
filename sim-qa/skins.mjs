@@ -9,7 +9,7 @@ import {replayRates} from './flight.mjs'
 import {matchFactory} from './match.mjs'
 
 /** One shared B09 fabric surface. The original single-mesh baseline predates it. */
-export function createViews() {
+export function createViews({kitMotion=false}={}) {
   const surface = identity.kitSurface?.(THREE)
   const camera = new THREE.PerspectiveCamera(20,16/9,.2,300)
   const broadcast = createCamera(THREE,camera)
@@ -23,6 +23,8 @@ export function createViews() {
     const kit = kits[(p.team ? 'away' : 'home')+(p.position==='GK' ? 'Keeper' : '')]
     const athlete = createAthlete(THREE,{player,club,kit,surface})
     const {root,joints} = athlete
+    if (kitMotion) check(typeof athlete.updateKit==='function' && typeof athlete.resetKit==='function',
+      'B10 cloth hooks',p.id)
     const controller = createMotion(THREE,athlete)
     const levels = root.isLOD ? root.levels.map(l => l.object) : root.children.filter(c => c.isSkinnedMesh)
     same(root.isLOD ? 2 : 1,levels.length)
@@ -41,6 +43,7 @@ export function createViews() {
     // and leave the last selected level active for the next motion update.
     function draw(s,dt,sample=()=>{},options) {
       controller.update(p,s,dt,options)
+      if (kitMotion) athlete.updateKit(p,s,dt,options)
       root.updateMatrixWorld(true)
       if (!root.isLOD) return sample(levels[0],0)
       close.position.copy(root.position)
@@ -55,7 +58,7 @@ export function createViews() {
         sample(levels[i],i)
       }
     }
-    return {root,joints,levels,height:player.height,draw,
+    return {root,joints,levels,height:player.height,draw,resetKit:athlete.resetKit,
       dispose() {controller.dispose(); athlete.dispose()}}
   }
   return {model,camera,update:(s,dt) => broadcast.update(s,dt,0),

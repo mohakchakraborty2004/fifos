@@ -55,9 +55,23 @@ const highlights = {
   tackle: { label: 'Tackle', priority: 1 }
 }
 
+// Only the lifecycle's decision whistle settles a kick. The next taker's
+// whistle can arrive in the same snapshot, so keep the result above it.
+/** @param {MatchEvent} event */
+function isShootoutResult({ type, shootout, decision }) {
+  return type === 'whistle' && shootout === true && (decision === 'goal' || decision === 'miss')
+}
+
+/** @param {MatchEvent} event */
+function priority(event) {
+  return isShootoutResult(event) ? 6 : highlights[event.type]?.priority ?? 0
+}
+
 /** @param {MatchEvent} event @param {string[]} teams @param {Roster} roster */
-function eventText({ type, color, team, playerId }, teams, roster) {
+function eventText(event, teams, roster) {
+  const { type, color, team, playerId } = event
   let label = highlights[type].label
+  if (isShootoutResult(event)) label = 'Shootout ' + event.decision
   if (type === 'card' && (color === 'red' || color === 'yellow')) label = color + ' card'
   return [label, team == null ? null : teams[team], nameOf(roster, playerId)].filter(Boolean).join(' · ')
 }
@@ -68,14 +82,14 @@ function callouts(s, roster) {
   const recent = new Map()
   for (const event of s.events) {
     const age = s.tick - event.tick
-    const cue = highlights[event.type]
-    if (!cue || age < 0 || age >= (cue.priority >= 3 ? 180 : 90)) continue
+    const rank = priority(event)
+    if (!rank || age < 0 || age >= (rank >= 3 ? 180 : 90)) continue
     if (event.matchId != null && event.matchId !== s.matchId) continue
     if (event.type === 'goal' && s.phase !== 'goal') continue
     recent.set(event.id, event)
   }
   const ordered = [...recent.values()].sort((a, b) =>
-    highlights[b.type].priority - highlights[a.type].priority || b.tick - a.tick || (a.id < b.id ? -1 : 1)
+    priority(b) - priority(a) || b.tick - a.tick || (a.id < b.id ? -1 : 1)
   )
   const lines = []
   const countdown = s.discipline?.countdown
@@ -163,11 +177,12 @@ function summary(s, roster) {
   if (full) {
     for (const event of s.events) {
       if (event.tick > s.tick || (event.matchId != null && event.matchId !== s.matchId)) continue
-      if (highlights[event.type]?.priority >= 2) recent.set(event.id, event)
+      if (priority(event) >= 2) recent.set(event.id, event)
     }
   }
   const events = [...recent.values()]
-    .sort((a, b) => b.tick - a.tick || (a.id < b.id ? -1 : 1))
+    .sort((a, b) => b.tick - a.tick || Number(isShootoutResult(b)) - Number(isShootoutResult(a)) ||
+      (a.id < b.id ? -1 : 1))
     .map(event => eventText(event, s.clubs, roster))
   return { result: resultText(s), rows, events }
 }

@@ -324,6 +324,57 @@ test('shootout keeps match goals separate from official penalties on both seats,
   }
 })
 
+test('official shootout whistles label the kicking side once, including the deciding kick', () => {
+  for (const seat of [0, 1]) {
+    const root = new Element()
+    const hud = createHUD({ root, clubs, seat })
+    const { ui } = root.children[0]
+    const goal = event('whistle', 1, { tick: 580, shootout: true, decision: 'goal' })
+    const miss = event('whistle', 2, { team: 1, playerId: 'c', shootout: true, decision: 'miss', reason: 'settled' })
+    const next = event('whistle', 3, { tick: 601, reason: 'penalty' })
+    const s = frame({ phase: 'shootout', period: 4, tick: 581, score: [2, 2],
+      shootout: { score: [4, 3] }, events: [goal, goal] })
+    hud.update(s)
+    assert.equal(ui.first.textContent, 'Shootout goal · CBA · Bando')
+    s.tick = 601
+    s.events.push(next, miss, miss)
+    if (seat) s.events.reverse()
+    hud.update(s)
+    assert.equal(ui.first.textContent, 'Shootout miss · VGR · Vesk')
+    assert.equal(ui.second.textContent, '')
+    assert.equal(ui.score.textContent, '2 – 2')
+    assert.equal(ui.penalties.textContent, 'Penalties 4 – 3')
+
+    const final = { ...s, tick: 602, phase: 'fulltime', winner: 0, endReason: 'shootout',
+      events: [...s.events, event('fulltime', 4, { tick: 602 })] }
+    for (const snapshot of [final, structuredClone(final)]) {
+      hud.update(snapshot)
+      assert.deepEqual(ui.events.children.map(li => li.textContent),
+        ['Shootout miss · VGR · Vesk', 'Shootout goal · CBA · Bando'])
+      assert.equal(ui.finalScore.textContent, '2 – 2')
+      assert.equal(ui.finalPenalties.textContent, 'Penalties 4 – 3')
+    }
+    hud.dispose()
+  }
+})
+
+test('ordinary whistles remain generic and only confirmed shootout decisions enter the summary', () => {
+  const ordinary = event('whistle', 1, { decision: 'goal' })
+  const retake = event('whistle', 2, { shootout: true, decision: 'restart' })
+  const deciding = event('whistle', 3, { shootout: true, decision: 'goal', team: 1, playerId: undefined })
+  for (const seat of [0, 1]) {
+    for (const cue of [ordinary, retake]) {
+      assert.deepEqual(view(frame({ events: [cue] }), seat).broadcast.lines, ['Whistle · CBA · Bando'])
+    }
+    const s = frame({ phase: 'fulltime', winner: 1, shootout: { score: [5, 6] },
+      events: [event('post', 0), ordinary, retake, deciding, event('fulltime', 4)] })
+    assert.deepEqual(view(s, seat).broadcast.summary.events,
+      ['Shootout goal · VGR', 'Woodwork · CBA · Bando'])
+    const unknown = { ...deciding, team: undefined }
+    assert.deepEqual(view(frame({ phase: 'shootout', events: [unknown] }), seat).broadcast.lines, ['Shootout goal'])
+  }
+})
+
 test('shootout and forfeit outcomes use the official winner and retain the match score', () => {
   for (const seat of [0, 1]) {
     const s = { ...finalFrame(), score: [2, 2], winner: 1, endReason: 'shootout', shootout: { score: [3, 4] } }

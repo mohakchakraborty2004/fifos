@@ -148,7 +148,23 @@ export function testLoading(options) {
  * @param {Options} options */
 export function testQuit(options) {
   assert.equal(typeof options.createSync, 'function', 'C01 required to verify the displayed result')
-  return session(options, async open => {
+  // Keep the wire envelopes, including revision metadata. The tick-indexed
+  // state history alone cannot distinguish these two publications.
+  const snapshots = []
+  let survivor
+  function createSync(args) {
+    const sync = options.createSync(args)
+    if (args.seat !== 0) return sync
+    survivor = sync
+    return {
+      ...sync,
+      receive(msg) {
+        if (msg.type === 'snapshot') snapshots.push(structuredClone(msg))
+        return sync.receive(msg)
+      }
+    }
+  }
+  return session({ ...options, createSync }, async open => {
     const peers = await ready(open)
     const [home, guest] = peers
     const { matchId } = home.load
@@ -161,8 +177,20 @@ export function testQuit(options) {
     assert.equal(result?.team, home.seat)
     assert.equal(home.displayedPhase, 'fulltime',
       `C01 still displays ${home.displayedPhase} after forfeit at tick ${home.state.tick}`)
+    const opening = snapshots[0]
+    const final = snapshots.find(m => m.state.phase === 'fulltime')
+    assert.ok(opening && final && opening !== final, 'expected opening and forfeit snapshots')
+    assert.equal(opening.state.tick, final.state.tick, 'missed same-tick quit race')
+    const now = performance.now()
+    const before = survivor.sample(now)
+    assert.equal(before.events.filter(e => e.id === result.id).length, 1)
+    for (const [label, msg] of [['duplicate', final], ['stale', opening]]) {
+      assert.equal(survivor.receive(structuredClone(msg)), false, `accepted ${label} same-tick snapshot`)
+      assert.deepEqual(survivor.sample(now), before, `${label} snapshot changed the result`)
+    }
     await leave([home])
-    return { winner: result.team, tick: home.state.tick, displayedPhase: home.displayedPhase }
+    return { winner: result.team, tick: home.state.tick, displayedPhase: home.displayedPhase,
+      duplicateRejected: true, staleRejected: true }
   })
 }
 

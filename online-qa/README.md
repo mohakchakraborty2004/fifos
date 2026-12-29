@@ -24,8 +24,10 @@ Allow several minutes for full matches, the 45-second grace and browser starts.
 - `testLoading({url,createSync})` withholds one load acknowledgement for the
   30-second server timeout and checks settings lock, lobby recovery and stale load.
 - `testQuit({url,createSync})` sends the second load acknowledgement and
-  intentional leave back-to-back. The first client must display full time
-  even if both snapshots have the same tick. Run with `--test-name-pattern=quit`.
+  intentional leave back-to-back. Both snapshots must have the same tick.
+  The first client must display full time, then reject the repeated final
+  snapshot and the stale opening snapshot without changing its sample.
+  Run with `--test-name-pattern=quit`.
 - `testTimeout({url})` keeps the standard six-minute halves so grace expires
   before full time. The survivor claims a forfeit after the server offers it.
   The winner comes from the full-time event, independent of goals scored.

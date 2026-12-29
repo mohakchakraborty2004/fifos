@@ -15,7 +15,7 @@ test('D01 loading • locked settings and recovery from a missing acknowledgemen
   log(t, await testLoading({ url, createSync }))
 })
 
-test('D01 quit • forfeit at load reaches the survivor’s sync client', { skip }, async t => {
+test('D01 quit • accept same-tick forfeit and reject duplicate and stale snapshots', { skip }, async t => {
   const { createSync } = await import('../sync/index.mjs')
   log(t, await testQuit({ url, createSync }))
 })

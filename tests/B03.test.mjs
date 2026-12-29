@@ -360,3 +360,64 @@ test('running hips wait for the plant and stay continuous across the yaw wrap', 
     assert.ok(plant && p.vel.x * end < -8 && p.facing.x * end < -0.99)
   }
 })
+
+test('cut response comes from velocity, scales with entry speed and mirrors at either end', () => {
+  for (const end of [-1, 1]) for (const side of [-1, 1]) {
+    for (const [amount, boost, limits] of [
+      [0.24, false, [9, 15, 11, 11]],
+      [1, false, [28, 54, 38, 38]],
+      [1, true, [43, 80, 61, 61]]
+    ]) {
+      const approach = player({ pace: 94, acceleration: 96, strength: 53 })
+      approach.facing.x = end
+      const run = { ...sprint, sprint: boost, move: { x: end * amount, z: 0 } }
+      advance(approach, run, 100)
+      for (const [i, degrees] of [45, 90, 135, 180].entries()) {
+        const angle = side * degrees * Math.PI / 180
+        const move = { x: end * amount * Math.cos(angle), z: end * amount * Math.sin(angle) }
+        const p = structuredClone(approach)
+        let stopped = false
+        let tick = 0
+        do {
+          const old = p.facing
+          advance(p, { ...run, move }, 1)
+          tick++
+          assert.ok(Math.abs(yawStep(old, p.facing)) <= 10 * dt + 1e-10)
+          assert.ok(dot(p.facing, p.vel) > -1.5)
+          if (tick === 1) {
+            assert.ok(end * (approach.vel.x - p.vel.x) > 0.05)
+            if (degrees <= 90) assert.ok(end * side * p.vel.z > 0.1)
+          }
+          if (!norm(p.vel)) stopped = true
+          assert.ok(tick <= limits[i], 'late exit at ' + degrees + '°')
+        } while (!norm(p.vel) || Math.abs(yawStep(p.vel, move)) > Math.PI / 36)
+        assert.equal(stopped, degrees >= 135)
+        const carry = end * (p.pos.x - approach.pos.x)
+        if (boost && degrees === 90) {
+          assert.ok(carry > 5 && carry < 6.2)
+          assert.ok(side * end * p.pos.z > 5)
+        }
+        if (degrees === 180) assert.ok(carry < (boost ? 4.5 : amount === 1 ? 1.79 : 0.12))
+      }
+    }
+  }
+})
+
+test('short repeated feints register on the next step and release without a pending turn', () => {
+  const p = advance(player(), { ...sprint, sprint: false, move: { x: 0.25, z: 0 } }, 60)
+  for (const side of [1, -1, 1, -1]) {
+    const feint = { ...sprint, sprint: false, move: { x: 0.2, z: side * 0.2 } }
+    const before = p.vel
+    const facing = p.facing
+    advance(p, feint, 1)
+    assert.ok(side * (p.vel.z - before.z) > 0.05)
+    assert.ok(side * yawStep(facing, p.facing) > 0)
+    advance(p, feint, 4)
+  }
+  const facing = p.facing
+  advance(p, null, 15)
+  assert.equal(norm(p.vel), 0)
+  assert.deepEqual(p.facing, facing)
+  advance(p, sprint, 1)
+  assert.ok(p.vel.x > 0 && p.vel.z === 0)
+})

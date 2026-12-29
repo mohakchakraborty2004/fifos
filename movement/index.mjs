@@ -149,14 +149,41 @@ export function movePlayer(p, c, ctx) {
     const width = Math.max(0.01, Math.min(0.5, stopDistance / 8))
     drive = smooth(clamp01(0.5 + (along / speed + 0.5) / width))
   }
+
+  // At running pace, plant harder as the cut opens from ~30° to ~70°.
+  // A change of gait already budgets traction for the change of speed.
+  // A sprint stop and an about-face share the same initial brake.
+  const running = !shuffle && !recovering && !response ? smooth(clamp01(speed - 5)) : 0
+  let plant = 0
+  if (running) {
+    const matched = smooth(clamp01(2 - Math.abs(speed - targetSpeed)))
+    const fast = smooth(clamp01(speed - 6))
+    const effort = Math.max(running * matched, fast * smooth(clamp01(targetSpeed - 6)))
+    const cut = smooth(clamp01((0.86 - along / speed) / 0.5))
+    plant = Math.max(effort * cut, fast * smooth(clamp01(1 - targetSpeed)))
+    drive *= 1 - 0.15 * plant
+  }
   const targetX = x * targetSpeed * drive
   const targetZ = z * targetSpeed * drive
   const dx = targetX - vx
   const dz = targetZ - vz
   const change = Math.hypot(dx, dz)
   const braking = along * targetSpeed < speed * speed * retained
-  const acceleration = braking ? brake : 5 + 3 * rating(attributes.acceleration)
-  const step = acceleration * footing * support * dt
+
+  // Once hips lead travel by 20–33°, use the outside foot to redirect
+  // momentum. Only the lateral fraction can use this support on exit.
+  if (running && change && targetSpeed > speed - 1) {
+    const alignment = (p.facing.x * incoming.x + p.facing.z * incoming.z) / speed
+    const lean = smooth(clamp01((0.94 - alignment) / 0.1))
+    const lateral = (incoming.x * dz - incoming.z * dx) / (speed * change)
+    const exit = smooth(clamp01(1 + targetSpeed - speed))
+    plant = Math.max(plant, running * exit * lean * lateral * lateral)
+  }
+  // One acceleration budget, bounded even when braking and steering together.
+  const agility = rating(attributes.acceleration)
+  const traction = (braking ? brake : 5 + 3 * agility) * footing
+  const planted = traction + (11 * fitness - traction) * plant * p.balance * agility
+  const step = planted * support * dt
   if (along < 0 && speed * retained <= step) {
     // Even a small residual velocity must not flip sign in one tick.
     p.vel = { x: 0, z: 0 }

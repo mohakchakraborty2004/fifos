@@ -5,7 +5,7 @@ const actions = new Set([
 ])
 
 const fields = {
-  create: ['nickname'], join: ['code', 'nickname'], resume: ['token'],
+  create: ['nickname'], join: ['code', 'nickname'], resume: ['token'], resumed: ['resumeId'],
   choose: ['clubId'], settings: ['settings'], ready: ['ready'],
   loaded: ['matchId'], input: ['command'], ping: ['time'],
   swap: [], pause: [], rematch: [], changeTeams: [], leave: [], forfeit: [], skip: []

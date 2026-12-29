@@ -123,6 +123,7 @@ async function connect(page) {
       const {type,seat,room} = packet
       if (type === 'welcome') {
         sessionStorage.setItem('seat',packet.token)
+        if (packet.resumeId) event.currentTarget.send(JSON.stringify({v:1,type:'resumed',resumeId:packet.resumeId}))
         ui.update({room,seat})
       }
       if (type === 'lobby' && window.heldRooms) return window.heldRooms.push(room)

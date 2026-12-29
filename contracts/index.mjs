@@ -183,8 +183,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
 /**
  * @typedef {{v:1} & (
  *   {type:'create',nickname:string} | {type:'join',code:string,nickname:string} |
- *   {type:'resume',token:string} | {type:'choose',clubId:string} |
- *   {type:'settings',settings:Settings} | {type:'ready',ready:boolean} |
+ *   {type:'resume',token:string} | {type:'resumed',resumeId:string} | {type:'choose',clubId:string} |
+ *   {type:'settings',settings:{halfSeconds?:number,knockout?:boolean,weather?:string,stadium?:'Harbour'}} | {type:'ready',ready:boolean} |
  *   {type:'loaded',matchId:string} | {type:'input',command:Command} |
  *   {type:'ping',time:number} | ({type:'tactics'} & Record<string,unknown>) |
  *   {type:'swap'|'pause'|'rematch'|'changeTeams'|'leave'|'forfeit'|'skip'}
@@ -194,7 +194,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 /** @typedef {{v:1,type:'delta',matchId:string,tick:number,baseTick:number,patch:Partial<State>,ack:number,serverTime:number,revision?:number}} Delta Shallow replace at matching baseTick. */
 /**
  * @typedef {Snapshot | Delta | ({v:1} & (
- *   {type:'welcome',seat:Team,token:string,room:Room} | {type:'lobby',room:Room} |
+ *   {type:'welcome',seat:Team,token:string,room:Room,resumeId?:string} | {type:'lobby',room:Room} |
  *   {type:'error',code:string,message:string} |
  *   {type:'load',matchId:string,seed:number,rosterVersion:string,room:Room} |
  *   {type:'event',event:Event} | {type:'pong',time:number} |

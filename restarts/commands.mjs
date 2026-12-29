@@ -60,7 +60,9 @@ export function keeperInput(s,r,ctx) {
   const cmd = ctx.commands[r.keeperId] ?? ctx.commands[s.selected[1-r.team]]
   s.selected[1-r.team] = r.keeperId
   if (!cmd || cmd.tick !== s.tick || cmd.matchId !== s.matchId) return
-  if (cmd.action === 'rush' || cmd.action === 'tackle') {
+  // B04 samples direction again on hold and release, often after key-up.
+  // Keep the first nonzero commitment on this penalty until explicit cancel.
+  if (!r.dive && (cmd.action === 'rush' || cmd.action === 'tackle')) {
     r.dive = Math.sign(cmd.aim.z || cmd.move.z)
   } else if (cmd.action === 'cancel') delete r.dive
   const lateral = r.dive == null ? clamp(cmd.move.z,-1,1)*4 : r.dive*6

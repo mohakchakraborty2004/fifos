@@ -405,8 +405,19 @@ async function heartbeatPair(t,phase,endpoint=url) {
             if (this.silent) e.stopImmediatePropagation()
           })
           this.addEventListener('message',e => {
-            if (this.silent) return e.stopImmediatePropagation()
+            if (this.silent || this.dropIncoming) return e.stopImmediatePropagation()
             const msg = JSON.parse(e.data)
+            const rotation = window.rotation
+            if (rotation && msg.type==='welcome') {
+              if (rotation.lost>0) {
+                rotation.lost--
+                rotation.late = ()=>this.onmessage(e)
+                this.dropIncoming = true
+                this.close()
+                return e.stopImmediatePropagation()
+              }
+              this.expected = msg
+            }
             if (msg.type==='pong' && msg.time===window.probeTime) {
               window.probed = true
               if (window.delayOnce) {
@@ -428,6 +439,23 @@ async function heartbeatPair(t,phase,endpoint=url) {
           if (this.silent) {
             if (msg.type === 'ping') window.lostPing = msg.time
             return
+          }
+          const rotation = window.rotation
+          if (rotation && msg.type==='resume') {
+            const {until} = JSON.parse(sessionStorage.getItem('fifos.recovery.v1'))
+            rotation.attempts.push({token:msg.token,until})
+            return super.send(data)
+          }
+          if (rotation && msg.type==='resumed') {
+            const {token} = JSON.parse(sessionStorage.getItem('fifos.recovery.v1'))
+            const valid = token===this.expected?.token && msg.resumeId && msg.resumeId===this.expected?.resumeId
+            if (rotation.failReceipt) {
+              rotation.failReceipt = false
+              rotation.persisted = !!valid
+              rotation.failed = true
+              throw new Error('Failed to send receipt')
+            }
+            rotation.confirmed = !!valid
           }
           if (msg.type === 'resume') {
             window.restoreSeat = () => super.send(data)
@@ -483,6 +511,57 @@ async function heartbeatPair(t,phase,endpoint=url) {
   }
   return {home,away}
 }
+
+test('lost welcomes and a failed receipt recover one live seat within its original grace',options,async t=>{
+  const {home,away} = await heartbeatPair(t,'live')
+  const original = await saved(away)
+  const {matchId,seq} = await away.evaluate(()=>{
+    window.rotation = {attempts:[],lost:2,failReceipt:true}
+    window.dials[0].close()
+    return {matchId:window.state.matchId,seq:window.lastSent}
+  })
+  await away.waitForFunction(()=>window.rotation.confirmed || window.errors)
+  const trace = await away.evaluate(()=>{
+    const {attempts,failed,confirmed,persisted} = window.rotation
+    return {attempts,failed,confirmed,persisted,errors:window.errors}
+  })
+  assert.deepEqual(trace.errors,undefined)
+  assert.equal(trace.attempts.length,4)
+  assert.ok(trace.attempts.every(a=>a.until && a.until===trace.attempts[0].until))
+  assert.ok(trace.attempts.slice(0,3).every(a=>a.token===original.token))
+  assert.ok(trace.failed && trace.persisted && trace.confirmed)
+  assert.ok(trace.attempts[3].token!==original.token)
+  await away.waitForFunction(seq=>window.ack>seq,seq)
+  const restored = await saved(away)
+  assert.equal(restored.until,null)
+  assert.ok(restored.token && restored.token!==trace.attempts[3].token)
+  assert.equal(await away.evaluate(()=>window.state.matchId),matchId)
+  // A stale event delivered by a retired transport cannot rebind the seat.
+  await away.evaluate(()=>window.rotation.late())
+  assert.ok((await saved(away)).token===restored.token)
+  await home.waitForFunction(()=>window.room.seats[1].connected)
+
+  const {WebSocket} = await import('ws')
+  function conflict(token) {
+    return new Promise((resolve,reject)=>{
+      const ws = new WebSocket(new URL('/ws',url))
+      ws.onerror = reject
+      ws.onopen = ()=>ws.send(JSON.stringify({v:1,type:'resume',token}))
+      ws.onmessage = ({data})=>{ws.close(); resolve(JSON.parse(data).code)}
+    })
+  }
+  assert.equal(await conflict(original.token),'INVALID_TOKEN')
+  assert.equal(await conflict(trace.attempts[3].token),'INVALID_TOKEN')
+  assert.equal(await conflict(restored.token),'ALREADY_CONNECTED')
+  const floor = await away.evaluate(()=>{
+    window.rotation.confirmed=false
+    window.dials.at(-1).close()
+    return window.lastSent
+  })
+  await away.waitForFunction(seq=>window.rotation.confirmed && window.ack>seq,floor)
+  assert.equal(await away.evaluate(()=>window.state.matchId),matchId)
+  assert.equal(await conflict(restored.token),'INVALID_TOKEN')
+})
 
 test('both browsers resume drawing and acknowledged input after a backward server clock step',options,async t=>{
   const {start} = await import('../server.mjs')
@@ -647,11 +726,13 @@ test('offline goalkeeper can choose a side before the AI shoots',options,async t
   assert.equal(ready.selected,ready.keeper)
   assert.equal(ready.tick+1-ready.prepared,24)
   await page.keyboard.down('ArrowUp')
-  await page.keyboard.press('KeyI')
-  await advance(2)
+  await page.keyboard.down('KeyI')
+  await advance(1)
   await page.keyboard.up('ArrowUp')
-  const choice = await page.evaluate(()=>[window.commands.at(-2).action,window.state.restart?.dive])
-  assert.deepEqual(choice,['rush',-1])
+  await page.keyboard.up('KeyI')
+  await advance(1)
+  const choice = await page.evaluate(()=>[window.commands.slice(-2).map(c=>[c.action,c.edge]),window.state.restart?.dive])
+  assert.deepEqual(choice,[[['rush','press'],['rush','release']],-1])
   const result = await page.evaluate(()=>{
     const s=window.state
     const keeper=s.players.find(p=>p.id==='CBA-nal')

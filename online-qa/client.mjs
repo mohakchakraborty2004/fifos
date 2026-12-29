@@ -121,7 +121,7 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
     }
   }
   const responses = [], corrections = [], tickIntervals = []
-  let failure, stopped = false, sync, previousFrame
+  let failure, stopped = false, resuming = false, sync, previousFrame
   const client = {
     id, frames: new Map(), events: new Map(), kickAcks: new Map(), phases: new Set(), errors: [],
     ack: -1, seq: 0, snapshots: 0, welcomes: 0, loads: 0,
@@ -203,8 +203,15 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
         assert.ok(msg.token && typeof msg.token === 'string', 'missing seat credential')
         client.seat = msg.seat
         client.token = msg.token
-        client.welcomes++
+        if (resuming && msg.resumeId !== undefined) {
+          assert.ok(typeof msg.resumeId === 'string' && msg.resumeId, 'invalid resume receipt ID')
+          // A retry can race a delayed uplink. Count success only after this
+          // socket has sent the receipt for the credential we just stored.
+          transmit({ v: 1, type: 'resumed', resumeId: msg.resumeId }, () => { client.welcomes++ })
+        } else client.welcomes++
+        resuming = false
         delete msg.token
+        delete msg.resumeId
       }
       assert.ok(!/"[^"]*token[^"]*"\s*:/i.test(JSON.stringify(msg)) &&
         !(msg.type !== 'welcome' && client.token && raw.includes(client.token)), 'credential exposed')
@@ -261,19 +268,27 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
     client.ended = code
   })
 
-  function transmit(msg) {
+  function transmit(msg, onSent) {
     const raw = JSON.stringify(msg)
     if (msg.type === 'input') noteInput(issued, msg.command.seq)
     up.deliver(() => {
       if (stopped) return
       if (msg.type === 'input') noteInput(sent, msg.command.seq)
       counters.sent += Buffer.byteLength(raw)
-      Promise.resolve().then(() => socket.send(raw)).catch(error => { failure = error })
+      Promise.resolve().then(async () => {
+        if (stopped || client.ended !== undefined) return
+        const sent = await socket.send(raw)
+        if (onSent && !stopped && client.ended === undefined) {
+          assert.ok(sent !== false, 'resume receipt send failed')
+          onSent()
+        }
+      }).catch(error => { failure = error })
     }, msg.type === 'input' && msg.command.action === 'none')
   }
 
   function send(type, fields = {}) {
     check()
+    if (type === 'resume') resuming = true
     transmit({ v: 1, type, ...fields })
   }
 

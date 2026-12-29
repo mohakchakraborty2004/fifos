@@ -1,4 +1,6 @@
 import test from 'node:test'
+import assert from 'node:assert/strict'
+import { openClient, until } from '../online-qa/client.mjs'
 import {
   testLobby, testRooms, testLoading, testQuit, testReload, testJourney,
   testOpenPlay, testCooperativeGoal, testSave, testTimeout, playwrightTransport
@@ -23,6 +25,45 @@ test('D01 loading • locked settings and recovery from a missing acknowledgemen
 test('D01 quit • accept same-tick forfeit and reject duplicate and stale snapshots', { skip }, async t => {
   const { createSync } = await import('../sync/index.mjs')
   log(t, await testQuit({ url, createSync }))
+})
+
+test('D01 receipt • store rotation before sending and wait for the current transport', async t => {
+  const receipt = Promise.withResolvers()
+  const sent = []
+  let welcome, client
+  const transport = async (_, receive) => {
+    welcome = fields => receive(JSON.stringify({ v: 1, type: 'welcome', seat: 1, ...fields }))
+    return {
+      send(raw) {
+        const msg = JSON.parse(raw)
+        sent.push(msg.type)
+        if (msg.type === 'resumed') {
+          assert.ok(client.token === 'replacement', 'rotation not stored before receipt')
+          assert.deepEqual(Object.keys(msg).sort(), ['resumeId', 'type', 'v'])
+          assert.ok(msg.v === 1 && msg.resumeId === 'rotation')
+          return receipt.promise
+        }
+      },
+      close() {}
+    }
+  }
+  client = await openClient({ transport }, 0)
+  t.after(() => client.close())
+  welcome({ token: 'initial' })
+  assert.equal(client.welcomes, 1)
+  client.send('resume', { token: client.token })
+  await Promise.resolve()
+  welcome({ token: 'legacy' })
+  assert.equal(client.welcomes, 2)
+  client.send('resume', { token: client.token })
+  await Promise.resolve()
+  welcome({ token: 'replacement', resumeId: 'rotation' })
+  await Promise.resolve()
+  client.check()
+  assert.deepEqual(sent, ['resume', 'resume', 'resumed'])
+  assert.equal(client.welcomes, 2)
+  receipt.resolve()
+  await until([client], 'receipt dispatched', () => client.welcomes === 3)
 })
 
 test('D01 reload • first control from snapshot after dropping queued actions', { skip }, async t => {

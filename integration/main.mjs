@@ -147,6 +147,8 @@ function connect() {
       clearTimeout(timer)
       timer = setTimeout(() => { if (socket === ws) challenge(Date.now()) },5000)
     }
+    // Save and acknowledge a rotated credential before binding this seat.
+    if (recovery.receive(msg) === false) return retire()
     receive(msg)
   }
 }
@@ -263,7 +265,6 @@ function confirm(state) {
 }
 
 function receive(msg) {
-  recovery.receive(msg)
   if (msg.type === 'pong') {
     if (msg.time === probe) {
       probe = null

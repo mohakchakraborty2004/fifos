@@ -1,5 +1,32 @@
 # FIFOS release checks
 
+## Local network baseline
+
+D01 used [the online test suite](../online-qa/README.md) at `8fc42e2`
+with game revision `e5aa312` plus `2ca5090`. Two local WebSocket clients
+finished 3–1. The Chromium socket run finished 1–2. **The current
+transport recheck is pending.** All runs stayed on one machine. WAN
+play remains untested.
+
+The following runs simulated round-trip delay with ±20% jitter per
+direction and 2% message loss. The simulator dropped disposable movement
+updates and delayed reliable messages. Paired values show home / away.
+The timing and position columns report the 95th percentile.
+
+| Simulated round trip | Score | Input to acknowledgment (ms) | Position correction (m) | Server step (ms) |
+| --- | --- | --- | --- | --- |
+| 50 ms | 4–1 | 109.559 / 110.156 | 0.178 / 0.173 | 0.494 |
+| 100 ms | 1–2 | 186.803 / 187.441 | 0.297 / 0.302 | 0.495 |
+| 180 ms | 0–0 | 345.907 / 346.355 | 0.453 / 0.447 | 0.489 |
+
+Mean JSON payload per seat was about 295–307 kB/s downstream and
+16–17 kB/s upstream, excluding WebSocket framing.
+
+**The 180 ms run failed the goal criterion** on seed `2678397023`.
+The server rejected 24 inputs for exceeding its rate limit, including
+two action transitions after the last shot. The data do not establish
+why the match ended scoreless.
+
 ## Performance on ba1e068
 
 D04 reported two separate measurements for `ba1e068`. These results
@@ -26,14 +53,15 @@ Integration reported these results for two SwiftShader clients on `328164b`.
 | Automatic | 960 × 540 | All six release checks passed. |
 | Forced High · 3D | 1920 × 1080 | Rendering dropped below 1 fps and kickoff input was missed. |
 
-Use **Automatic** or **Overhead · 2D** on software renderers. The forced
-High input failure needs a retest after the input changes.
+Use **Automatic** or **Overhead · 2D** on software renderers. Revision
+`628540b` changed input handling and added resolution scaling for slow
+online High sessions. The forced High kickoff case needs a retest.
 
 ## Replay coverage
 
 The [integration board](../docs/board.md#continuous-pitchside-playback)
-records Pitchside framing checks at 30, 60 and 120 Hz. At `328164b`,
-repeated seeks still needed corrections to joint poses and ball rotation.
+records Pitchside framing checks at 30, 60 and 120 Hz. Revision `af6cd81`
+added corrections to joint poses and ball rotation after replay seeks.
 The earlier multiplayer results below predate Pitchside and do not establish
 end-to-end coverage of this angle.
 

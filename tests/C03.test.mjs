@@ -122,6 +122,10 @@ test('opening drill resets and yields either a controlled turn or a live interce
   const interception = rushed.find(frame => frame.touches.includes('back'))
   assert.ok(interception && interception.tick > first(rushed).tick)
   assert.equal(interception.possession, 1)
+  // Both boots remain in range. An opponent's interception cannot reset
+  // the sprinter's stride and allow another push one tick later.
+  assert.deepEqual(rushed.flatMap(frame => frame.touches), ['mid', 'back'])
+  assert.equal(rushed.at(-1).possession, 1)
   t.diagnostic(`first touch vx,vz (m/s) close=${first(close).vel.x.toFixed(2)},${first(close).vel.z.toFixed(2)} sprint=${first(rushed).vel.x.toFixed(2)},${first(rushed).vel.z.toFixed(2)} defender tick=${interception.tick}`)
 })
 

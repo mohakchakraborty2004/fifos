@@ -224,3 +224,49 @@ for (const first of [0,1]) {
     }
   })
 }
+
+test('keyboard penalties place both sides symmetrically in broadcast and overhead at either end',async()=>{
+  const {createInput} = await import('../input/index.mjs')
+  const {createCamera} = await import('../camera/index.mjs')
+  const THREE = await import('three')
+  for (const team of [0,1]) for (const broadcast of [false,true]) for (const side of [-1,1]) {
+    const s = create({clubs:['CBA','VGR'],matchId:'penalty-keys',seed:42})
+    s.phase = 'restart'
+    s.restart = {kind:'penalty',team,pos:xy(41.5*s.attack[team])}
+    step(s)
+    assert.equal(s.selected[team],s.restart.takerId)
+    let forward = xy(0,-1)
+    if (broadcast) {
+      const camera = new THREE.PerspectiveCamera(20,16/9,.2,300)
+      const rig = createCamera(THREE,camera)
+      rig.update(s,1/60,team)
+      const {x,z} = camera.getWorldDirection(new THREE.Vector3())
+      forward = xy(x/Math.hypot(x,z),z/Math.hypot(x,z))
+      assert.ok(Math.abs(forward.x)>.01)
+      rig.dispose()
+    }
+    const target = new EventTarget()
+    const keyboard = createInput({target})
+    const key = (type,code)=>target.dispatchEvent(Object.assign(new Event(type),{code}))
+    key('keydown',team?'ArrowLeft':'ArrowRight')
+    key('keydown',side>0?'ArrowDown':'ArrowUp')
+    key('keydown','KeyK')
+    for (let i=0;i<=30;i++) {
+      if (i===30) key('keyup','KeyK')
+      const c = keyboard.sample({matchId:s.matchId,tick:s.tick+1,dt:1/60,
+        attacking:true,penaltyTaker:true,forward})
+      assert.equal(c.aim.z,side*Math.SQRT1_2)
+      if (i===30) {
+        assert.equal(c.edge,'release')
+        assert.ok(Math.abs(c.held-.5)<1e-8)
+      }
+      const inputs = [null,null]
+      inputs[team] = c
+      step(s,inputs)
+    }
+    keyboard.dispose()
+    while (s.phase==='live' && s.tick<110) step(s)
+    assert.equal(s.phase,'goal')
+    assert.equal(s.score[team],1)
+  }
+})

@@ -1,0 +1,117 @@
+import { createTurf } from './turf.mjs'
+
+const BALL_RADIUS = 0.11
+
+// A small extra occlusion term for the last few centimetres, where a
+// full-field shadow map has only a handful of samples across the ball.
+function contactShadow(THREE) {
+  const size = 64
+  const pixels = new Uint8Array(size * size * 4)
+  for (let j = 0, k = 0; j < size; j++) {
+    for (let i = 0; i < size; i++, k += 4) {
+      const r2 = ((i - 31.5) ** 2 + (j - 31.5) ** 2) / 1024
+      pixels[k + 3] = 255 * Math.max(0, 1 - r2) ** 3
+    }
+  }
+  const map = new THREE.DataTexture(pixels, size, size)
+  map.magFilter = THREE.LinearFilter
+  map.minFilter = THREE.LinearMipmapLinearFilter
+  map.generateMipmaps = true
+  map.needsUpdate = true
+  const material = new THREE.MeshBasicMaterial({
+    map, transparent: true, depthWrite: false, toneMapped: false,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
+  })
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material)
+  mesh.rotation.x = -Math.PI / 2
+  mesh.visible = false
+  mesh.name = 'Ball contact shadow'
+  return mesh
+}
+
+/**
+ * Install one fixed floodlight rig on the B01 grass mesh. Call dispose before
+ * disposing the pitch. The caller retains ownership of its original material.
+ * @param {typeof import('three')} THREE
+ * @param {import('three').Scene} scene
+ * @param {{renderer: import('three').WebGLRenderer, grass: import('three').Mesh,
+ *   quality?: string}} options
+ */
+export function createLighting(THREE, scene, { renderer, grass, quality }) {
+  const low = quality === 'low'
+  const { shadowMap, capabilities } = renderer
+  const original = {
+    material: grass.material, receiveShadow: grass.receiveShadow,
+    toneMapping: renderer.toneMapping, exposure: renderer.toneMappingExposure,
+    shadows: shadowMap.enabled, type: shadowMap.type
+  }
+  const anisotropy = Math.min(low ? 2 : 8, capabilities.getMaxAnisotropy() || 1)
+  const turf = createTurf(THREE, low, anisotropy)
+  const contact = contactShadow(THREE)
+  const sky = new THREE.HemisphereLight(0xe4efff, 0xc3bca4, 1.62)
+  const fill = new THREE.DirectionalLight(0xe6efff, 0.62)
+  fill.position.set(45, 54, -52)
+  const key = new THREE.DirectionalLight(0xfff6e8, 1.85)
+  key.position.set(-32, 88, 45)
+  key.castShadow = true
+
+  // Keep the entire field in one light-space grid. Never move or resize it
+  // with the camera, including on cuts between opposite penalty boxes.
+  const resolution = Math.min(capabilities.maxTextureSize, low ? 1024 : 2048)
+  const shadow = key.shadow
+  shadow.mapSize.set(resolution, resolution)
+  Object.assign(shadow.camera, {
+    left: -72, right: 72, top: 72, bottom: -72, near: 1, far: 180
+  })
+  shadow.camera.updateProjectionMatrix()
+  shadow.normalBias = 0.018
+  shadow.bias = -0.00006
+  shadow.intensity = 0.72
+
+  renderer.toneMapping = THREE.NeutralToneMapping
+  renderer.toneMappingExposure = 1.07
+  shadowMap.enabled = true
+  shadowMap.type = THREE.PCFSoftShadowMap
+  grass.material = turf
+  grass.receiveShadow = true
+  scene.add(sky, key, fill, contact)
+
+  /**
+   * Use the presented position directly, including on replay seeks.
+   * @param {{ball:{pos:{x:number,y:number,z:number}}}} s
+   * @param {number} dt
+   * @param {import('three').Camera} camera
+   */
+  function update(s, dt, camera) {
+    const { x, y, z } = s.ball.pos
+    const lift = Math.max(0, y - BALL_RADIUS)
+    contact.visible = lift < 1.5
+    if (!contact.visible) return
+    const spread = 1 + lift * 1.5
+    contact.position.set(x, 0.012, z)
+    contact.scale.set(0.58 * spread, 0.72 * spread, 1)
+    contact.material.opacity = 0.63 * (1 - lift / 1.5) ** 2 / spread
+  }
+
+  let disposed = false
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    scene.remove(sky, key, fill, contact)
+    grass.material = original.material
+    grass.receiveShadow = original.receiveShadow
+    shadowMap.enabled = original.shadows
+    shadowMap.type = original.type
+    renderer.toneMapping = original.toneMapping
+    renderer.toneMappingExposure = original.exposure
+    shadow.dispose()
+    turf.map.dispose()
+    turf.normalMap?.dispose()
+    turf.dispose()
+    contact.geometry.dispose()
+    contact.material.map.dispose()
+    contact.material.dispose()
+  }
+
+  return { update, dispose }
+}

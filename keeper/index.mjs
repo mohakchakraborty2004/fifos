@@ -1,12 +1,14 @@
+import { pitch } from '../pitch/index.mjs'
+import { flightReader, intercept, reachHeight, GLOVE, SPACING } from './forecast.mjs'
+
 /**
  * @typedef {import('../contracts/index.mjs').State & {shootout?:{attempt:number}}} State
  * @typedef {import('../contracts/index.mjs').Context} Context
  * @typedef {import('../contracts/index.mjs').Player & {keeper?:ReturnType<typeof ready>}} Keeper
  */
 
-// FIFOS pitch fixture, metres. The post centres include the tube radius.
-const LINE = 52.5, POST = 3.72, BOX = 16.5, HALF_BOX = 20.16
-const BALL = 0.11, MASS = 0.43, GRAVITY = 9.81, GLOVE = 0.125
+const {halfLength:LINE, postZ:POST, ballRadius:BALL, ballMass:MASS} = pitch
+const {depth:BOX, halfWidth:HALF_BOX} = pitch.penaltyArea
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(n, hi))
 const length = v => Math.hypot(v.x, v.y, v.z)
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
@@ -34,7 +36,7 @@ function ready(p, sign, attempt) {
   return {
     sign, attempt, feet:{...p.pos}, hand:{x:sign * 0.42,y:1.04,z:0}, mode:'set',
     delay:0, tracking:false, recovery:0, dive:0, side:0, held:0, touched:-1,
-    lastVelocity:{x:0,z:0}
+    target:null, committed:null, expected:null, height:1.88
   }
 }
 
@@ -66,24 +68,14 @@ function position(b, sign, covered, rush) {
   return {x:sign * (depth - LINE), z:clamp(z, -POST + 0.32, POST - 0.32)}
 }
 
-// Closest approach to the ready gloves. Re-estimate from visible velocity each
-// tick so a deflection or curving shot can still beat a committed keeper.
-function intercept(ball, p, sign) {
-  const {pos:b, vel:v} = ball
-  const x = b.x - p.pos.x - sign * 0.42, z = b.z - p.pos.z
-  const t = clamp(-(x * v.x + z * v.z) / Math.max(1, v.x ** 2 + v.z ** 2), 0, 1)
-  return {x:b.x + v.x*t, z:b.z + v.z*t, y:Math.max(BALL, b.y + v.y*t - GRAVITY*t*t/2), t}
-}
-
-function readPlay(s, p, g, dt) {
-  const {pos:b, vel:v} = s.ball
-  const {sign} = g
-  const target = intercept(s.ball, p, sign)
+function readPlay(s, p, g, dt, path) {
+  const {vel:v} = s.ball
   const {screened, covered} = lane(s, p)
-  const close = distance(b, p.pos) < 2
-  const threat = !s.ball.heldBy && (close || (target.t > 0 && distance(target,p.pos) < 6))
-  const changed = Math.hypot(v.x - g.lastVelocity.x, v.z - g.lastVelocity.z) > 6
-  g.lastVelocity = {x:v.x, z:v.z}
+  const expected = g.expected
+  // The forecast already includes turf bounces. An unmodelled impulse
+  // (especially another player's touch) costs a fresh reaction.
+  const changed = expected && Math.hypot(v.x-expected.x,v.y-expected.y,v.z-expected.z) > 2
+  g.expected = path?.nextVelocity ?? null
   g.recovery = Math.max(0, g.recovery - dt)
   const touch = s.lastTouch
   if (touch?.playerId === p.id && saves.includes(touch.kind) && touch.tick > g.touched) {
@@ -91,11 +83,15 @@ function readPlay(s, p, g, dt) {
     g.recovery = g.dive ? 0.38 : 0.14
     g.dive = 0
   }
+  const reaction = 0.25 - 0.12*handling(p) + 0.1*(1-p.balance) + (screened ? 0.12 : 0)
+  const delay = !g.tracking || changed ? reaction : g.delay
+  const target = g.recovery ? null : intercept(path,p,g,g.height,Math.max(delay,p.recovery))
+  g.target = target
+  const threat = !!target
   if (threat && (!g.tracking || changed)) {
     const wrongFoot = (target.z - p.pos.z) * p.vel.z < -0.5
     const plant = Math.abs(Math.sin(2 * Math.PI * p.stride)) * Math.min(1, Math.hypot(p.vel.x,p.vel.z) / 3)
-    g.delay = 0.25 - 0.12 * handling(p) + 0.1 * (1 - p.balance) + 0.05 * plant
-      + (screened ? 0.12 : 0) + (wrongFoot ? 0.15 : 0)
+    g.delay = reaction + 0.05 * plant + (wrongFoot ? 0.15 : 0)
   }
   g.tracking = threat
   g.delay = Math.max(0, g.delay - dt)
@@ -104,8 +100,13 @@ function readPlay(s, p, g, dt) {
     if (!g.dive) g.recovery = 0.42
   }
   const active = threat && !g.delay && !g.recovery && p.recovery <= 0
-  const lateral = target.z - p.pos.z
-  if (active && !g.dive && target.t < 0.31 && Math.abs(lateral) > 0.85 && target.y < 2.8) {
+  if (!g.dive) g.committed = null
+  const lateral = target ? target.z-p.pos.z : 0
+  // Allow for the push-off, current hand position and travel to full stretch.
+  const travel = target ? Math.hypot(lateral-g.hand.z,target.y-g.hand.y) : 0
+  const lead = clamp(0.14+travel/7.5,0.23,0.36)
+  if (active && !g.dive && !target.wide && target.t < lead && Math.abs(lateral) > 0.85 && target.y < 2.8) {
+    g.committed = {z:target.z,y:target.y}
     g.dive = 0.48
     g.side = Math.sign(lateral)
   }
@@ -139,8 +140,12 @@ function outlet(s, p, sign) {
  * @param {Context} ctx
  */
 export function planKeepers(s, ctx) {
+  const project = flightReader(s,ctx.dt)
   for (const player of s.players) {
-    if (player.position !== 'GK' || player.red) continue
+    if (player.position !== 'GK' || player.red) {
+      delete player.keeper
+      continue
+    }
     const p = /** @type {Keeper} */ (player)
     const sign = defendingEnd(s,p)
     const shootout = s.phase === 'shootout'
@@ -154,7 +159,9 @@ export function planKeepers(s, ctx) {
     g.feet = {...p.pos}
     const held = s.ball.heldBy === p.id
     g.held = held ? g.held + ctx.dt : 0
-    const {target, covered, active} = readPlay(s,p,g,ctx.dt)
+    const club = ctx.clubs.find(c => c.id === s.clubs[p.team])
+    g.height = club?.players.find(q => q.id === p.id)?.height ?? 1.88
+    const {target, covered, active} = readPlay(s,p,g,ctx.dt,project(p))
     if (ctx.commands[p.id] || s.restart?.takerId === p.id) continue
     const b = s.ball.pos
     const call = ctx.commands[s.selected[p.team]]
@@ -163,14 +170,14 @@ export function planKeepers(s, ctx) {
     if (rush) dest.z = clamp(b.z, -HALF_BOX + 1, HALF_BOX - 1)
     if (held || g.recovery || (g.tracking && !active && !rush)) dest = p.pos
     else if (shootout && !g.tracking) dest = {x:LINE, z:0}
+    else if (g.dive) dest = {x:p.pos.x, z:p.pos.z+g.side}
     else if (active) {
       // Drop under a lob. Set the feet for a shot, shuffle across its line.
-      const back = target.y > 2.55 ? sign * (0.25 - LINE) : p.pos.x
+      const back = target.drop ? sign * (0.25 - LINE) : p.pos.x
       dest = {x:back, z:target.z}
       if (target.y < 0.55 && length(s.ball.vel) < 4 && inside(b,sign)) {
         dest.x = sign * Math.max(-LINE + 0.2, sign * target.x - 0.65)
       }
-      if (g.dive) dest.z = p.pos.z + g.side
     }
     const dx = dest.x - p.pos.x, dz = dest.z - p.pos.z
     const gap = Math.hypot(dx,dz)
@@ -193,11 +200,11 @@ function reach(p, g, ball, height, dt) {
   const diving = g.mode === 'dive'
   let x = 0.42 * g.sign, y = 1.04, z = 0
   if (diving || g.mode === 'reach') {
-    const target = intercept(ball, p, g.sign)
+    const target = diving ? g.committed : g.target
     const extent = diving ? 2.05 : 0.82
     z = diving ? g.side * clamp((target.z - p.pos.z) * g.side, 0.8, extent)
       : clamp(target.z - p.pos.z, -extent, extent)
-    const maxY = height + 0.66 - 0.22 * z*z
+    const maxY = reachHeight(height,z,x)
     y = clamp(target.y, GLOVE, maxY)
     if (y < 0.55 && length(ball.vel) < 10) x = 0.72 * g.sign
   }
@@ -278,10 +285,8 @@ export function keeperContacts(s, ctx) {
       }
       continue
     }
-    const club = ctx.clubs.find(c => c.id === s.clubs[p.team])
-    const height = club?.players.find(q => q.id === p.id)?.height ?? 1.88
     const old = g.hand
-    g.hand = reach(p,g,s.ball,height,ctx.dt)
+    g.hand = reach(p,g,s.ball,g.height,ctx.dt)
     if (g.recovery || p.recovery > 0) continue
     const last = s.lastTouch
     // Keep feet available for a teammate's deliberate kick or throw-in.
@@ -293,9 +298,11 @@ export function keeperContacts(s, ctx) {
     }
     // A single ball cannot trigger two impulses from the paired hands.
     let first = Infinity, side = 0
-    for (const offset of [-0.11, 0.11]) {
+    // If both palms meet at the same instant, prefer the leading hand.
+    const lead = (Math.sign(g.hand.z) || 1)*SPACING
+    for (const offset of [lead, -lead]) {
       const t = sweep(s.ball,{...start,z:start.z + offset},vel,ctx.dt)
-      if (t < first) {
+      if (t < first - 1e-9) {
         first = t
         side = offset
       }

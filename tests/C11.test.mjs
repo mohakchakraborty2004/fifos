@@ -85,32 +85,41 @@ test('advantage allows a goal, carrying delayed sanctions into the single decisi
   assert.deepEqual(decide(...frame([point(0, 10), point(1, 11)]), null, advantage), advantage)
 })
 
-for (const end of [-1, 1]) {
-  test(`an untouched crossing into the fouled team's goal at x=${end * 52.5} recalls the slide once`, async () => {
+for (const end of [-1, 1]) for (const outcome of ['own goal', 'corner', 'throw']) {
+  test(`an untouched exit (${outcome}, direction ${end}) recalls the slide once`, async () => {
     const { s, runner, marker, tick } = (await matchFactory(42))()
     s.period = end === -1 ? 1 : 2
     s.attack = [-end, end]
-    place(runner, end * 52.08, 0).facing = xy(end)
-    place(marker, end * 51.43, 0).facing = xy(end)
-    launch(s, xyz(end * 52.48, radius), xyz(end * 3))
+    const side = outcome === 'throw'
+    const aim = side ? xy(0, end) : xy(end)
+    const lane = inset => side ? xy(6, end * (pitch.halfWidth - inset))
+      : xy(end * (pitch.halfLength - inset), outcome === 'corner' ? 6 : 0)
+    const spot = lane(0.42), defender = lane(1.07), ball = lane(0.02)
+    place(runner, spot.x, spot.z).facing = aim
+    place(marker, defender.x, defender.z).facing = aim
+    launch(s, xyz(ball.x, radius, ball.z), xyz(3 * aim.x, 0, 3 * aim.z))
     s.possession = 0
     s.lastTouch = {
       playerId: runner.id, team: 0, kind: 'dribble', tick: 0, t: 0,
       pos: { ...s.ball.pos }, deliberate: true, save: false
     }
 
-    tick(undefined, { action: 'slide', edge: 'press' })
+    tick(undefined, { action: 'slide', edge: 'press', aim })
     assert.equal(s.advantage.team, 0)
     assert.equal(s.advantage.shot, false)
+    const original = { kind: 'direct', team: 0, pos: spot }
+    assert.deepEqual(s.advantage.decision.restart, original)
+    const outside = () => side ? Math.abs(s.ball.pos.z) > pitch.halfWidth + radius
+      : Math.abs(s.ball.pos.x) > pitch.halfLength + radius
     tick()
     assert.equal(s.phase, 'live')
-    assert.ok(Math.abs(s.ball.pos.x) < pitch.halfLength + radius)
+    assert.equal(outside(), false)
     tick()
     assert.equal(s.lastTouch.tick, 0)
-    assert.ok(Math.abs(s.ball.pos.x) > pitch.halfLength + radius)
+    assert.equal(outside(), true)
     assert.deepEqual(s.score, [0, 0])
     assert.equal(s.phase, 'stoppage')
-    assert.deepEqual(s.restart, { kind: 'direct', team: 0, pos: xy(end * 52.08) })
+    assert.deepEqual(s.restart, original)
     assert.equal(s.advantage, null)
     assert.equal(s.events.at(-1).reason, 'advantage recalled')
 
@@ -118,12 +127,12 @@ for (const end of [-1, 1]) {
     assert.equal(s.phase, 'restart')
     assert.equal(s.restart.kind, 'direct')
     assert.equal(s.events.filter(e => e.type === 'goal').length, 0)
-    assert.deepEqual(s.events.filter(e => e.type === 'whistle').map(e => e.tick), [3])
+    assert.deepEqual(s.events.filter(e => e.type === 'whistle').map(e => [e.tick, e.restart]), [[3, original]])
     assert.deepEqual(s.events.filter(e => e.type === 'card').map(e => [e.tick, e.playerId, e.color]),
       [[3, marker.id, 'yellow']])
     assert.equal(marker.yellow, 1)
     assert.equal(s.personnel[1].cautions.length, 1)
-    assert.deepEqual(s.stats.map(side => [side.goals, side.fouls, side.yellowCards]), [[0, 0, 0], [0, 1, 1]])
+    assert.deepEqual(s.stats.map(p => [p.goals, p.corners, p.fouls, p.yellowCards]), [[0, 0, 0, 0], [0, 0, 1, 1]])
   })
 }
 
@@ -164,12 +173,52 @@ function pendingSlide(make) {
 }
 
 test('offside before a crossing keeps its restart and leaves sanctions for finalization', async () => {
-  const { s, context } = pendingSlide(await matchFactory(42))
-  const pending = s.advantage
+  const make = await matchFactory(42)
+  for (const z of [0, 6]) {
+    const { s, context } = pendingSlide(make)
+    const pending = s.advantage
+    const ctx = context()
+    ctx.path = [point(0, -52.5, z), point(1, -52.72, z)]
+    assert.equal(decide(s, ctx, offside), offside)
+    assert.equal(s.advantage, pending)
+  }
+})
+
+test('a shot fulfils advantage only at or before the crossing for a goal kick', async () => {
+  const make = await matchFactory(42)
+  for (const t of [0.25, 0.5, 0.75]) {
+    const { s, runner, marker, context, adjudicate } = pendingSlide(make)
+    launch(s, xyz(52.5, 1, 6))
+    const ctx = context()
+    ctx.prevLastTouch = { ...touch(0, 0, 'dribble'), playerId: runner.id, tick: s.tick - 1 }
+    s.lastTouch = { ...touch(0, t), playerId: runner.id, tick: s.tick, pos: xyz(52.5 + 0.22 * t, 1, 6) }
+    ctx.touches.push(s.lastTouch)
+    s.ball.pos = xyz(52.72, 1, 6)
+    const result = adjudicate(ctx)
+    if (t <= 0.5) {
+      assert.equal(result.restart.kind, 'goalKick')
+      assert.equal(result.restart.team, 1)
+    } else {
+      assert.deepEqual(result.restart, { kind: 'direct', team: 0, pos: xy(-20) })
+    }
+    assert.equal(s.stats[0].shots, t <= 0.5 ? 1 : 0)
+    assert.equal(s.stats[1].fouls, 1)
+    assert.equal(marker.yellow, 1)
+  }
+})
+
+test('a corner for the beneficiary stands and carries the delayed caution', async () => {
+  const { s, marker, context, adjudicate } = pendingSlide(await matchFactory(42))
+  launch(s, xyz(52.5, 1, 6))
   const ctx = context()
-  ctx.path = [point(0, -52.5), point(1, -52.72)]
-  assert.equal(decide(s, ctx, offside), offside)
-  assert.equal(s.advantage, pending)
+  s.lastTouch = { ...touch(1, 0.1, 'block'), playerId: marker.id, tick: s.tick, pos: { ...s.ball.pos } }
+  ctx.touches.push(s.lastTouch)
+  s.ball.pos = xyz(52.72, 1, 6)
+  const result = adjudicate(ctx)
+  assert.equal(result.restart.kind, 'corner')
+  assert.equal(result.restart.team, 0)
+  assert.equal(s.stats[0].corners, 1)
+  assert.equal(marker.yellow, 1)
 })
 
 test('the same last touch can give a legal goal to the beneficiary or trigger recall', async () => {

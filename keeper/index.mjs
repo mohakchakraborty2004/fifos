@@ -1,5 +1,5 @@
 import { pitch } from '../pitch/index.mjs'
-import { flightReader, intercept, reachHeight, GLOVE, SPACING } from './forecast.mjs'
+import { flightReader, intercept, diveSpan, reachHeight, GLOVE, SPACING } from './forecast.mjs'
 
 /**
  * @typedef {import('../contracts/index.mjs').State & {shootout?:{attempt:number}}} State
@@ -86,7 +86,7 @@ function readPlay(s, p, g, dt, path) {
   const reaction = 0.25 - 0.12*handling(p) + 0.1*(1-p.balance) + (screened ? 0.12 : 0)
   const delay = !g.tracking || changed ? reaction : g.delay
   const target = g.recovery ? null : intercept(path,p,g,g.height,Math.max(delay,p.recovery))
-  g.target = target
+  g.target = target && {x:target.x,y:target.y,z:target.z,t:target.t}
   const threat = !!target
   if (threat && (!g.tracking || changed)) {
     const wrongFoot = (target.z - p.pos.z) * p.vel.z < -0.5
@@ -201,12 +201,12 @@ function reach(p, g, ball, height, dt) {
   let x = 0.42 * g.sign, y = 1.04, z = 0
   if (diving || g.mode === 'reach') {
     const target = diving ? g.committed : g.target
-    const extent = diving ? 2.05 : 0.82
+    const extent = diving ? diveSpan(height,target.y,x) : 0.82
     z = diving ? g.side * clamp((target.z - p.pos.z) * g.side, 0.8, extent)
       : clamp(target.z - p.pos.z, -extent, extent)
     const maxY = reachHeight(height,z,x)
     y = clamp(target.y, GLOVE, maxY)
-    if (y < 0.55 && length(ball.vel) < 10) x = 0.72 * g.sign
+    if (!diving && y < 0.55 && length(ball.vel) < 10) x = 0.72 * g.sign
   }
   const step = (diving ? 7.5 : 6) * (0.75 + 0.25*p.balance) * dt
   const scale = step / Math.max(step, Math.hypot(x-h.x, y-h.y, z-h.z))

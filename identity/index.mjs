@@ -22,7 +22,7 @@ export function chooseKits(homeClub, awayClub) {
 // Each panel is 256 units square. Leave the middle of the back clear for type.
 const fronts = new Map([
   ['trim', 'M0 0H82L42 15H0ZM174 0H256V15H214ZM0 21H30L21 24H0ZM226 21H256V24H235Z'],
-  ['diagonal-sash', 'M8 0H56L256 230V256H230ZM0 6 217 256H212L0 12Z'],
+  ['diagonal-sash', 'M12 0H51L256 236V256H234ZM0 0 222 256H218L0 5Z'],
   ['cuffs', 'M0 0H36L14 76 22 161 0 202ZM256 0H220L242 76 234 161 256 202Z'],
   ['pinstripes', 'M31 0H34V256H31ZM79 0H82V256H79ZM127 0H130V256H127ZM175 0H178V256H175ZM223 0H226V256H223Z'],
   ['chevron', 'M0 45 128 111 256 45V72L128 138 0 72ZM0 80 128 146 256 80V84L128 150 0 84Z'],
@@ -40,10 +40,10 @@ function fabric(ctx, kit, keeper) {
 
   // Tonal jacquard, with a different cut for keeper shirts. At distance
   // mipmaps average this into the primary rather than a second team colour.
-  ctx.globalAlpha = 0.055
+  ctx.globalAlpha = keeper ? .055 : .028
   const rib = new Path2D(keeper
     ? 'M0 0 32 32 0 64V48L16 32 0 16Z'
-    : 'M0 0H8V24L0 32Z')
+    : 'M0 0H2V32H0ZM5 0H6V32H5Z')
   const step = keeper ? 64 : 32
   for (let x = 0; x < 512; x += step) {
     for (let y = 0; y < 256; y += step) {
@@ -61,13 +61,35 @@ function fabric(ctx, kit, keeper) {
   } else if (pattern) {
     ctx.fill(new Path2D(pattern))
   }
-  // Neck binding, nape tab, side vents and double-stitched hem.
-  ctx.fill(new Path2D('M72 0Q128 75 184 0ZM330 0Q384 33 438 0ZM375 14H393V22H375Z'))
+  // The sleeve itself uses B10's body material. Carry its cuff colour
+  // around the armhole and down into the ventilated side gusset. Topstitch
+  // along the same raglan curve used to generate the normal map.
+  ctx.save()
+  ctx.strokeStyle = kit.secondary
+  ctx.lineWidth = 1.4
+  ctx.setLineDash([2, 1])
+  const raglan = new Path2D('M85.75 0Q41.75 57.5 38.5 115L30.5 256')
+  const piping = new Path2D('M0 0H4V87L0 100Z')
+  for (const [x, sign] of [[0, 1], [256, -1], [256, 1], [512, -1]]) {
+    ctx.setTransform(sign, 0, 0, 1, x, 0)
+    ctx.globalAlpha = .26
+    ctx.stroke(raglan)
+    ctx.globalAlpha = .48
+    ctx.fill(piping)
+  }
+  ctx.restore()
+
+  // Ribbed binding with a narrow inset stripe. Keep the centre of the
+  // nape below the model's neck cutout (V ~ .95), even at broadcast LOD.
+  ctx.fill(new Path2D('M72 0Q128 75 184 0ZM330 0Q384 44 438 0ZM375 19H393V26H375Z'))
   ctx.fillStyle = kit.primary
-  ctx.fill(new Path2D('M88 0Q128 50 168 0ZM345 0Q384 17 423 0Z'))
+  ctx.fill(new Path2D('M356 0Q384 18 412 0Z'))
   ctx.fillStyle = kit.secondary
-  ctx.fill(new Path2D('M0 170 10 246H0ZM246 246 256 170 266 246ZM512 170V246H502Z'))
-  ctx.fillRect(0, 246, 512, 3)
+  ctx.strokeStyle = kit.primary
+  ctx.lineWidth = 1.8
+  ctx.stroke(new Path2D('M78 0Q128 62 178 0M338 0Q384 34 430 0'))
+  ctx.fill(new Path2D('M0 180 7 246H0ZM249 246 256 180 263 246ZM512 180V246H505Z'))
+  ctx.fillRect(0, 246, 512, 2)
   ctx.fillRect(0, 253, 512, 1)
 }
 

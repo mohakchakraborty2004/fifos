@@ -42,7 +42,7 @@ function neckline() {
   for (let x = 0; x < width; x++) {
     const front = x < panel
     const u = (x % panel + .5 - panel / 2) / (front ? 224 : 216)
-    line[x] = (front ? 150 : 66) * (1 - u * u)
+    line[x] = (front ? 150 : 88) * (1 - u * u)
   }
   return line
 }
@@ -55,6 +55,45 @@ function tension(distance, progress) {
   if (d >= 64) return 0
   const wave = Math.sin(progress * .17 + distance * .075) + .4 * Math.sin(progress * .31 - distance * .13)
   return (1 - d / 64) ** 2 * (1 - Math.cos(distance * .25)) * (.66 + .53 * wave)
+}
+
+// Shallow folds where cloth pulls away from an armhole or bunches over
+// the shorts. Each crease has a raised roll and a softer return. Taper
+// the ends in both width and depth to avoid lines across the number.
+// All distances in the table are surface texels, starting at the side.
+/** @param {Float32Array} relief */
+function gathers(relief) {
+  // start, end, start Y, end Y, bow, half-width, depth
+  const folds = [
+    [30, 390, 348, 488, 18, 30, 7],
+    [75, 348, 350, 425, 3, 15, 3],
+    [100, 375, 394, 580, -12, 31, 5],
+    [54, 324, 722, 649, -14, 23, 4],
+    [90, 466, 762, 858, 15, 36, 8],
+    [162, 568, 822, 907, 23, 29, 6],
+    [48, 372, 886, 832, 6, 24, 5],
+    [70, 453, 945, 922, -20, 32, 7],
+  ]
+  for (const [start, end, y0, y1, bow, radius, depth] of folds) {
+    for (let x = start; x < end; x++) {
+      const t = (x - start) / (end - start)
+      const fade = 4 * t * (1 - t)
+      const span = radius * (.42 + .58 * fade)
+      for (let side = 0; side < 4; side++) {
+        const back = side >= 2
+        const fromStart = side % 2 === 0
+        const col = (back ? panel : 0) + (fromStart ? x : panel - 1 - x)
+        const skew = fromStart ? 0 : (y0 < 500 ? 27 : -43) * t
+        const middle = y0 + t * (y1 - y0) + fade * bow + skew
+        const lift = fade * fade * depth * (back ? .68 : 1)
+        for (let y = Math.ceil(middle - span); y < middle + span; y++) {
+          const d = (y - middle) / span
+          const roll = 1 - d * d
+          relief[y * width + col] += lift * roll * roll * roll * (1 - 4 * d * d)
+        }
+      }
+    }
+  }
 }
 
 function knit() {
@@ -78,8 +117,16 @@ function knit() {
       const join = side - inset
       const collar = y + .5 - neck[x]
       const binding = collar < 0 || hem > 0
-      const grain = binding ? cloth[(x % 16) * 8 + y % 8] : join < 0 ? mesh[cell] : cloth[cell]
+      // Turn the wales around the neckline. The ribbing follows the
+      // curved cut instead of running through it in straight courses.
+      let grain = join < 0 ? mesh[cell] : cloth[cell]
+      if (binding) {
+        const along = x % 16
+        const across = Math.floor(hem > 0 ? hem : -collar) % 8
+        grain = cloth[along * 8 + across] + .42 * Math.cos(along * Math.PI / 4)
+      }
       const seam = flatlock(join, y) + flatlock(collar, x) + flatlock(hem, x)
+        + flatlock(side - 28, y)
       const base = cloth[cell]
       const pull = tension(join, y) + tension(collar, side) + tension(hem, side)
       relief[i] = base + blend * (grain - base + seam + pull)
@@ -91,6 +138,7 @@ function knit() {
       finish[i * 2] = finish[i * 2 + 1] = Math.max(164, Math.min(255, value))
     }
   }
+  gathers(relief)
   return { relief, finish }
 }
 

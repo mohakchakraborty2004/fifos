@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-// The isolated C09 branch does not contain B01. In integration always load
-// the real pitch and propagate any import failure.
+// The isolated C09 branch lacks pitch and keeper contracts. In integration
+// always load the actual dependencies and propagate any import failure.
 async function loadEvaluator() {
   if (existsSync(new URL('../pitch/index.mjs', import.meta.url))) {
     return import('../offside/index.mjs')
@@ -15,6 +15,13 @@ async function loadEvaluator() {
   try {
     mkdirSync(join(dir, 'pitch'))
     mkdirSync(join(dir, 'offside'))
+    mkdirSync(join(dir, 'contracts'))
+    // Only the two lineup cases exercised here, normal and dismissed.
+    writeFileSync(join(dir, 'contracts/keeper.mjs'), `export function effectiveKeeper(s, team) {
+      const side = s.players.filter(p => p.team === team)
+      const gk = side.find(p => p.position === 'GK')
+      return gk?.red ? side.find(p => !p.red) : gk
+    }`)
     writeFileSync(join(dir, 'pitch/index.mjs'), `export const pitch = {
       halfLength:52.5, halfWidth:34, lineWidth:0.12, goalWidth:7.32,
       goalHeight:2.44, ballRadius:0.11, goalArea:{frontX:47,halfWidth:9.16}
@@ -218,6 +225,37 @@ test('goal-bound shot screened close to keeper, clear sightline allows play', ()
       assert.equal(call.involvement, 'screen')
       assert.equal(call.t, 0.2)
       assert.deepEqual(call.restart.pos, { x: 48, z: 0 })
+    }
+  }
+})
+
+test('a live shot can screen either team’s emergency keeper after dismissal with no subs left', () => {
+  for (const team of [0, 1]) for (const z of [0, 1]) {
+    const s = match(48)
+    const [, runner, standIn, dismissed] = s.players
+    const defending = 1 - team
+    const sign = s.attack[team]
+    for (const p of s.players) {
+      if (team === 1) p.team = 1 - p.team
+      p.pos.x *= sign
+    }
+    dismissed.red = true
+    standIn.id = defending === 1 ? 'VGR-blu' : 'CBA-dem'
+    standIn.pos = { x: 50 * sign, z: 0 }
+    s.competition = { subs: 5 }
+    s.personnel = [{}, {}]
+    s.personnel[defending] = { used: 5, dismissed: [dismissed.id], injuries: [], waiting: [] }
+    runner.pos.z = z
+    play(s, 'passer', { kind: 'shot' })
+    const call = step(s, [], { path: [
+      { t: 0, pos: point(36 * sign) }, { t: 1, pos: point(36.36 * sign) }
+    ] })
+    assert.equal(standIn.position, 'DF')
+    if (z) assert.equal(call, null)
+    else {
+      assert.equal(call?.involvement, 'screen', standIn.id)
+      assert.equal(call.playerId, runner.id)
+      assert.deepEqual(call.restart, { kind: 'indirect', team: defending, pos: runner.pos })
     }
   }
 })

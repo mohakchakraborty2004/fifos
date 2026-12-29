@@ -1,5 +1,6 @@
 const KEY = 'fifos.recovery.v1'
 const GRACE_MS = 45_000
+const RECEIPT_RETRY_MS = [500, 1000]
 
 /** @typedef {0|1} Seat */
 /** @typedef {{token:string,seat:Seat,until:number|null}} Session */
@@ -31,6 +32,8 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
   // this ID or an older credential across connections.
   /** @type {string|null} */
   let pendingReceipt = null
+  /** @type {ReturnType<typeof setTimeout>|undefined} */
+  let receiptRetry
   /** @type {boolean|null} */
   let open = null
   let disposed = false
@@ -68,6 +71,29 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
     delay = 250
   }
 
+  function clearReceipt() {
+    clearTimeout(receiptRetry)
+    receiptRetry = undefined
+    pendingReceipt = null
+  }
+
+  // Only an echo clears the deadline. After the last attempt the connection
+  // remains usable and a delayed matching echo can still confirm ownership.
+  /** @param {string} resumeId */
+  function sendReceipt(resumeId, attempt = 0) {
+    try {
+      if (send({ v: 1, type: 'resumed', resumeId }) === false) return false
+    } catch {
+      return false
+    }
+    if (pendingReceipt === resumeId && attempt < RECEIPT_RETRY_MS.length) {
+      receiptRetry = setTimeout(() => {
+        if (open && pendingReceipt === resumeId) sendReceipt(resumeId, attempt + 1)
+      }, RECEIPT_RETRY_MS[attempt])
+    }
+    return true
+  }
+
   function clearOpponent() {
     clearTimeout(opponentTimer)
     opponent = null
@@ -77,7 +103,7 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
   function finish(type) {
     cancelRetries()
     clearOpponent()
-    pendingReceipt = null
+    clearReceipt()
     const previous = session
     session = null
     persist()
@@ -141,7 +167,7 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
   function onClose() {
     if (disposed) return
     open = false
-    pendingReceipt = null
+    clearReceipt()
     scheduleRetry()
   }
 
@@ -162,7 +188,7 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
     if (disposed || open === false || msg?.v !== 1) return
     if (msg.type === 'resumed') {
       if (session && pendingReceipt !== null && msg.resumeId === pendingReceipt) {
-        pendingReceipt = null
+        clearReceipt()
         session.until = null
         persist()
       }
@@ -178,17 +204,12 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
       if (session && session.seat !== seat) clearOpponent()
       // The owner can change sides. A second rotation may reuse the token
       // with a new receipt ID. Store the complete assignment before sending.
+      clearReceipt()
       pendingReceipt = resumeId ?? null
       session = { token, seat, until: pendingReceipt ? session?.until ?? null : null }
       persist()
       if (pendingReceipt) {
-        let sent
-        try {
-          sent = send({ v: 1, type: 'resumed', resumeId: pendingReceipt })
-        } catch {
-          sent = false
-        }
-        if (sent === false) {
+        if (!sendReceipt(pendingReceipt)) {
           onClose()
           return false
         }
@@ -234,7 +255,7 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
   /** Stop observing the socket, preserving the credential for a tab reload. */
   function dispose() {
     disposed = true
-    pendingReceipt = null
+    clearReceipt()
     cancelRetries()
     clearOpponent()
     session = null

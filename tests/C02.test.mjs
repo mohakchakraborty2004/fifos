@@ -122,7 +122,70 @@ test('a lost swap welcome retries the original credential and saves the new seat
   assert.equal(storage.read().until, 45_000)
   a.receive({ v: 1, type: 'resumed', resumeId: fresh.resumeId })
   clock.tick(45_000)
+  assert.equal(order.filter(type => type === 'resumed').length, 1)
   assert.deepEqual(storage.read(), { token: 'second', seat: 0, until: null })
+})
+
+test('lost swap welcome and lost first echo still allow a new drop 750 ms past grace', t => {
+  const clock = t.mock.timers
+  clock.enable({ apis: ['Date', 'setTimeout'] })
+  const a = client(t)
+  a.receive(welcome('joined'))
+  a.onClose() // Swap welcome was lost.
+  clock.tick(250)
+  a.onOpen()
+  a.receive({ ...welcome('rotated'), seat: 0, resumeId: 'swap' })
+  const receipt = { v: 1, type: 'resumed', resumeId: 'swap' }
+  assert.deepEqual(a.sent, [{ v: 1, type: 'resume', token: 'joined' }, receipt])
+  // Host accepted the receipt, but only the duplicate's echo arrives.
+  clock.tick(499)
+  assert.equal(a.sent.length, 2)
+  clock.tick(1)
+  assert.deepEqual(a.sent[2], receipt)
+  assert.equal(a.storage.read().until, 45_000)
+  a.receive(receipt)
+  clock.tick(45_000)
+  assert.equal(a.sent.length, 3)
+  assert.equal(a.storage.read().until, null)
+  a.onClose()
+  assert.deepEqual(a.storage.read(), { token: 'rotated', seat: 0, until: 90_750 })
+  a.onOpen()
+  assert.deepEqual(a.sent[3], { v: 1, type: 'resume', token: 'rotated' })
+})
+
+test('two retries without delivery never renew the original grace or poll indefinitely', t => {
+  const clock = t.mock.timers
+  clock.enable({ apis: ['Date', 'setTimeout'] })
+  const a = client(t)
+  a.receive(welcome('joined'))
+  a.onClose()
+  a.onOpen()
+  a.receive({ ...welcome('rotated'), resumeId: 'lost' })
+  clock.tick(500)
+  clock.tick(999)
+  assert.equal(a.sent.length, 3)
+  clock.tick(1)
+  assert.deepEqual(a.sent.slice(1), Array(3).fill({ v: 1, type: 'resumed', resumeId: 'lost' }))
+  clock.tick(43_499)
+  assert.equal(a.sent.length, 4)
+  assert.equal(a.storage.read().until, 45_000)
+  a.onClose()
+  clock.tick(1)
+  assert.equal(a.storage.size, 0)
+  assert.equal(a.statuses.at(-1).type, 'expired')
+})
+
+test('a replaced transport cannot retry the previous socket’s receipt', t => {
+  const clock = t.mock.timers
+  clock.enable({ apis: ['Date', 'setTimeout'] })
+  const a = client(t)
+  a.receive(welcome('joined'))
+  a.receive({ ...welcome('rotated'), resumeId: 'old' })
+  clock.tick(500)
+  a.onClose()
+  a.onOpen()
+  clock.tick(2000)
+  assert.deepEqual(a.sent.slice(2), [{ v: 1, type: 'resume', token: 'rotated' }])
 })
 
 test('connected swaps and rematches acknowledge each new ID without starting a countdown', t => {
@@ -133,12 +196,15 @@ test('connected swaps and rematches acknowledge each new ID without starting a c
   a.receive({ ...welcome('provisional'), seat: 0, resumeId: 'swap' })
   assert.deepEqual(a.storage.read(), { token: 'provisional', seat: 0, until: null })
   assert.deepEqual(a.statuses.at(-1), { type: 'connected', seat: 0 })
+  clock.tick(250)
   a.receive({ ...welcome('provisional'), seat: 0, resumeId: 'rematch' })
+  clock.tick(500)
   assert.deepEqual(a.sent, [
     { v: 1, type: 'resumed', resumeId: 'swap' },
+    { v: 1, type: 'resumed', resumeId: 'rematch' },
     { v: 1, type: 'resumed', resumeId: 'rematch' }
   ])
-  clock.tick(60_000)
+  clock.tick(59_250)
   assert.equal(a.storage.read().until, null)
   a.onClose()
   assert.equal(a.storage.read().until, 105_000)
@@ -197,11 +263,13 @@ test('a missing final echo never expires an open seat or blocks opponent updates
 })
 
 test('plain welcome completes legacy recovery without a receipt', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
   const a = client(t)
   a.receive(welcome('first'))
   a.onClose()
   a.onOpen()
   a.receive(welcome('legacy'))
+  t.mock.timers.tick(5000)
   assert.deepEqual(a.sent, [{ v: 1, type: 'resume', token: 'first' }])
   assert.deepEqual(a.storage.read(), { token: 'legacy', seat: 1, until: null })
 })
@@ -349,11 +417,14 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
 
   async function dial(interrupt = [], storage = tab()) {
     const queue = []
-    let socket, waiting, sync, seat
+    let socket, waiting, sync, seat, lostReceipt
     function send(msg) {
+      if (msg.type === 'resumed' && msg.resumeId === lostReceipt) return true
       if (msg.type === 'resumed' && ['failed', 'queued'].includes(interrupt[0])) {
         // A successful local enqueue does not guarantee delivery.
-        return interrupt.shift() === 'queued'
+        if (interrupt.shift() === 'failed') return false
+        lostReceipt = msg.resumeId
+        return true
       }
       socket.send(JSON.stringify({ v: 1, ...msg }))
     }
@@ -368,6 +439,10 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
         const msg = JSON.parse(data)
         if (msg.type === 'welcome' && msg.resumeId && ['welcome', 'hold'].includes(interrupt[0])) {
           if (interrupt.shift() === 'welcome') ws.terminate()
+          return
+        }
+        if (msg.type === 'resumed' && interrupt[0] === 'echo') {
+          interrupt.shift()
           return
         }
         if (control.receive(msg) === false) return ws.terminate()
@@ -463,7 +538,8 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
   }
 
   const first = await start()
-  interrupt.push('welcome', 'failed')
+  // The host accepts the third attempt. Lose only its first echo.
+  interrupt.push('welcome', 'failed', 'echo')
   away.drop()
   const notice = await home.next('disconnect')
   assert.equal(notice.seat, 1)

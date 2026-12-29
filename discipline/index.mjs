@@ -7,6 +7,7 @@ import { handling, restartDelay } from './handling.mjs'
  * @typedef {Decision & {t:number, cards:Card[], offenceReason?:string, offenceTick?:number}} Call
  * @typedef {{decision:Call, delayed?:Card|null, clearChance?:boolean, advantage?:boolean}} Foul
  * @typedef {{team:Team, playerId?:string, tick:number, t:number, decision:Call, delayed:Card|null, shot:boolean}} Pending
+ * @typedef {Context & {advantageAtStart?:{pending:Pending, cards:Card[]}}} FoulContext
  * @typedef {object} Memory
  * @property {Card[]} cards
  * @property {{t:number,cards:Card[]}} [submitted] Deferred cards carried by a candidate until arbitration
@@ -58,6 +59,46 @@ function played(s, m, pending) {
   const { delayed } = pending
   if (delayed && !(delayed.reason === 'DOGSO' && s.phase === 'goal')) m.cards.push(delayed)
   s.advantage = null
+}
+
+/** @param {Match} s @param {Memory} m @param {Pending} pending
+ * @param {number} t @param {Card|null} [simultaneous] */
+function recall(s, m, pending, t, simultaneous) {
+  const original = pending.decision
+  const cards = simultaneous && simultaneous.reason !== 'DOGSO'
+    ? [...original.cards, simultaneous] : original.cards
+  // B12 has already counted the foul only if advantage survived a prior tick.
+  return stop(s, m, { ...original, cards, t, reason: 'advantage recalled',
+    offenceReason: original.reason, ...(pending.tick < s.tick && { offenceTick: pending.tick }) })
+}
+
+/**
+ * C11 calls only after a goal wins its timing checks. A shot after the
+ * crossing cannot realize advantage, nor can a later foul replace it.
+ * @param {State} state @param {Decision} goal @param {FoulContext} ctx
+ * @returns {Decision|null}
+ */
+export function recallForGoal(state, goal, ctx) {
+  const s = /** @type {Match} */ (state)
+  const m = s.discipline
+  if (!m || s.phase !== 'live' || goal.type !== 'goal' || goal.shootout) return null
+  const t = goal.t ?? 1
+  const current = s.advantage
+  const prior = ctx.advantageAtStart
+  const sameTick = current?.tick === s.tick && current.t <= t + 1e-12
+  const pending = sameTick ? current : prior?.pending ?? current
+  if (!pending || pending.team === goal.team) return null
+  const elapsed = s.tick - pending.tick + t - pending.t
+  if (elapsed < -1e-12 || elapsed * ctx.dt >= WINDOW_SECONDS) return null
+  if (!sameTick && pending.shot) return null
+  if (ctx.touches.some(hit => hit.team === pending.team && SHOTS.has(hit.kind) &&
+      (!sameTick || hit.t >= pending.t) && hit.t <= t + 1e-12)) return null
+  if (!sameTick && prior) {
+    m.cards = prior.cards
+    delete m.submitted
+  }
+  delete ctx.advantageAtStart
+  return recall(s, m, pending, t)
 }
 
 /** @param {Match} s @param {Context} ctx @param {Memory} m */
@@ -147,7 +188,7 @@ function canContinue(s, m, foul, shot) {
  * C11 arbitrates the returned fraction against lines and offside.
  * Lifecycle applies the winning cards and emits the official events.
  * @param {State} state
- * @param {Context} ctx
+ * @param {FoulContext} ctx
  * @returns {Decision|null}
  */
 export function evaluateFouls(state, ctx) {
@@ -161,20 +202,23 @@ export function evaluateFouls(state, ctx) {
   const touches = ctx.touches.length > 1 ? [...ctx.touches].sort((a, b) => a.t - b.t) : ctx.touches
   const foul = firstOffence(s, ctx, m, touches)
   const pending = s.advantage
+  delete ctx.advantageAtStart
   if (pending) {
-    pending.shot ||= touches.some(t => t.team === pending.team && SHOTS.has(t.kind) &&
+    const shot = touches.some(t => t.team === pending.team && SHOTS.has(t.kind) &&
       (!foul || t.t < foul.decision.t))
     const expired = (s.tick - pending.tick - pending.t + 1) * ctx.dt >= WINDOW_SECONDS
+    // A crossing can precede this tick's shot, foul or expiry. Keep the prior
+    // call and queued sanctions only while C11 orders those events.
+    if (!pending.shot && (shot || foul || expired)) {
+      ctx.advantageAtStart = { pending: { ...pending }, cards: m.cards.slice() }
+    }
+    pending.shot ||= shot
     const lost = s.possession === 1 - pending.team || (expired && s.possession === null)
     if (!pending.shot && lost && (!foul || foul.decision.team !== pending.team)) {
       // The original restart stands. At the whistle only independent misconduct
       // survives, since the new challenge cannot deny an attack already stopped.
-      const original = pending.decision
       const simultaneous = foul?.decision.t === 0 ? foul.delayed : null
-      const cards = simultaneous && simultaneous.reason !== 'DOGSO'
-        ? [...original.cards, simultaneous] : original.cards
-      return stop(s, m, { ...original, cards, t: 0, reason: 'advantage recalled',
-        offenceReason: original.reason, offenceTick: pending.tick })
+      return recall(s, m, pending, 0, simultaneous)
     }
     if (expired || foul) played(s, m, pending)
     else return null

@@ -38,12 +38,21 @@ the integrated checkout at the reviewed commit. Review changes to assets
 and source directories against the packer's allowlist first. The ZIP
 contains the source and lockfile. npm supplies dependencies after extraction.
 
+Keep browser code and generated geometry in flat `.mjs` modules inside
+the listed runtime directories. When the MakeHuman geometry is present,
+the packer requires `athlete/anatomy.mjs`, `athlete/surface.mjs` and
+`athlete/MAKEHUMAN.md` together. It preserves the original provenance and
+listed license notices verbatim. Keep asset tools, private traces, caches
+and raw media outside the release. Review the export for embedded
+credentials before packaging. Filename filters cannot detect secrets in code.
+
 ```sh
 set -eu
 build=$(mktemp -d)
 mkdir "$build/source" "$build/clean"
 git archive HEAD | tar -xf - -C "$build/source"
 cd "$build/source"
+python3 -B distribution/test_package.py
 python3 distribution/package.py "$build/FIFOS.zip"
 python3 distribution/package.py "$build/repeat.zip"
 cmp "$build/FIFOS.zip" "$build/repeat.zip"
@@ -66,7 +75,9 @@ env -u DISPLAY FIFOS_RELEASE_URL=http://127.0.0.1:7315 node --test tests/D05.tes
 
 Require all six checks with zero skips. They check the locked dependency
 notices and squads, a live two-seat server match and the shared browser
-lobby journey. Three additional checks each start two independent Chromium
+lobby journey. The browser test compares served visual modules with the
+source export and checks that private and tool paths return HTTP 404.
+Three additional checks each start two independent Chromium
 processes at 1280 × 720. The driver holds D for home and A for away
 while sending the following keys.
 

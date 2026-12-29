@@ -2503,3 +2503,47 @@ test('a low central parry lets the rebound-side palm open on an outfield rig',()
     } finally {m.dispose()}
   }
 })
+
+test('keeper carries a high catch into a running throw without a wrist reset',async t=>{
+  const {matchFactory}=await import('../sim-qa/match.mjs')
+  const {place,launch,xyz,xy}=await import('../sim-qa/support.mjs')
+  const make=await matchFactory(20260064)
+  const {s,teams,tick}=make()
+  const p=place(teams[1].find(q=>q.position==='GK'),51,0)
+  s.selected[0]=place(teams[0].find(q=>q.id==='CBA-orl'),35,0).id
+  launch(s,xyz(35.55,.11,.13))
+  const views=[[30,0],[30,1],[60],[120]].map(([hz,phase])=>{
+    const m=modelFor(p), meshes=surfaces(m.root)
+    t.after(()=>m.dispose())
+    return {hz,phase,m,gaps:meshes.map(gloveSurface),motions:meshes.map(gloveProbe)}
+  })
+  let peak=0, impact=0, overlap=0
+  for (let i=1;i<=136;i++) {
+    tick(i===1 ? {action:'chip',edge:'release',held:.45,aim:xy(1,1.5/16)} : undefined,
+      i<=97 ? undefined : {move:xy(0,1),sprint:true,
+        ...(i===109 ? {action:'pass',edge:'release',held:.3,aim:xy(-1,0)} : {})})
+    if (i===97) assert.equal(s.lastTouch.kind,'catch')
+    if (i===109) {
+      assert.equal(s.lastTouch.kind,'throw')
+      assert.equal(s.lastTouch.tick,i)
+    }
+    for (const {hz,phase,m,gaps,motions} of views) {
+      if (hz===30 && i%2!==phase) continue
+      const replay=hz===120
+      m.draw(s,hz,{tickFraction:1,replay})
+      if (i<106) continue
+      for (const measure of motions) peak=Math.max(peak,measure(i))
+      if (i<109) continue
+      for (const gap of gaps) overlap=Math.max(overlap,-gap(vector().copy(s.ball.pos)))
+      if (i===109) {
+        const pos=s.lastTouch.pos
+        m.draw({...s,ball:{...s.ball,pos}},hz,{tickFraction:s.lastTouch.t,replay})
+        for (const gap of gaps) impact=Math.max(impact,Math.abs(gap(vector().copy(pos))))
+        m.draw(s,hz,{tickFraction:1,replay})
+      }
+    }
+  }
+  t.diagnostic('Peak mm for glove travel/tick, release error and overlap '+
+    [peak,impact,overlap].map(v=>(v*1000).toFixed(2)))
+  assert.ok(peak<.26 && impact<.025 && overlap<.01)
+})

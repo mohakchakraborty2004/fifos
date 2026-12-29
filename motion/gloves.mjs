@@ -29,7 +29,7 @@ export function createGloves(THREE, root, joints) {
   let commitment = 0, flight = 0, travel = 0, struck = 0, recovery = 0
   const plant = new THREE.Vector3()
   let support, push, planted, stepping, launchWeight, launchFlight
-  const pose = { restore, withdraw, brace, aim, track, launch, fold, lift:0, hinge:0, flight:0, lean: 0, roll: 0, drop: 0 }
+  const pose = { restore, withdraw, open, brace, aim, track, launch, fold, lift:0, hinge:0, flight:0, lean: 0, roll: 0, drop: 0 }
 
   function track(p, point, yaw, held, save, throwing, age, blend, ball, tick, fraction, dt, stopped, choice, landing) {
     const g = p.keeper
@@ -49,7 +49,7 @@ export function createGloves(THREE, root, joints) {
     }
     const prepare=g?.mode==='reach' && g.target && !g.penaltySide && !save && !held
     const block=save && g?.mode==='reach' && !held && point.y<.28 && !g.penaltySide
-    gathering=(held || prepare || block) && !g?.penaltySide
+    gathering=(held || prepare || block || (throwing && !!g)) && !g?.penaltySide
     const chosen = !stopped && !landing && g?.penaltySide
     const elapsed = driving && Number.isFinite(g.dive) ? .48-g.dive : 0
     stepping = choice
@@ -92,8 +92,11 @@ export function createGloves(THREE, root, joints) {
       if (held) glove.copy(ball)
       else if (throwing) {
         glove.copy(point)
-        glove.x += sin(yaw) * .31 * throwing
-        glove.z += cos(yaw) * .31 * throwing
+        // Keep the hold's elbow pole and grip on release. Extend from
+        // the accepted point over the first part of the follow-through.
+        const extent = .31 * throwing * (gathering ? smooth((age-1/60)/.052) : 1)
+        glove.x += sin(yaw) * extent
+        glove.z += cos(yaw) * extent
       } else if (p.keeper?.hand) glove.copy(p.keeper.hand).add(root.position)
       else glove.copy(point)
       previous.copy(paired)
@@ -189,13 +192,58 @@ export function createGloves(THREE, root, joints) {
     return hands
   }
 
-  // Yield only on low parries. Keep the impact orientation for
+  // Keep the impact orientation for
   // same-tick retries and the following IK solve, including replay seeks.
   const impactRotation = new THREE.Quaternion()
   let yielding
   function restore() {
     if (yielding) yielding.quaternion.copy(impactRotation)
     yielding = undefined
+  }
+
+  // For a sideways release open the guiding palm out of the throw lane.
+  // Choose the shortest clear arc at one ball diameter along the observed
+  // direction, then travel it at bounded speed from the original pose.
+  const exit = new THREE.Vector3()
+  function open(point,ball,elapsed) {
+    if (!gathering) return
+    const yaw = root.rotation.y
+    lead.subVectors(ball,point).normalize()
+    const lateral = lead.x*cos(yaw)-lead.z*sin(yaw)
+    if (!lateral) return
+    const side = lateral > 0 ? 'left' : 'right'
+    const arm = joints[side+'Arm'], hand = joints[side+'Hand']
+    exit.copy(point).addScaledVector(lead,.22)
+    hand.localToWorld(palm.set(0,-height*.046,0))
+    if (palm.distanceTo(exit) > .24) return
+    arm.getWorldPosition(elbow)
+    axis.subVectors(palm,elbow).normalize()
+    direction.crossVectors(axis,down).normalize()
+    if (!direction.lengthSq()) return
+    lead.crossVectors(direction,axis)
+    hand.getWorldQuaternion(inverse).invert()
+    hand.getWorldPosition(residual)
+    const points = pads[side] ??= pad(side,lateral>0 ? 1 : -1)
+    // Test the current pose and three rings of eight shoulder rotations
+    // against the rigid pads. Prefer a small downward opening in a tie.
+    let best=-Infinity, angle=0, arc=0
+    for (let i=0;i<=24;i++) {
+      const a = (i-1)*Math.PI/4
+      const delta = Math.ceil(i/8)*.32/3
+      local.copy(direction).multiplyScalar(cos(a)).addScaledVector(lead,-sin(a))
+      q.setFromAxisAngle(local,-delta)
+      ballCentre.subVectors(exit,elbow).applyQuaternion(q).add(elbow)
+      ballCentre.sub(residual).applyQuaternion(inverse)
+      let gap = Infinity
+      for (const pt of points) gap = Math.min(gap,pt.distanceToSquared(ballCentre))
+      const score = Math.min(.119,Math.sqrt(gap))-.015*delta-(i ? .001*(1-cos(a)) : 0)
+      if (!i && score>=.116) return
+      if (score>best) { best=score; angle=a; arc=delta }
+    }
+    if (!arc) return
+    local.copy(direction).multiplyScalar(cos(angle)).addScaledVector(lead,-sin(angle))
+    q.setFromAxisAngle(local,arc)
+    swing(arm,Math.min(arc,20*elapsed))
   }
 
   function withdraw(point,ball,elapsed) {
@@ -218,11 +266,15 @@ export function createGloves(THREE, root, joints) {
     displacement.clampLength(0,7.5*elapsed)
     direction.copy(axis).add(displacement)
     q.setFromUnitVectors(axis.normalize(),direction.normalize())
+    swing(arm,13*elapsed)
+  }
+
+  function swing(arm,angle) {
     yielding = arm
     impactRotation.copy(arm.quaternion)
     arm.parent.getWorldQuaternion(inverse)
     q.multiply(inverse).premultiply(inverse.invert()).multiply(impactRotation)
-    arm.quaternion.rotateTowards(q,13*elapsed)
+    arm.quaternion.rotateTowards(q,angle)
   }
 
   function brace(leg) {

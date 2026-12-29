@@ -243,8 +243,16 @@ function createSolver(THREE, { root, joints }) {
         // rebound. Keep the prior approach up to the accepted collision.
         if (s.lastTouch?.tick > frame.tick && s.lastTouch.tick <= s.tick) {
           frame.ball = incoming
+          // During a gather held velocity is zero. Keep the grip while
+          // filling a skipped frame before the confirmed release.
+          const release = previous.held && s.lastTouch.kind === 'throw' &&
+            s.lastTouch.playerId === p.id && s.lastTouch.pos
+          incoming.heldBy = release ? p.id : null
           for (const axis of ['x','y','z']) {
-            incoming.pos[axis] = previous.ball[axis] + incoming.vel[axis] * (frame.tick-first) / HZ
+            const from = previous.ball[axis]
+            incoming.pos[axis] = release
+              ? from + (release[axis]-from)*(frame.tick-first)/Math.max(1,s.lastTouch.tick-first-1+(s.lastTouch.t ?? 1))
+              : from + incoming.vel[axis] * (frame.tick-first) / HZ
           }
         } else frame.ball = s.ball
         const heading = startYaw + f * wrap(yawGoal - startYaw)
@@ -261,6 +269,7 @@ function createSolver(THREE, { root, joints }) {
         sample(between, frame, heading, false, undefined, advance)
       }
     }
+    previous.held = s.ball.heldBy === p.id
     previous.ball ??= {}
     Object.assign(previous.ball, s.ball.pos)
     Object.assign(incoming.vel, s.ball.vel)
@@ -274,10 +283,12 @@ function createSolver(THREE, { root, joints }) {
     previous.balance = p.balance
     previous.recovery = p.recovery
     sample(p, s, yawGoal, reset, tickFraction, advance)
-    if (contact?.kind === 'save' && contact.tick === s.tick && !s.ball.heldBy &&
-        s.lastTouch?.kind === 'parry' && s.lastTouch.playerId === p.id && s.lastTouch.tick === s.tick &&
-        Number.isFinite(tickFraction) && tickFraction > contact.fraction && tickFraction <= 1) {
-      gloves.withdraw(point,s.ball.pos,(tickFraction-contact.fraction)/HZ)
+    const touch = s.lastTouch
+    if (touch?.playerId === p.id && touch.tick === s.tick && contact?.tick === s.tick &&
+        !s.ball.heldBy && Number.isFinite(tickFraction) && tickFraction > contact.fraction && tickFraction <= 1) {
+      const elapsed = (tickFraction-contact.fraction)/HZ
+      if (touch.kind === 'parry') gloves.withdraw(point,s.ball.pos,elapsed)
+      if (touch.kind === 'throw') gloves.open(point,s.ball.pos,elapsed)
     }
   }
 

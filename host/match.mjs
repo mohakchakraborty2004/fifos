@@ -156,13 +156,17 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
       if (!paused) replicate(true)
     },
     forfeit(winner) {
+      if (state.phase === 'fulltime') return
       stop()
       state.phase = 'fulltime'
       state.winner = winner
       state.endReason = 'forfeit'
       state.restart = null
-      state.events.push({ id: state.matchId + ':forfeit', tick: state.tick,
+      // Match the simulation's event counter and rolling history outside step().
+      const suffix = Number.isSafeInteger(state.eventSeq) ? ++state.eventSeq : 'forfeit'
+      state.events.push({ id: state.matchId + ':' + suffix, tick: state.tick,
         type: 'fulltime', team: winner, winner, reason: 'forfeit' })
+      if (state.events.length > 64) state.events.shift()
       events()
       replicate(true)
       changed('fulltime')

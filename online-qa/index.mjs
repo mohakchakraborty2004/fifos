@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { openClient, until } from './client.mjs'
-import { play, kickOff } from './play.mjs'
+import { play, kickOff, watchSave } from './play.mjs'
 export { testLobby } from './lobby.mjs'
 export { measureSimulation, playwrightTransport } from './client.mjs'
 
@@ -9,6 +9,7 @@ export { measureSimulation, playwrightTransport } from './client.mjs'
  * @typedef {object} Options
  * @property {string} url Loopback HTTP origin of the integrated test server
  * @property {number} [rtt] Simulated round trip in ms
+ * @property {boolean} [manual] Two active manual-aim drivers, 120-second halves
  * @property {boolean} [power] Try a shielded power shot at kickoff
  * @property {boolean} [skipReplay] Vote to skip the first goal replay
  * @property {Function} [transport] Independent connection factory
@@ -284,13 +285,37 @@ async function recover(open, peers) {
   if (guest.revision !== undefined) {
     assert.ok(resumed.revision > guest.revision, 'resume lost the seat revision')
   }
-  resumed.seq = Math.max(guest.seq, resumed.ack)
+  // A reloaded tab has only the snapshot. Its ack can lag behind inputs
+  // accepted into the old socket's queue and cleared on disconnect.
+  const { inputSeq, ack } = resumed
+  assert.ok(Number.isSafeInteger(inputSeq) && inputSeq >= ack, 'missing resume sequence')
+  resumed.seq = inputSeq
   peers[1] = resumed
   await until(peers, 'resume shared tick', () => [...resumed.frames.keys()].some(t => home.frames.has(t)))
   compare(peers)
   await reject(open, 'resume', { token: guest.token }, 'INVALID_TOKEN')
   const input = resumed.command({ move: { x: -1, z: 0 } })
   await until(peers, 'control after recovery', () => resumed.ack >= input.seq)
+  assert.deepEqual(resumed.errors, [], 'first input after recovery rejected')
+  return { inputSeq, ack, first: input.seq, accepted: resumed.ack }
+}
+
+/** Drop a queued input sequence and resume on a fresh socket.
+ * @param {Options} options */
+export function testReload(options) {
+  return session(options, async open => {
+    const peers = await start(open, 15)
+    await kickOff(peers)
+    const guest = peers[1]
+    for (const edge of ['press', 'hold', 'release']) {
+      guest.command({ action: 'tackle', edge, held: edge === 'press' ? 0 : 1 / 60 })
+    }
+    await Promise.resolve() // dispatch the three messages before the close frame
+    const result = await recover(open, peers)
+    assert.equal(result.inputSeq, guest.seq, 'lost the last accepted sequence')
+    await leave(peers)
+    return result
+  })
 }
 
 /** Verify the real wall clock deadline and exercise the survivor's forfeit.
@@ -355,11 +380,11 @@ async function rematch(peers, oldCommand) {
  * @param {Options} options */
 export function testJourney(options) {
   return session(options, async open => {
-    const peers = await start(open, 15)
+    const peers = await start(open, options.manual ? 120 : 15)
     const evidence = { rttMs: options.rtt ?? 0, matchId: peers[0].load.matchId, seed: peers[0].load.seed }
     try {
       const reconnect = options.rtt ? null : () => recover(open, peers)
-      const { oldCommand, verify } = await play(peers, compare, evidence, reconnect, options.skipReplay, options.power)
+      const { oldCommand, verify } = await play(peers, compare, evidence, reconnect, options.skipReplay, options.power, options.manual)
       evidence.clients = peers.map(p => p.report())
       Object.assign(evidence, await rematch(peers, oldCommand))
       await leave(peers)
@@ -367,6 +392,27 @@ export function testJourney(options) {
       return evidence
     } finally {
       evidence.clients ??= peers.map(p => p.report())
+      options.log?.(evidence)
+    }
+  })
+}
+
+/** @param {Options} options */
+export function testOpenPlay(options) {
+  return testJourney({ ...options, manual: true })
+}
+
+/** @param {Options} options */
+export function testSave(options) {
+  return session(options, async open => {
+    const peers = await start(open, 15)
+    const { matchId, seed } = peers[0].load
+    const evidence = { matchId, seed }
+    try {
+      await watchSave(peers, compare, evidence)
+      await leave(peers)
+      return evidence
+    } finally {
       options.log?.(evidence)
     }
   })

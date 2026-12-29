@@ -19,8 +19,11 @@ command under `xvfb-run -a` so WebGL can initialize before the app connects.
 If Playwright manages Chromium, omit FIFOS_QA_CHROMIUM. With no QA URL the
 suite skips every integration test. A missing host at a configured URL fails.
 For targeted runs use e.g. `node --test --test-name-pattern='rooms|journey' tests/D01.test.mjs`.
-Other patterns include `timeout`, `network`, `100 ms` and `Playwright`.
-Allow several minutes for full matches, the 45-second grace and browser starts.
+Other patterns include `save`, `reload`, `timeout`, `network`, `100 ms` and `Playwright`.
+Allow about five minutes per open-play match. The full suite runs five of
+these, two UI scenarios, a 45-second grace period and shorter room tests.
+Each profile plays one match to completion plus the start of its rematch.
+Keep the diagnostic output from every run, including scoreless matches.
 
 - `testRooms({url})` races two guests and checks refusal, leave and expiry.
 - `testLoading({url,createSync})` withholds one load acknowledgement for the
@@ -33,19 +36,46 @@ Allow several minutes for full matches, the 45-second grace and browser starts.
 - `testTimeout({url})` keeps the standard six-minute halves so grace expires
   before full time. The survivor claims a forfeit after the server offers it.
   The winner comes from the full-time event, independent of goals scored.
-- `testJourney({url, log, transport, createSync, rtt, skipReplay, power})` uses
-  15-second halves. Only url is required. The driver sends real commands from
-  both clients. At first load and rematch it compares 60 samples through tick
-  180, checking the frozen match clock, player positions and kickoff restart.
-  The home side charges a curling kickoff shot for 0.9 seconds. The away
-  side covers the flank and calls its keeper out. A deflection can beat the
-  dive. To try the alternate power shot set `FIFOS_QA_POWER=1`. The home
-  side holds shield, moves toward +Z and charges for 0.85 seconds with
-  aim proportional to (1, 0.20800395216). Both sides then chase possession and aim open-play shots at the far
-  post. A blocked or saved shot can produce a scoreless run on a healthy
-  server. Inspect `shot.path` (ball XYZ and keeper XZ), `shot.contacts`,
-  `openPlayAttempts` and `openPlayShots` to distinguish these outcomes.
-  It cannot set scores or arrange player positions. A run missing
+- `testReload({url})` closes a live guest socket after sending three
+  consecutive action edges. The new connection initializes its first input
+  from the snapshot's `inputSeq`. The processed `ack` may be lower if the
+  disconnect discarded queued actions.
+- `testSave({url,log})` isolates the long kickoff strike. Home moves +Z,
+  holds shield and charges power for 0.85 s, aiming parallel to
+  (1, 0.20800395216). Away covers the flank and calls its keeper out.
+  Both sockets must see the same kick and subsequent save with an official
+  save credit and a score of 0–0. A goal or miss fails this check.
+- `testOpenPlay({url,log,transport,createSync,rtt,skipReplay})` is the
+  default journey, network and Chromium protocol test. Only url is required.
+  Each side plays 120-second halves with its own client and a 60 Hz
+  manual-aim driver. At first load and rematch the test compares 60 samples
+  through tick 180, checking the frozen match clock, positions and restart.
+
+  Both players loft the kickoff forward (0.69 s), sprint to intercept, look
+  for space and play through balls or cutbacks. After releasing either,
+  the passer can request a switch if control has yet to transfer. In defense
+  each side presses for tackles and calls a keeper rush near its box. The
+  driver extrapolates from its own received positions and velocities over
+  the configured RTT. A central approach inside the last 23.5 m prompts a
+  power shot aimed roughly 2.8 m off center, away from the keeper, adjusted
+  for lateral drift. Charge time is 0.24 s on approach or 0.10 s in close.
+  A rushing keeper can prompt a 0.40 s chip.
+
+  A qualifying goal needs a manual open-play release preceded by a press
+  and hold. The last kick before the goal must match that release by side,
+  player, action and tick window, with no intervening restart. The release sequence cannot
+  exceed the ack on the shooting seat's first frame containing that kick. The JSON
+  diagnostics include `presses` by side, `openPlayAttempts`, confirmed
+  `openPlayShots` with release controls and subsequent contact, and
+  `goals[].finish` for qualifying goals. Inspect `shot.path` (ball XYZ and
+  keeper XZ) and `shot.contacts` for the first shot.
+- `testJourney({url,log,transport,createSync,rtt,skipReplay,power})` retains
+  the earlier 15-second-half diagnostic. Set `FIFOS_QA_LEGACY=1` to run it
+  with a curling kickoff or add `FIFOS_QA_POWER=1` for a shielded kickoff
+  shot. A saved or blocked strike can leave this short match scoreless.
+
+  Both journeys use ordinary inputs and server-selected seeds.
+  Neither can set scores or arrange player positions. A run missing
   a pair of tackle outcomes, a goal, or nonempty statistics for both sides
   fails its coverage check even if rematch worked. Official goals must match
   the final score. The team responsible for each observed shot, pass and
@@ -86,7 +116,9 @@ Frames that become due together are delivered as a burst. There is no
 post-loss pacing or modification of the host limiter.
 The traffic summary compares peak command creation and dispatch over one
 second and reports the largest group dispatched in a single 60 Hz interval,
-including relative send times and any server queue or rate errors. This is
+including relative send times and any server queue or rate errors.
+`errorCounts` covers the connection through full time. `errors` lists the
+last five codes on that connection. This is
 application-level impairment. It does not measure TCP packet loss, WAN
 reachability, separate hardware or public hosting.
 

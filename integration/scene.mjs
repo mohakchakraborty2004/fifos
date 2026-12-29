@@ -78,8 +78,7 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     submitted = 0
     return now >= nextFrame
   }
-  function draw(s,dt,seat,replayActive = false) {
-    const options = replayActive ? replayOptions : undefined
+  function updateModels(s,dt,options) {
     prepare(s.clubs)
     if (s.players.length) surface ??= kitSurface(THREE)
     for (const id of models.keys()) if (!s.players.some(p => p.id === id && !p.red)) remove(id)
@@ -89,6 +88,16 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
       models.get(p.id).motion.update(p,s,dt,options)
     }
     ball.update(s,dt,options)
+  }
+
+  // C16 keys its confirmed-frame cursor by this closure. Replacement scenes
+  // have empty histories and need their own cursor, including on a rewind.
+  function advanceReplay(s,dt) {
+    if (!disposed) updateModels(s,dt,replayOptions)
+  }
+
+  function draw(s,dt,seat,replayActive = false) {
+    updateModels(s,dt,replayActive ? replayOptions : undefined)
     broadcast.update(s,dt,seat)
     const close = replayActive && replayAngle === 'pitchside' && !reducedMotion
     if (close) {
@@ -141,5 +150,5 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     renderer.forceContextLoss()
   }
   resize()
-  return {quality,ready,draw,forward,project,resize,configure,dispose}
+  return {quality,ready,draw,advanceReplay,forward,project,resize,configure,dispose}
 }

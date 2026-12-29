@@ -460,3 +460,105 @@ test('bounds history by simulation time and isolates rematches and disposal', ()
   viewer.skip()
   assert.equal(viewer.sample(150), null)
 })
+
+test('a stalled renderer advances only retained poses before the visible target', () => {
+  const viewer = createReplay({ seat: 0, send: assert.fail })
+  const frames = goalSequence()
+  for (const frame of frames) viewer.record(frame)
+  const steps = []
+  function advance(frame, dt) {
+    steps.push([structuredClone(frame), dt])
+    frame.players[0].pos.x = 999
+    frame.ball.vel.x = 999
+    frame.events.length = 0
+  }
+  assert.deepEqual(viewer.sample(0, advance), frames[0])
+  assert.deepEqual(viewer.sample(200, advance), frames[3])
+  // Tick 606 was never confirmed. The rebound follows the actual six-tick gap.
+  assert.deepEqual(steps, [[frames[1], 3 / 60], [frames[2], 6 / 60]])
+  for (const time of [200, 50, 150, 200]) {
+    const expected = frames.find(f => f.tick === 600 + time * .06)
+    assert.deepEqual(viewer.sample(time, advance), expected)
+  }
+  assert.equal(steps.length, 2)
+  // Replacing a scene loses its pose caches. Only the new scene needs the prefix.
+  const fresh = []
+  assert.deepEqual(viewer.sample(200, frame => fresh.push(frame)), frames[3])
+  assert.deepEqual(fresh, frames.slice(0, 3))
+  assert.deepEqual(viewer.sample(200, advance), frames[3])
+  assert.equal(steps.length, 2)
+})
+
+test('the 204 to 264 stall solves 19 missing samples once and leaves the deadline unchanged', () => {
+  for (const seat of [0, 1]) {
+    const viewer = createReplay({ seat, send: assert.fail })
+    const missed = []
+    const advance = s => missed.push(s.tick)
+    const ticks = []
+    for (let tick = 33; tick <= 180; tick += 3) ticks.push(tick)
+    ticks.push(181)
+    for (const tick of ticks) viewer.record(state(tick, tick === 181 ? 'goal' : 'live'))
+    const time = tick => (tick - 33 - Math.min(118, tick - 33) / 2) * 1000 / 60
+    for (const tick of ticks) assert.equal(viewer.sample(time(tick), advance).tick, tick)
+    for (let tick = 183; tick <= 204; tick += 3) {
+      viewer.record(state(tick, 'goal'))
+      assert.equal(viewer.sample(time(tick), advance).tick, tick)
+    }
+    assert.deepEqual(missed, [])
+    for (let tick = 207; tick <= 354; tick += 3) viewer.record(state(tick, 'goal'))
+    assert.equal(viewer.sample(2867, advance).tick, 264)
+    for (const tick of [180, 165, 168, 171, 264]) assert.equal(viewer.sample(time(tick), advance).tick, tick)
+    assert.equal(viewer.sample(time(268), advance), null)
+    assert.equal(viewer.sample(0, advance), null)
+    assert.deepEqual(missed, Array.from({ length: 19 }, (_, i) => 207 + 3 * i))
+  }
+})
+
+test('a full 60 Hz clip bounds pose work and never advances after skip, restart or expiry', () => {
+  const messages = []
+  const viewer = createReplay({ seat: 1, send: m => messages.push(m) })
+  const missed = []
+  const advance = s => missed.push(s.tick)
+  for (const match of ['skip', 'restart', 'expired', 'dense']) {
+    for (let t = 0; t <= 330; t++) viewer.record(state(t, t < 150 ? 'live' : 'goal', match))
+    assert.equal(viewer.sample(0, advance).tick, 0)
+    if (match === 'skip') viewer.skip()
+    if (match === 'restart') viewer.record(state(331, 'kickoff', match))
+    if (match === 'expired') assert.equal(viewer.sample(2950, advance), null)
+    const frame = viewer.sample(2900, advance)
+    if (match !== 'dense') {
+      assert.equal(frame, null)
+      assert.deepEqual(missed, [])
+    } else {
+      assert.equal(frame.tick, 234)
+      assert.deepEqual(missed, Array.from({ length: 233 }, (_, i) => i + 1))
+    }
+  }
+  assert.deepEqual(messages, [{v:1, type:'skip'}])
+})
+
+test('30 and 60 fps preserve the visible cadence and solve the same confirmed timeline', () => {
+  for (const fps of [30, 60]) {
+    const viewer = createReplay({ seat: 0, send: assert.fail })
+    const retained = []
+    for (let tick = 33; tick <= 264; tick += 3) {
+      if (tick === 183) retained.push(state(181, 'goal'))
+      retained.push(state(tick, tick < 181 ? 'live' : 'goal'))
+    }
+    for (const s of retained) viewer.record(s)
+    const solved = []
+    const advance = s => solved.push(s.tick)
+    let visible = 0
+    for (let i = 0; i < fps * 176 / 60; i++) {
+      const ms = i * 1000 / fps
+      const frame = viewer.sample(ms, advance)
+      const elapsed = ms * 60 / 1000
+      const due = 33 + elapsed + Math.min(elapsed, 59)
+      assert.equal(frame.tick, retained.findLast(s => s.tick <= due + 1e-9).tick)
+      if (solved.at(-1) !== frame.tick) solved.push(frame.tick)
+      visible++
+    }
+    assert.equal(visible, fps === 30 ? 88 : 176)
+    assert.deepEqual(solved, retained.map(s => s.tick))
+  }
+})

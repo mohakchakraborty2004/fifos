@@ -384,7 +384,7 @@ function render(force = false) {
       return
     }
   }
-  const replayFrame = replay.sample(now)
+  const replayFrame = replay.sample(now,scene.advanceReplay)
   const frame = replayFrame ?? sync?.sample(now) ?? latest
   if (!replayFrame && document.activeElement === element('skip')) focusField()
   element('skip').hidden = !replayFrame

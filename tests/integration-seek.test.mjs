@@ -115,3 +115,107 @@ test('repeating 180 to 165 preserves confirmed poses and live ball rotation',asy
   assert.ok(gap<1e-6,'revisited limb displacement '+gap+' m')
   assert.ok(angle<1e-6,'live ball rotation error '+angle+' rad')
 })
+
+const url = process.env.FIFOS_QA_URL
+test('a deferred replay advances all 22 poses and panel spin without hidden draws', {
+  skip:!url && 'Requires the loopback FIFOS_QA_URL',timeout:60000
+},async t=>{
+  assert.ok(['127.0.0.1','localhost','[::1]'].includes(new URL(url).hostname))
+  const {chromium} = await import('playwright')
+  const browser = await chromium.launch({executablePath:process.env.FIFOS_QA_CHROMIUM,
+    args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']})
+  t.after(()=>browser.close())
+  const page = await browser.newPage({viewport:{width:640,height:360}})
+  const errors = []
+  page.on('pageerror',error=>errors.push(error.message))
+  await page.route(url+'/',async route=>{
+    const response = await route.fetch()
+    await route.fulfill({response,body:(await response.text()).replace(/<script type="module".*?<\/script>/,'')})
+  })
+  await page.goto(url)
+  const frames = await recordMatch()
+  const result = await page.evaluate(async frames=>{
+    const {createScene} = await import('/integration/scene.mjs')
+    const {createReplay} = await import('/replay/index.mjs')
+    const {Vector3} = await import('three')
+    const original = JSON.stringify(frames)
+    const time = tick=>(tick-33-Math.min(tick-33,118)/2)*1000/60+.001
+    const make = ()=>{
+      const replay = createReplay({seat:0,send(){throw Error('unexpected replay message')}})
+      for (const s of frames) replay.record(s)
+      return replay
+    }
+    function scene() {
+      const canvas = document.createElement('canvas')
+      let modelMap,root,draws=0
+      const view = createScene(canvas,{quality:'low',onFrame({models,ball}){
+        modelMap = models
+        root = ball
+        draws++
+      }})
+      function read() {
+        const points = []
+        for (const {athlete} of modelMap.values()) {
+          for (const joint of Object.values(athlete.joints)) {
+            points.push(joint.getWorldPosition(new Vector3()))
+          }
+        }
+        return {points,q:root.quaternion.clone(),draws,count:modelMap.size}
+      }
+      return {view,read}
+    }
+    // Reference walk over every packet, including the phase transition.
+    const ref = scene()
+    for (const s of frames) {
+      if (s.tick<33) continue
+      if (s.tick<264) ref.view.advanceReplay(s,1/20)
+      else ref.view.draw(s,1/20,0,true)
+    }
+    const expected = ref.read()
+    ref.view.dispose()
+    const {view,read} = scene()
+    const advance = view.advanceReplay
+    const replay = make()
+    view.draw(replay.sample(0,advance),1/20,1,true)
+    view.draw(replay.sample(time(204),advance),1/20,1,true)
+    const target = replay.sample(time(264),advance)
+    const beforeDraws = read().draws
+    view.draw(target,1/20,1,true)
+    const actual = read()
+    const gap = Math.max(...actual.points.map((p,i)=>p.distanceTo(expected.points[i])))
+    const angle = actual.q.angleTo(expected.q)
+    replay.dispose()
+    // A real second clip starts after a live frame. Include C16's detached
+    // copies and the full 22-player motion path in the timed intervals.
+    const samples = []
+    for (let i=0;i<8;i++) {
+      const clip = make()
+      const start = clip.sample(0,advance)
+      view.draw(start,1/20,1,false)
+      advance(start,1/60)
+      const cost = tick=>{
+        const begin = performance.now()
+        const frame = clip.sample(time(tick),advance)
+        const took = performance.now()-begin
+        advance(frame,1/20)
+        return took
+      }
+      const fast = cost(153)
+      cost(204)
+      const tail = cost(264)
+      samples.push({fast,tail})
+      clip.dispose()
+    }
+    view.dispose()
+    return {gap,angle,tick:target.tick,count:actual.count,beforeDraws,draws:actual.draws,
+      unchanged:original===JSON.stringify(frames),samples}
+  },[...frames.values()].filter(s=>s.tick<=264))
+  t.diagnostic(JSON.stringify(result))
+  assert.deepEqual(errors,[])
+  assert.equal(result.unchanged,true)
+  assert.equal(result.count,22)
+  assert.equal(result.tick,264)
+  assert.equal(result.beforeDraws,2)
+  assert.equal(result.draws,3)
+  assert.ok(result.gap<1e-6 && result.angle<1e-6)
+})

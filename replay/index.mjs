@@ -1,5 +1,6 @@
 /** @typedef {import('../contracts/index.mjs').State} State */
 /** @typedef {import('../contracts/index.mjs').Event} MatchEvent */
+/** @typedef {(frame: State, dt: number) => void} AdvanceReplay */
 
 const HZ = 60
 const LOOKBACK = 150
@@ -30,6 +31,9 @@ export function createReplay({ send, seat }) {
   const netHits = new Map()
   /** @type {Set<string>} */
   const retired = new Set()
+  // A replacement scene has empty pose caches, even during the same clip.
+  /** @type {WeakMap<AdvanceReplay, number>} */
+  let nextFrame = new WeakMap()
   let startMs = null
   let goalTick = 0
   let voted = false
@@ -139,15 +143,19 @@ export function createReplay({ send, seat }) {
       clip = history.slice()
     }
     startMs = null
+    nextFrame = new WeakMap()
   }
 
   /**
    * Hold the preceding snapshot across gaps. Never simulate a missing contact
    * or interpolate across a rebound. The caller owns the returned copy.
    * @param {number} nowMs Presentation time in ms. May seek within an active clip.
+   * @param {AdvanceReplay} [advance] Stable function per scene. Synchronously
+   * update only replay motion and ball rotation for missed confirmed frames.
+   * Draw the returned frame once as usual. Never send these samples to audio.
    * @returns {State|null}
    */
-  function sample(nowMs) {
+  function sample(nowMs, advance) {
     if (!clip || !Number.isFinite(nowMs)) return null
     // Compare presentation deadlines directly. Rounding elapsed time up can
     // expose the next frame's impact before its actual onset.
@@ -167,7 +175,21 @@ export function createReplay({ send, seat }) {
       clip = null
       return null
     }
-    return presentationCopy(clip.findLast(frame => timeAt(frame.tick) <= nowMs) ?? clip[0])
+    const target = Math.max(0, clip.findLastIndex(frame => timeAt(frame.tick) <= nowMs))
+    if (advance) {
+      // C06 and B02 retain solved poses across rewinds. Each confirmed frame
+      // needs at most one forward update per scene. A full clip spans at most
+      // LOOKBACK + TAIL + 1 distinct ticks, including the displayed target.
+      const frames = clip
+      const next = nextFrame.get(advance) ?? 0
+      for (let i = next; i < target; i++) {
+        const dt = i ? (frames[i].tick - frames[i - 1].tick) / HZ : 1 / HZ
+        advance(presentationCopy(frames[i]), dt)
+        if (clip !== frames) return null
+      }
+      if (target >= next) nextFrame.set(advance, target + 1)
+    }
+    return presentationCopy(clip[target])
   }
 
   function skip() {

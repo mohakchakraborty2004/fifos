@@ -114,18 +114,24 @@ export function movePlayer(p, c, ctx) {
   const vx = incoming.x * retained
   const vz = incoming.z * retained
 
-  // A hard cut back (>120 degrees) spends the entire step braking to a plant.
-  // For gentler cuts one acceleration budget covers both braking and steering,
-  // so higher speeds naturally require a wider turning circle.
+  // Blend steering into a braking plant around 120° (cosine -0.5). Widen
+  // the transition with stopping distance, up to a full sprint stop (~4 m).
+  // The width is in cosine units. A direct reversal still targets zero.
   const along = incoming.x * x + incoming.z * z
-  const plant = along < -0.5 * speed
-  const targetX = plant ? 0 : x * targetSpeed
-  const targetZ = plant ? 0 : z * targetSpeed
+  const brake = 9 + 2 * strength
+  let drive = 1
+  if (along < 0) {
+    const stopDistance = speed * speed / (2 * brake * footing)
+    const width = Math.max(0.01, Math.min(0.5, stopDistance / 8))
+    drive = smooth(clamp01(0.5 + (along / speed + 0.5) / width))
+  }
+  const targetX = x * targetSpeed * drive
+  const targetZ = z * targetSpeed * drive
   const dx = targetX - vx
   const dz = targetZ - vz
   const change = Math.hypot(dx, dz)
   const braking = along * targetSpeed < speed * speed * retained
-  const acceleration = braking ? 9 + 2 * strength : 5 + 3 * rating(attributes.acceleration)
+  const acceleration = braking ? brake : 5 + 3 * rating(attributes.acceleration)
   const step = acceleration * footing * support * dt
   if (along < 0 && speed * retained <= step) {
     // Even a small residual velocity must not flip sign in one tick.

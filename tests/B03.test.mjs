@@ -108,6 +108,40 @@ test('a sprinting right-angle cut carries momentum and costs balance', () => {
   assert.ok(p.vel.z > 8 && p.vel.x === 0)
 })
 
+test('nearby stick angles across 120° give nearby sprint cuts in both directions', () => {
+  const approach = advance(player(), sprint, 120)
+  const cut = degrees => {
+    const angle = degrees * Math.PI / 180
+    const c = { ...sprint, move: { x: Math.cos(angle), z: Math.sin(angle) } }
+    const p = advance(structuredClone(approach), c, 1)
+    assert.ok(p.vel.x < approach.vel.x && p.vel.z * degrees > 0)
+    return advance(p, c, 29)
+  }
+  for (const sign of [-1, 1]) {
+    const a = cut(sign * 119.99)
+    const b = cut(sign * 120.01)
+    assert.ok(Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z) < 0.002)
+    assert.ok(Math.hypot(a.vel.x - b.vel.x, a.vel.z - b.vel.z) < 0.005)
+    assert.ok(b.vel.x > 0 && b.pos.z * sign > 0.4 && b.balance < 1)
+  }
+})
+
+test('sprint steering fades into a full braking plant without shifting the abrupt cutoff', () => {
+  const approach = advance(player(), sprint, 120)
+  let prior
+  for (let tenths = 900; tenths <= 1800; tenths++) {
+    const angle = tenths * Math.PI / 1800
+    const move = { x: Math.cos(angle), z: Math.sin(angle) }
+    const p = advance(structuredClone(approach), { ...sprint, move }, 30)
+    if (prior) {
+      assert.ok(p.pos.z <= prior.pos.z + 1e-10)
+      assert.ok(prior.pos.z - p.pos.z < 0.015, 'lateral jump at ' + tenths / 10 + '°')
+    }
+    prior = p
+  }
+  assert.deepEqual(prior.vel, advance(approach, null, 30).vel)
+})
+
 test('shield and contain override sprint, allow lateral steps and retain aim', () => {
   for (const stance of [{ shield: true }, { action: 'contain' }]) {
     const c = { ...sprint, ...stance, move: lateral }

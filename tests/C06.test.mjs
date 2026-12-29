@@ -1355,3 +1355,30 @@ test('both 30 Hz phases preserve the loaded support and delayed turn contacts', 
     }
   }
 })
+
+test('turn release and incoming pass acquisition keep adjacent joints continuous', {
+  skip:!existsSync(new URL('../sim-qa/duel.mjs',import.meta.url))
+},async () => {
+  const {scanDuel} = await import('../sim-qa/duel.mjs')
+  for (const [route,centre] of [['outside',141],['fall',113]]) {
+    const {tracks} = await scanDuel(42,route,{phase:'both',rates:[30,60,120]})
+    for (const track of tracks) {
+      if (track.mode!=='live') continue
+      for (const frame of track.frames) {
+        if (Math.abs(frame.tick-centre)>1) continue
+        const step = frame.players[0].jointStep
+        const elapsed = frame.tick-step.from
+        const limit = route==='fall' ? .23 : .105
+        assert.ok(step.distanceMm<1000*elapsed*(limit+.08))
+        assert.ok(step.angleRad<.5*elapsed && step.hipVerticalMm<35*elapsed)
+        if (step.ankleMm!==undefined) assert.ok(step.ankleMm<1000*elapsed*limit)
+      }
+      if (route==='fall' && track.phase!=='odd') {
+        for (const level of ['close','broadcast']) {
+          const hit = track.players['CBA-orl'][level].contacts.find(c=>c.tick===114)
+          assert.ok(Math.abs(hit.impactGapMm)<10 && hit.pointMm<10)
+        }
+      }
+    }
+  }
+})

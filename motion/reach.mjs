@@ -87,7 +87,10 @@ export function createReach(THREE,legs) {
         }
       }
     }
-    const intercept = free && ahead>.72 && ahead<1.1 && a<.6 && spin*dir>3 &&
+    // Slow turning steps have time to follow the ball across the body.
+    // Leave fast inbound passes to the trajectory-based reception solver.
+    const tracking = free && hypot(forward,cross)<4
+    const intercept = tracking && ahead>.72 && ahead<1.1 && a<.6 && spin*dir>3 &&
       forward<0 && speed<2.5
     advance = clamp(advance+(intercept ? .2 : -.14),0,1)
     if (contact?.tick===s.tick) extendedYaw = undefined
@@ -95,12 +98,13 @@ export function createReach(THREE,legs) {
 
     // Close the step under the far hip while turning across a loose ball.
     // The leg solver captures this landing and holds it through the strike.
-    const facingBall = dir*spin>3 && ahead>.15 && ahead<1.12 && range<1.19
-    const pivoting = contact?.kind==='dribble' && s.possession===p.team &&
-      dir*spin < -4 && ahead<0 && range<.52 && speed<2 && age>.07
+    const facingBall = tracking && dir*spin>3 && ahead>.15 && ahead<1.12 && range<1.19
+    const pivoting = contact?.kind==='dribble' && dir*spin < -4 && ahead<0 &&
+      range<.65 && speed<2 && age>.07 && age<.4
     if (pivoting || wrapAround || (facingBall && speed<2.5 && s.possession==null && age>.4)) {
       const other = legs[Number(dir>0)]
-      const weight = pivoting ? smooth((age-.07)/.06) : wrapAround ? smooth(wide*1.6) : smooth((ahead-.15)/.35)
+      const weight = pivoting ? smooth((age-.07)/.06)*smooth((.4-age)/.12)*smooth((.65-range)/.18)
+        : wrapAround ? smooth(wide*1.6) : smooth((ahead-.15)/.35)
       const lead = spin*clamp(a*.12,0,.08)
       if (!pivoting && !wrapAround) {
         const heading = yaw+lead

@@ -580,17 +580,65 @@ function waitForPass(s,command) {
   assert.equal(s.lastTouch,null)
 }
 
-function releasePass(s,held) {
+function releasePass(s,held,seq=s.tick+1) {
+  const {team}=s.restart
   const ctx = frame(s)
-  input(s,ctx,'pass',{edge:'release',held})
+  input(s,ctx,'pass',{edge:'release',held,seq})
   executeRestart(s,ctx)
+  assert.equal(ctx.contacts.length,1)
   stepBall(s,ctx)
   assert.equal(confirmRestart(s,ctx),true)
   assert.equal(s.phase,'live')
-  assert.equal(s.lastRestart.team,0)
+  assert.equal(s.lastRestart.team,team)
   assert.equal(s.events.filter(e=>e.type==='kick').length,1)
   return Math.hypot(s.ball.vel.x,s.ball.vel.z)
 }
+
+// B05 coalesced holds 2–19, then rejected the release, neutral and next
+// press. Only accepted commands and host gap fills reach the controller.
+function interruptedPass(team) {
+  const s = state('kickoff',team)
+  s.tick = 205
+  waitForPass(s,{edge:'press',held:1/60,seq:1})
+  for (let i=0;i<9;i++) waitForPass(s,{action:'none',edge:'hold',held:0,seq:0})
+  assert.equal(s.restart.charge.held,1/60)
+  waitForPass(s,{edge:'hold',held:19/60,seq:19})
+  assert.equal(s.restart.charge.held,19/60)
+  return s
+}
+
+for (const team of [0,1]) {
+  test('seat '+team+' shorter hold replaces charge after rejected edges',()=>{
+    const s = interruptedPass(team)
+    waitForPass(s,{edge:'hold',held:2/60,seq:23})
+    assert.equal(s.restart.charge.held,2/60)
+    assert.equal(s.restart.charge.power,(2/60)/0.85)
+    waitForPass(s,{action:'none',edge:'hold',held:0,seq:0})
+    assert.equal(s.restart.charge.held,2/60)
+    assert.equal(releasePass(s,3/60,25),releasePass(state('kickoff',team),3/60))
+    assert.equal(s.lastTouch.tick,219)
+  })
+
+  test('seat '+team+' shorter release alone supplies its own duration',()=>{
+    const s = interruptedPass(team)
+    waitForPass(s,null)
+    waitForPass(s,{action:'none',edge:'hold',held:0,seq:0})
+    assert.equal(releasePass(s,3/60,25),releasePass(state('kickoff',team),3/60))
+  })
+}
+
+test('coalesced continuing holds keep elapsed time and wait for release',()=>{
+  const s = interruptedPass(0)
+  waitForPass(s,{edge:'hold',held:23/60,seq:23})
+  waitForPass(s,{action:'none',edge:'hold',held:0,seq:0})
+  assert.equal(s.restart.charge.held,23/60)
+  assert.equal(releasePass(s,0,25),releasePass(state('kickoff'),23/60))
+})
+
+test('an AI release uses its own power after a longer human hold',()=>{
+  const s = interruptedPass(0)
+  assert.equal(releasePass(s,0.12),releasePass(state('kickoff'),0.12))
+})
 
 for (const reset of ['neutral','cancel','fresh press']) {
   test('lost release followed by '+reset+' cannot inflate a new kickoff tap',()=>{

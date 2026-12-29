@@ -98,7 +98,11 @@ export function intent(s,r,sign,ctx) {
   const aim = direction(r,cmd,sign)
   if (cmd.action === 'run' && cmd.edge === 'press') startRun(s,r,aim)
   if (!strikes.has(cmd.action)) return null
-  const held = Math.max(cmd.held, r.charge?.action === cmd.action ? r.charge.held : 0)
+  // B04 reports elapsed time even on coalesced holds. A shorter sample
+  // can be the first evidence of a new press after rejected edges.
+  // Only an untimed release reuses the last matching charge.
+  const held = cmd.edge === 'release' && cmd.held === 0 && r.charge?.action === cmd.action
+    ? r.charge.held : cmd.held
   r.charge = {action:cmd.action,aim,held,power:power(held),
     curl:clamp(cmd.move.z*sign,-1,1)*(cmd.shield ? 55 : 28)}
   return cmd.edge === 'release' ? r.charge : null

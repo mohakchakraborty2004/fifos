@@ -207,9 +207,9 @@ export function evaluateFouls(state, ctx) {
   const pending = s.advantage
   delete ctx.advantageAtStart
   if (pending) {
-    const shot = touches.some(t => t.team === pending.team && SHOTS.has(t.kind) &&
-      (!foul || t.t < foul.decision.t))
     const expiresAt = WINDOW_SECONDS / ctx.dt - (s.tick - pending.tick) + pending.t
+    const shot = touches.some(t => t.team === pending.team && SHOTS.has(t.kind) &&
+      t.t <= expiresAt && (!foul || t.t < foul.decision.t))
     const expired = expiresAt <= 1
     // Control reported at tick end can come from a touch after the crossing
     // or even after the window closed. An existing loss still starts at t=0.
@@ -223,8 +223,10 @@ export function evaluateFouls(state, ctx) {
       ctx.advantageAtStart = { pending: { ...pending }, cards: m.cards.slice() }
     }
     pending.shot ||= shot
-    if (!pending.shot && lost && (!foul || foul.decision.team !== pending.team)) {
-      const lossT = s.possession === null ? Math.max(0, expiresAt) : takeover
+    const lossT = s.possession === null ? Math.max(0, expiresAt) : takeover
+    // A second foul against the beneficiary takes priority at or before the loss.
+    const fouledAgain = foul?.decision.team === pending.team && foul.decision.t <= lossT
+    if (!pending.shot && lost && !fouledAgain) {
       const t = Math.min(lossT, foul?.decision.t ?? 1)
       // The original restart stands. At the whistle only independent misconduct
       // survives, since the new challenge cannot deny an attack already stopped.

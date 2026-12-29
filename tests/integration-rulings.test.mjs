@@ -153,3 +153,85 @@ for (const team of [0,1]) for (const late of [false,true]) {
     }
   })
 }
+
+test('a later slide cannot displace the earlier loss of advantage on a goal crossing',async()=>{
+  const make = await matchFactory(42)
+  for (const order of ['none','before','after']) {
+    const {s,runner,marker,teams,tick} = make()
+    // Moving the second victim 8 cm changes the order of the slide and
+    // the dribble, without injecting any contacts or referee decisions.
+    for (const [p,x,z,speed=0] of [
+      [runner,51.79,-.47,2],[marker,32,5],[teams[0][7],33,5],[teams[1][2],49,5],
+      [teams[0][9],order==='before'?50.22:50.30,5],[teams[1][3],51.585,.17,5]
+    ]) {
+      place(p,x,z).facing = xy(1)
+      p.vel = xy(speed)
+    }
+    s.selected[1] = teams[1][2].id
+    s.nextSelected = [...s.selected]
+    launch(s,xyz(52.438,.11),xyz(3))
+    s.possession = 0
+    s.lastTouch = {team:0,playerId:runner.id,tick:0,t:0,kind:'dribble',
+      pos:{...s.ball.pos},save:false,deliberate:true}
+    const play = (action,sign=1) => tick({move:xy(.35)},action && {action,edge:'press',aim:xy(sign)})
+    play('switch',-1)
+    play('slide')
+    assert.equal(s.advantage.team,0)
+    const original = structuredClone(s.advantage.decision.restart)
+    assert.equal(original.kind,'direct')
+    assert.ok(Math.abs(original.pos.x-32.98622)<.00001)
+    play('switch')
+    play(order==='none'?undefined:'slide')
+    const second = s.events.find(e=>e.tick===4 && e.type==='tackle')
+    assert.equal(s.lastTouch.playerId,'VGR-rak')
+    assert.equal(s.lastTouch.kind,'dribble')
+    assert.ok(Math.abs(s.lastTouch.t-.34862)<.00001)
+    if (order==='none') assert.equal(second,undefined)
+    else assert.ok(order==='before'?second.t<s.lastTouch.t:second.t>s.lastTouch.t)
+    const restart = order==='before' ? {kind:'penalty',team:0,pos:xy(41.5)} : original
+    const cautions = order==='before' ? ['VGR-blu','VGR-yel'] : ['VGR-blu']
+    assert.deepEqual(s.score,[0,0],order)
+    assert.deepEqual(s.restart,restart)
+    assert.deepEqual(s.events.filter(e=>e.type==='whistle').map(e=>e.restart),[restart])
+    assert.ok(!s.events.some(e=>e.type==='goal'))
+    assert.deepEqual(s.events.filter(e=>e.type==='card').map(e=>e.playerId),cautions)
+    assert.deepEqual(s.personnel[1].cautions.map(c=>c.playerId),cautions)
+    assert.deepEqual(s.stats.map(p=>[p.goals,p.shots,p.fouls,p.yellowCards]),
+      [[0,0,0,0],[0,0,cautions.length,cautions.length]])
+  }
+})
+
+test('only a shot through the fractional advantage deadline can keep play live',async()=>{
+  const make = await matchFactory(42)
+  for (const when of [null,.39,.4,.41,.9]) {
+    const {s,runner,marker,context,adjudicate} = make()
+    s.possession = 0
+    const initial = context()
+    initial.evidence.push({type:'challenge',kind:'slide',playerId:marker.id,victimId:runner.id,
+      pos:xy(-20),t:.4,force:.35,reckless:true,speed:3,ballFirst:false})
+    adjudicate(initial)
+    const original = structuredClone(s.advantage.decision.restart)
+    s.possession = null
+    while (s.tick<120) adjudicate(context())
+    const final = context()
+    if (when!=null) {
+      s.lastTouch = {kind:'shot',team:0,playerId:runner.id,tick:s.tick,t:when,pos:{...s.ball.pos}}
+      final.touches.push(s.lastTouch)
+    }
+    const result = adjudicate(final)
+    assert.equal(s.tick,121)
+    assert.equal(s.advantage,null)
+    assert.equal(s.stats[1].fouls,1)
+    if (when!=null && when<=.4) {
+      assert.equal(s.phase,'live')
+      assert.equal(s.restart,null)
+      assert.ok(!s.events.some(e=>e.type==='whistle'))
+    } else {
+      assert.equal(result.t,.4)
+      assert.deepEqual(s.restart,original)
+      assert.deepEqual(s.events.filter(e=>e.type==='whistle').map(e=>e.restart),[original])
+      assert.deepEqual(s.events.filter(e=>e.type==='card').map(e=>e.playerId),[marker.id])
+      assert.equal(s.stats[1].yellowCards,1)
+    }
+  }
+})

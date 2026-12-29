@@ -831,6 +831,71 @@ test('outfield AI covers a disconnected side without taking over a neutral human
   assert.equal(s.lastRestart.kind,'goalKick')
 })
 
+function keeperTurn(s,command) {
+  const ctx = frame(s)
+  for (const p of s.players) {
+    if (p.team === s.restart.team && p.position !== 'GK') input(s,ctx,'none',{edge:'hold'},p.id)
+  }
+  if (command) input(s,ctx,command.action,command)
+  executeRestart(s,ctx)
+  assert.equal(executeRestart(s,ctx),null)
+  stepBall(s,ctx)
+  confirmRestart(s,ctx)
+  stepMatch(s,decide(s,ctx,null,evaluateFouls(s,ctx)),ctx)
+  return ctx.contacts
+}
+
+for (const team of [0,1]) {
+  test('late keeper disconnect on team '+team+' takes the goal kick once before expiry',()=>{
+    const pending = state('goalKick',team)
+    const idle = {action:'none',edge:'hold',held:0,seq:0}
+    keeperTurn(pending,idle)
+    pending.tick = 480
+    assert.deepEqual(keeperTurn(pending,idle),[])
+    assert.equal(pending.discipline.delay.start,481)
+    const id = pending.restart.takerId
+    for (const tick of [482,780,781]) {
+      const s = copy(pending)
+      s.tick = tick-1
+      const contacts = keeperTurn(s)
+      assert.equal(s.discipline.countdown,null)
+      assert.equal(s.discipline.delay,null)
+      if (tick===781) {
+        assert.deepEqual(contacts,[])
+        assert.equal(s.restart.kind,'corner')
+        assert.equal(s.restart.team,1-team)
+        assert.equal(s.lastTouch,null)
+      } else {
+        assert.equal(contacts.length,1)
+        assert.equal(s.lastTouch.playerId,id)
+        assert.equal(s.lastTouch.kind,'loft')
+        assert.equal(s.phase,'live')
+        assert.equal(s.restart,null)
+        assert.equal(executeRestart(s,frame(s)),null)
+        assert.equal(s.events.filter(e=>e.type==='kick').length,1)
+      }
+    }
+  })
+}
+
+test('a reconnected keeper keeps control through the delay signal and a sample gap',()=>{
+  const s = state('goalKick')
+  assert.deepEqual(keeperTurn(s),[])
+  s.tick = 60
+  const gap = {action:'none',edge:'hold',held:0,seq:0}
+  assert.deepEqual(keeperTurn(s,gap),[])
+  s.tick = 480
+  assert.deepEqual(keeperTurn(s,{action:'pass',edge:'press',held:0.1}),[])
+  assert.equal(s.discipline.delay.start,481)
+  assert.deepEqual(keeperTurn(s,gap),[])
+  assert.equal(s.restart.charge.held,0.1)
+  const contacts = keeperTurn(s,{action:'pass',edge:'release',held:0.2})
+  assert.equal(contacts.length,1)
+  assert.equal(s.lastTouch.kind,'pass')
+  assert.equal(s.phase,'live')
+  assert.equal(s.discipline.countdown,null)
+})
+
 test('the drop receiver cannot offer C04 a strike during the fall',()=>{
   const s = state('drop')
   for (let i=0;i<60 && s.restart;i++) {

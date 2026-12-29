@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { evaluateFouls, finalizeSanctions } from '../discipline/index.mjs'
+import { decide } from '../referee/index.mjs'
 import { createMatch, stepMatch, substitute, recordInjury, endGoalHold, PHASE_SECONDS } from '../match/index.mjs'
 
 const dt = 1 / 60
@@ -600,4 +602,139 @@ test('control audit includes release and period-ending samples and excludes dead
   const sample = n => n <= 40 ? 0 : n > 1660 ? 1 : null
   assert.deepEqual(auditControl(fixture(), sample),
     { controlled: [40, 140], unclaimed: 1620, share: [22, 78] })
+})
+
+// Exercise the real ruling pipeline. Each 15-second half advances by three
+// game seconds per tick. The added time must elapse before the card is due.
+function nearWhistle(period, remaining) {
+  const s = fixture({ halfSeconds: 15, knockout: period > 2 })
+  take(s)
+  s.period = period
+  if (period % 2 === 0) s.attack = [-1, 1]
+  s.possession = 0
+  s.added = 24
+  s.clock = (period > 2 ? 900 : 2700) + s.added - remaining * 3
+  return s
+}
+
+const reckless = (playerId = 'VGR1') => ({
+  type: 'challenge', kind: 'tackle', playerId, victimId: 'CBA1', team: 1,
+  reckless: true, t: 0.1, pos: { x: 0, z: 0 }
+})
+
+function officiate(s, evidence = [], path = []) {
+  s.tick++
+  const ctx = { ...context(s), touches: [], evidence, path, prevBall: s.ball.pos }
+  const ruling = decide(s, ctx, null, evaluateFouls(s, ctx))
+  const decision = finalizeSanctions(s, ruling, ctx)
+  stepMatch(s, decision, ctx)
+  return decision
+}
+
+for (const remaining of [1, 180]) {
+  test(`reckless advantage settles once before regulation and extra-time whistles (ticks left = ${remaining})`, () => {
+    for (const period of [1, 2, 3, 4]) {
+      const s = nearWhistle(period, remaining)
+      if (period === 4) s.score[0] = 1
+      const first = officiate(s, [reckless()])
+      assert.equal(first.type, 'advantage')
+      if (remaining > 1) {
+        for (let i = 1; i < remaining - 1; i++) officiate(s)
+        assert.equal(s.phase, 'live')
+        assert.equal(s.advantage, null)
+        assert.equal(s.discipline.cards.length, 1)
+        assert.equal(s.stats[1].yellowCards, 0)
+        officiate(s)
+      }
+      const interval = period % 2 === 1
+      assert.equal(s.phase, interval ? 'halftime' : 'fulltime')
+      assert.equal(s.clock, s.added + (period > 2 ? 900 : 2700))
+      assert.equal(s.winner, period === 4 ? 0 : null)
+      assert.equal(s.restart, null)
+      assert.equal(s.advantage, null)
+      assert.deepEqual(s.discipline.cards, [])
+      assert.deepEqual(s.events.map(e => e.type), ['card', interval ? 'half' : 'fulltime'])
+      assert.equal(s.events[0].tick, remaining)
+      assert.equal(s.players.find(p => p.id === 'VGR1').yellow, 1)
+      assert.equal(s.stats[1].yellowCards, 1)
+      assert.equal(s.stats[1].fouls, 1)
+      const ended = structuredClone(s)
+      stepMatch(s, first, context(s))
+      assert.deepEqual(s, ended)
+      if (interval) {
+        officiate(s)
+        wait(s, 299)
+        assert.equal(s.phase, 'kickoff')
+        assert.equal(s.period, period + 1)
+        assert.equal(s.events.filter(e => e.type === 'card').length, 1)
+      }
+    }
+  })
+}
+
+test('standalone period settlement handles a queued caution and a pending one before extra time', () => {
+  const s = nearWhistle(2, 181)
+  s.settings.knockout = true
+  officiate(s, [reckless()])
+  for (let i = 0; i < 179; i++) officiate(s)
+  assert.equal(s.discipline.cards.length, 1)
+  s.tick++
+  const ctx = { ...context(s), evidence: [reckless('VGR2')], touches: [] }
+  const next = evaluateFouls(s, ctx)
+  assert.equal(next.type, 'advantage')
+  stepMatch(s, next, ctx)
+  assert.equal(s.phase, 'extra')
+  assert.deepEqual(s.events.map(e => e.playerId), ['VGR1', 'VGR2', undefined])
+  assert.equal(s.stats[1].yellowCards, 2)
+  assert.deepEqual(s.discipline.cards, [])
+  assert.equal(s.advantage, null)
+})
+
+test('shoot-out eligibility and match booking totals include a dismissal at the final whistle', () => {
+  const s = nearWhistle(4, 2)
+  const card = { playerId: 'VGR1', color: 'yellow', reason: 'reckless challenge' }
+  tick(s, { type: 'card', reason: 'earlier caution', team: 1, cards: [card] })
+  s.discipline = { cards: [card] }
+  tick(s)
+  assert.equal(s.phase, 'shootout')
+  assert.deepEqual(s.events.map(e => e.color ?? e.type), ['yellow', 'yellow', 'red', 'restart'])
+  assert.equal(s.stats[1].yellowCards, 2)
+  assert.equal(s.stats[1].redCards, 1)
+  assert.ok(!s.shootout.eligible[1].includes('VGR1'))
+  assert.deepEqual(s.shootout.eligible.map(side => side.length), [10, 10])
+  assert.deepEqual(s.discipline.cards, [])
+})
+
+test('last-tick goal keeps the referee ruling and already finalized cards through the hold', () => {
+  const s = nearWhistle(2, 1)
+  const path = [{ t: 0, pos: { x: -52.5, y: 1, z: 0 } }, { t: 1, pos: { x: -52.72, y: 1, z: 0 } }]
+  const ruling = officiate(s, [reckless()], path)
+  assert.equal(ruling.type, 'goal')
+  assert.equal(s.phase, 'goal')
+  assert.equal(s.stats[1].yellowCards, 1)
+  wait(s, 180)
+  assert.equal(s.winner, 0)
+  assert.deepEqual(s.score, [1, 0])
+  assert.deepEqual(s.events.map(e => e.type), ['card', 'goal', 'fulltime'])
+})
+
+test('an extended penalty only settles at completion, never on a retake or moving rebound', () => {
+  const s = nearWhistle(2, 1)
+  tick(s, foul('penalty'))
+  wait(s, 30)
+  take(s)
+  tick(s, foul('penalty'))
+  assert.equal(s.penaltyExtended, true)
+  wait(s, 30)
+  take(s)
+  s.discipline = { cards: [{ playerId: 'CBA1', color: 'yellow', reason: 'reckless challenge' }] }
+  tick(s)
+  assert.equal(s.phase, 'live')
+  assert.equal(s.stats[0].yellowCards, 0)
+  assert.equal(s.discipline.cards.length, 1)
+  tick(s, { type: 'play', team: 1, reason: 'caught', penaltyComplete: true })
+  assert.equal(s.phase, 'fulltime')
+  assert.equal(s.penaltyExtended, false)
+  assert.deepEqual(s.events.slice(-2).map(e => e.type), ['card', 'fulltime'])
+  assert.equal(s.stats[0].yellowCards, 1)
 })

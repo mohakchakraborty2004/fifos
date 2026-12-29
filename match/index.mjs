@@ -1,3 +1,4 @@
+import { settlePeriodSanctions } from '../discipline/index.mjs'
 import { admitWaiting, createPersonnel, updatePersonnel } from './personnel.mjs'
 import { createStats, recordStats } from './stats.mjs'
 import { startShootout, stepShootout } from './shootout.mjs'
@@ -130,13 +131,26 @@ export function stepMatch(s, decision, ctx) {
 
   const live = s.phase === 'live'
   const preparing = s.phase === 'kickoff' || s.phase === 'restart'
+
+  // Project once, then use the same boundary for sanctions and the whistle.
+  // C10 owns pending advantage and queued sanctions. Settle them before a
+  // transition clears advantage, freezes stats or picks shoot-out participants.
+  const length = s.period <= 2 ? 2700 : 900
+  const delta = ctx.dt * 2700 / s.settings.halfSeconds
+  const nextClock = live ? s.clock + delta : s.clock
+  const expired = nextClock - s.added >= length - 1e-8
+  // Advantage may carry a provisional restart for a later recall.
+  const restart = decision?.type === 'restart' || decision?.type === 'card' ? decision.restart : null
+  const endsPeriod = live && expired && restart?.kind !== 'penalty' &&
+    (!s.penaltyExtended || restart || decision?.penaltyComplete || decision?.type === 'goal')
   const activeDecision = live || preparing || s.shootout ? decision : null
-  const enough = updatePersonnel(s, activeDecision, ctx)
+  const settled = endsPeriod ? settlePeriodSanctions(s, activeDecision, ctx) : activeDecision
+  const enough = updatePersonnel(s, settled, ctx)
   if (s.shootout) {
     if (stepShootout(s, decision, ctx)) finish(s, 'shootout', ctx)
     return
   }
-  recordStats(s, enough ? activeDecision : null, ctx)
+  recordStats(s, enough ? settled : null, ctx)
   if (!enough) {
     finish(s, 'minimumPlayers', ctx)
     return
@@ -149,16 +163,13 @@ export function stepMatch(s, decision, ctx) {
     return
   }
 
-  // Account for interruptions on both clocks, including during added time.
-  // Never charge an opening kick or a celebration after the period expired.
-  const length = s.period <= 2 ? 2700 : 900
-  const expired = () => s.clock - s.added >= length - 1e-8
-  if (live) m.started = true
-  if (m.started && !expired()) {
-    const delta = ctx.dt * 2700 / s.settings.halfSeconds
+  if (live) {
+    m.started = true
+    s.clock = expired ? length + s.added : nextClock
+  } else if (m.started && !expired) {
+    // Every interruption after the opening kick also extends added time.
     s.clock += delta
-    if (!live) s.added += delta
-    if (expired()) s.clock = length + s.added
+    s.added += delta
   }
 
   if (preparing && decision?.type === 'restart' && decision.restart) {
@@ -168,7 +179,7 @@ export function stepMatch(s, decision, ctx) {
   }
   if (!live) {
     if (s.phase === 'goal' && ready) {
-      if (expired()) endPeriod(s, ctx)
+      if (expired) endPeriod(s, ctx)
       else prepare(s, 'kickoff', s.restart, ctx)
     } else if (s.phase === 'stoppage' && ready) {
       prepare(s, 'restart', s.restart, ctx)
@@ -184,17 +195,12 @@ export function stepMatch(s, decision, ctx) {
     return
   }
 
-  // Advantage may carry a provisional restart for a later recall.
-  const restart = decision?.type === 'restart' || decision?.type === 'card' ? decision.restart : null
-  if (expired()) {
-    // At time a penalty must be taken, including any referee-ordered retake.
-    if (restart?.kind === 'penalty') s.penaltyExtended = true
-    else if (!s.penaltyExtended || restart || decision?.penaltyComplete) {
-      s.penaltyExtended = false
-      endPeriod(s, ctx)
-      return
-    }
+  if (endsPeriod) {
+    s.penaltyExtended = false
+    endPeriod(s, ctx)
+    return
   }
+  if (expired && restart?.kind === 'penalty') s.penaltyExtended = true
   if (restart) {
     beginStop(s, ctx)
     transition(s, 'stoppage', structuredClone(restart))

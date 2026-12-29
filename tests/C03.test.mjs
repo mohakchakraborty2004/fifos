@@ -497,3 +497,41 @@ test('sprint push leaves time to challenge and rewards slowing down before the c
   assert.equal(duel.hits[0].id,'back')
   assert.ok(duel.lost>0)
 })
+
+test('only a new plant of the opposite foot can redirect a committed sprint push',()=>{
+  function step({foot='R',age=14,action='none',sprint=true,move=v(Math.SQRT1_2,Math.SQRT1_2),roll=9}={}) {
+    const {p,s,ctx} = setup()
+    p.vel.x = 9
+    p.pos.x = p.vel.x*dt
+    s.ball.vel.x = roll
+    s.lastTouch = {tick:s.tick-age,playerId:p.id,kind:'dribble',foot}
+    p.nextDribbleTick = s.lastTouch.tick+20
+    ctx.commands.mid = {...command(move,sprint),action}
+    planTouches(s,ctx)
+    planTouches(s,ctx)
+    return ctx.contacts.map(c=>c.foot)
+  }
+  assert.deepEqual(step(),['L'])
+  assert.deepEqual(step({foot:'L'}),[])
+  assert.deepEqual(step({age:11}),[])
+  assert.deepEqual(step({move:v(1,0.02)}),[])
+  assert.deepEqual(step({action:'shot'}),[])
+  assert.deepEqual(step({roll:11}),[])
+})
+
+test('fast carry tolerates stick jitter and a brief release before re-acceleration',live,async()=>{
+  const run = await laneRunner()
+  const jitter = run(age=>age%2 ? -2 : 2,{sprint:true})
+  const straight = run(0,{sprint:true})
+  assert.deepEqual(jitter.hits.map(h=>h.age),straight.hits.map(h=>h.age))
+  assert.equal(jitter.lost,0)
+  const resume = run(45,{sprint:age=>age < -6 || age>=6})
+  assert.equal(resume.lost,0)
+  assert.ok(resume.hits.some(h=>h.speed>9 && Math.abs(h.heading-45)<5))
+  for (const sign of [-1,1]) {
+    const cut = run(sign*45,{pre:109,sprint:true})
+    assert.equal(cut.lost,0)
+    assert.ok(cut.hits.every((h,i)=>!i || h.age-cut.hits[i-1].age>=11))
+    assert.ok(cut.hits.some(h=>h.speed>8 && Math.abs(h.heading-sign*45)<5))
+  }
+})

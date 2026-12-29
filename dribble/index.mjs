@@ -237,7 +237,7 @@ export function planTouches(s, ctx) {
     // A committed dive leaves passive collisions and glove saves to their planners.
     if (p.position === 'GK' && p.keeper?.mode === 'dive') continue
     if (p.red || p.recovery > 0 || ctx.contacts.some(c => c.playerId === p.id)) continue
-    if (p.nextDribbleTick != null && s.tick < p.nextDribbleTick) continue
+    const locked = p.nextDribbleTick != null && s.tick < p.nextDribbleTick
     const command = ctx.commands[p.id]
     if (command?.action === 'slide' || command?.action === 'tackle') continue
     // A missed release must not silently turn into a successful dribble.
@@ -253,8 +253,23 @@ export function planTouches(s, ctx) {
     const carrying = previous?.kind === 'dribble' &&
       s.ball.pos.y < 0.18 &&
       Math.hypot(s.ball.vel.x-p.vel.x,s.ball.vel.z-p.vel.z,s.ball.vel.y) <= 3.5
-    const hit = interception(p, s.ball, ctx.dt, carrying && !windingUp)
-    if (!hit) continue
+    if (locked) {
+      // Only a continuous carry can use the other foot to brake or cut.
+      // Estimate the next plant from B03's stride length (two footfalls).
+      // At least one close step must pass, so an intervening touch cannot
+      // recycle the foot that made the longer sprint push.
+      if (!carrying || windingUp || !command || !previous?.foot) continue
+      const speed = Math.hypot(p.vel.x,p.vel.z)
+      const age = (s.tick - previous.tick)*ctx.dt
+      const {x,z} = s.ball.vel
+      const roll = Math.hypot(x,z)
+      const along = command.move.x*x + command.move.z*z
+      if (age < 0.18 || speed*age < 0.45*(1.2 + 0.34*speed) ||
+          roll < 5 || x*p.vel.x + z*p.vel.z < 0.8*speed*roll ||
+          (command.sprint && along > 0.94*roll)) continue
+    }
+    const hit = interception(p, s.ball, ctx.dt, carrying && !windingUp && !locked)
+    if (!hit || (locked && footFor(p,hit,command.move) === previous?.foot)) continue
     if (best && hit.t > best.t) continue
     if (best && hit.t === best.t) {
       if (hit.distance > nearest || (hit.distance === nearest && p.id > best.playerId)) continue

@@ -1,3 +1,5 @@
+import { createDynamics } from './dynamics.mjs'
+import { createGround } from './ground.mjs'
 import { createGloves } from './gloves.mjs'
 import { clamp, createLeg, smooth, wrap } from './legs.mjs'
 
@@ -30,6 +32,10 @@ export function createMotion(THREE, { root, joints }) {
   const { hips, spine, chest, neck, head } = joints
   const rest = hips.position.clone()
   const legs = [createLeg(THREE, joints, 'left', 1), createLeg(THREE, joints, 'right', -1)]
+  const dynamics = createDynamics()
+  const ground = createGround(THREE, root, joints)
+  const previousArm = new THREE.Quaternion()
+  const previousElbow = new THREE.Quaternion()
   const gloves = createGloves(THREE, root, joints)
   const point = new THREE.Vector3()
   const support = new THREE.Vector3()
@@ -39,7 +45,8 @@ export function createMotion(THREE, { root, joints }) {
   const initialRotation = root.quaternion.clone()
   let match, player, tick, contact, supportYaw, kickYaw, kicking, facing
   let height = 0, stride = 0, phase = 0, speed = 0, turn = 0, load = 0, brake = 0
-  let guard = 0, anticipate = 0, activity = 0, gaze = 0, disposed = false
+  let contactFloor = -Infinity
+  let leanIn = 0, guard = 0, anticipate = 0, activity = 0, gaze = 0, disposed = false
 
   function startContact(event, s, lateral, yaw) {
     const kind = event.save || event.type === 'save' ? 'save' : event.kind ?? event.action ?? event.type
@@ -59,23 +66,85 @@ export function createMotion(THREE, { root, joints }) {
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     contact = {
       tick: event.tick, fraction: event.t ?? 1, power, kind,
-      foot: !upperBody.has(kind) && !(kind === 'block' && point.y > .45),
+      // A passive deflection is a recoil, not a second kick.
+      foot: !upperBody.has(kind) && kind !== 'block',
       side: Math.sign(side || lateral || 1)
     }
   }
 
-  /** @param {import('../contracts/index.mjs').Player & {keeper?:{mode:string,hand:import('../contracts/index.mjs').V3}}} p
+  const previous = {}
+  const between = {pos:{}, vel:{}, facing:{}}
+  const frame = {}
+  /** @param {import('../contracts/index.mjs').Player & {impact?:import('./dynamics.mjs').Impact,keeper?:{mode:string,hand:import('../contracts/index.mjs').V3}}} p
    * @param {import('../contracts/index.mjs').State} s
    * @param {number} dt Rendered seconds since last update.
    */
   function update(p, s, dt) {
     if (disposed) return
     const distance = hypot(p.pos.x - root.position.x, p.pos.z - root.position.z)
-    const reset = match !== s.matchId || player !== p.id || tick === undefined ||
+    const placed = previous.phase !== s.phase &&
+      ['restart', 'kickoff', 'setup', 'countdown', 'halftime'].includes(s.phase)
+    const reset = placed || match !== s.matchId || player !== p.id || tick === undefined ||
       s.tick < tick || s.tick - tick > 12 || distance > 1.8
+    if (reset) contactFloor = placed ? s.tick : -Infinity
     const yawGoal = atan2(p.facing.x, p.facing.z)
-    const paused = !reset && tick === s.tick && !distance && facing === yawGoal && stride === p.stride
-    dt = paused ? 0 : clamp(dt, 0, .2)
+    const gap = s.tick - tick
+    // Reconstruct intermediate presentation samples for skipped ticks. Use
+    // only observed endpoints. Never advance the simulation or invent hits.
+    if (!reset && gap > 1 && Number.isInteger(gap)) {
+      const first = tick
+      const startYaw = facing
+      const startStride = stride
+      const travel = (p.stride - stride + 1) % 1
+      frame.matchId = s.matchId
+      frame.players = s.players
+      frame.ball = s.ball
+      frame.events = s.events
+      frame.lastTouch = s.lastTouch
+      frame.possession = s.possession
+      between.id = p.id
+      between.number = p.number
+      between.team = p.team
+      const impulsive = hypot(p.vel.x - previous.vx, p.vel.z - previous.vz) > 11 * gap / HZ
+      const onset = impulsive && p.impact?.tick > first && p.impact.tick <= s.tick ? p.impact.tick : null
+      // An expired impact can still cover an intermediate missing tick.
+      // Keep C05's velocity discontinuity at its actual time.
+      between.impact = p.impact ?? previous.impact
+      between.keeper = p.keeper
+      for (let i = 1; i < gap; i++) {
+        const f = i / gap
+        frame.tick = first + i
+        const heading = startYaw + f * wrap(yawGoal - startYaw)
+        between.facing.x = sin(heading)
+        between.facing.z = cos(heading)
+        between.stride = (startStride + travel * f) % 1
+        between.pos.x = previous.x + (p.pos.x - previous.x) * f
+        between.pos.z = previous.z + (p.pos.z - previous.z) * f
+        const weight = onset === null ? f : Number(frame.tick >= onset)
+        between.vel.x = previous.vx + (p.vel.x - previous.vx) * weight
+        between.vel.z = previous.vz + (p.vel.z - previous.vz) * weight
+        between.balance = previous.balance + (p.balance - previous.balance) * weight
+        between.recovery = previous.recovery + (p.recovery - previous.recovery) * weight
+        sample(between, frame, heading, false)
+      }
+    }
+    previous.phase = s.phase
+    previous.impact = p.impact
+    previous.x = p.pos.x
+    previous.z = p.pos.z
+    previous.vx = p.vel.x
+    previous.vz = p.vel.z
+    previous.balance = p.balance
+    previous.recovery = p.recovery
+    sample(p, s, yawGoal, reset)
+  }
+
+  function sample(p, s, yawGoal, reset) {
+    // Simulation time, never the number of redraws, drives damping and strikes.
+    // Repeated snapshots can still carry interpolated world positions.
+    if (!reset && tick === s.tick && p.pos.x === root.position.x &&
+      p.pos.z === root.position.z && facing === yawGoal && stride === p.stride) return
+    const dt = reset ? 0 : (s.tick - tick) / HZ
     const blend = rate => reset ? 1 : 1 - exp(-rate * dt)
     facing = yawGoal
     const delta = reset ? 0 : clamp(wrap(yawGoal - root.rotation.y), -10 * dt, 10 * dt)
@@ -83,6 +152,7 @@ export function createMotion(THREE, { root, joints }) {
     root.rotation.set(0, yaw, 0)
     root.position.set(p.pos.x, 0, p.pos.z)
     const vx = p.vel.x, vz = p.vel.z
+    const response = dynamics(p, s.tick, yaw, dt, reset)
     const lateral = vx * cos(yaw) - vz * sin(yaw)
     const forward = vx * sin(yaw) + vz * cos(yaw)
     const velocity = hypot(vx, vz)
@@ -105,7 +175,10 @@ export function createMotion(THREE, { root, joints }) {
     const pressure = onBall && s.players.some(other => other.team !== p.team && !other.red &&
       hypot(other.pos.x - p.pos.x, other.pos.z - p.pos.z) < 1.65)
     guard += ((pressure ? near * (1 - smooth(speed / 4)) : 0) - guard) * blend(11)
-    const ready = near * smooth((dx * sin(yaw) + dz * cos(yaw) + .1) / .4)
+    const ahead = dx * sin(yaw) + dz * cos(yaw)
+    const ready = smooth((1.55 - hypot(dx, dz)) / .65) *
+      smooth((1.1 - ball.y) / .55) * smooth((ahead + .1) / .4)
+    leanIn += (ready * (1 - run) * clamp(ahead - .73, 0, .105) - leanIn) * blend(15)
     anticipate += (ready * (1 - run) - anticipate) * blend(14)
 
     // B03 advances one stride per pair of footfalls. Add steps only when
@@ -117,10 +190,10 @@ export function createMotion(THREE, { root, joints }) {
     // Shorten the planted portion of a lateral step so the trailing boot
     // can lift before it crosses the leading leg.
     const shuffle = smooth(Math.abs(lateral) / Math.max(1, speed))
-    const duty = clamp((.59 - .28 * shuffle) * hz / Math.max(.1, speed), .1, .55)
+    const duty = clamp((.665 - .355 * shuffle) * hz / Math.max(.1, speed), .1, .55)
     const wave = cos(2 * PI * (phase - duty * .5)) * activity
     const weight = sin(2 * PI * phase) * activity
-    const width = .023 + .041 * guard + .025 * load + .093 * shuffle
+    const width = .023 + (.041 * guard + .025 * load) * activity + .093 * shuffle
     for (const leg of legs) {
       leg.gait(root, (phase + (leg.sign < 0 ? .5 : 0)) % 1, duty, 1 / hz, vx, vz, run, turn, width, reset || activity < .02)
       const x = leg.sign * (leg.reach * .116 + width)
@@ -130,13 +203,17 @@ export function createMotion(THREE, { root, joints }) {
 
     if (reset) contact = null
     const event = latestContact(p, s)
-    if (event && s.tick - event.tick < 25 && (!contact || event.tick > contact.tick)) {
+    if (event && event.tick >= contactFloor && s.tick - event.tick < 25 && (!contact || event.tick > contact.tick)) {
       startContact(event, s, lateral, yaw)
     }
     // A replay, paused tick or repeated snapshot must never restart the swing.
     const age = contact ? (s.tick - contact.tick + 1 - contact.fraction) / HZ : Infinity
     const envelope = 1 - smooth((age - .055) / .34)
-    const strike = contact?.foot ? envelope * contact.power : 0
+    const tackle = contact?.kind === 'tackle' || contact?.kind === 'slide'
+    // Extend into a challenge over several ticks. The boot alone meets
+    // confirmed kicks immediately, with torso and arm momentum trailing it.
+    const attack = smooth((age + .014) / .075)
+    const strike = contact?.foot ? envelope * contact.power * (.22 + .78 * attack) : 0
     const header = contact?.kind === 'header' ? envelope : 0
     const save = contact?.kind === 'save' ? envelope * contact.side : 0
     const throwing = contact?.kind === 'throw' ? envelope : 0
@@ -152,7 +229,7 @@ export function createMotion(THREE, { root, joints }) {
       standing.pose(support, supportYaw, 0, 1 - release)
       // Meet the near face of a 22 cm ball with the boot, then sweep through
       // along the direction recorded at impact, even if the ball moves away.
-      const sweep = follow * contact.power
+      const sweep = follow * contact.power * (tackle ? .29 : 1)
       // B10's upper toe box extends .027 body heights beyond its pivot.
       // At .04 m below centre, the ball surface is .102 m behind centre.
       const setback = kicking.toeLength * (1 + .027 / .09) + .102 - sweep * .39
@@ -164,33 +241,39 @@ export function createMotion(THREE, { root, joints }) {
     } else if (anticipate > .01 && !held && hands < .01) {
       // Anticipate a possible reception without playing a kick on proximity.
       const leg = legs[Number(sideBall <= .025)]
-      const lead = clamp(dx * sin(yaw) + dz * cos(yaw) - .49, -.09, .2)
+      const lead = clamp(ahead - .49, -.09, .4)
       target.copy(leg.target)
       target.x += sin(yaw) * lead
       target.z += cos(yaw) * lead
-      target.y += .044
+      target.y += .044 + clamp(ball.y - .2, 0, .35) * .68
       leg.pose(target, yaw + leg.sign * .18, .1, anticipate * (1 - guard))
     }
 
+    for (const leg of legs) leg.constrain(dt, strike && kicking === leg, reset)
+
     const time = s.tick / HZ
     const scan = time * 2.7 + p.number * 1.71
-    const look = clamp(wrap(atan2(dx, dz) - yaw), -.82, .82)
+    const look = clamp(atan2(Math.abs(sideBall) < 1e-8 ? 0 : sideBall, ahead), -.82, .82)
     gaze += ((look * (.42 + .33 * near) + sin(scan) * .28 * (1 - near)) - gaze) * blend(8)
     const lean = clamp(.052 * turn * run + .046 * lateral, -.29, .29)
-    const stumble = load * sin(time * 16 + p.number)
+    const stumble = response.roll * load
     const twist = strike * kickSide * (.16 + .28 * follow)
-    const drive = .055 + .19 * run + .19 * brake + .135 * guard + .32 * load + .18 * strike + gloves.lean
-    const roll = -lean - .18 * stumble - .24 * bump - gloves.roll
+    const drive = .055 + .19 * run + .19 * brake + .135 * guard + .32 * load + .18 * strike + gloves.lean + response.pitch
+    const roll = -lean - .18 * stumble - .24 * bump * attack - gloves.roll + response.roll
     const bob = activity * (.016 + .044 * run) * wave * wave
     hips.position.copy(rest)
     hips.position.y -= .025 + bob + .075 * load + .04 * guard + .02 * anticipate
-    hips.position.x += .026 * wave - kickSide * strike * .048
-    const jump = header * clamp(point.y - rest.y * 1.77, -.16, .38)
+    hips.position.y -= response.sink
+    hips.position.x += .026 * wave - kickSide * strike * .048 + response.side * response.brace * .053
+    hips.position.z += response.fore * response.brace * .065 + leanIn
+    // A header may first arrive at contact. Bound takeoff and landing even
+    // when the preceding trajectory was missing from the snapshot.
+    const jump = header * smooth((age + 1 / HZ) / .16) * clamp(point.y - rest.y * 1.77, -.16, .38)
     hips.position.y += Math.min(jump, 0) - gloves.drop
     if (strike) {
       // A small weight shift extends reachable passes without moving the root.
       const reach = target.distanceTo(root.position)
-      const shift = clamp(reach - .46, 0, .115) * envelope
+      const shift = clamp(reach - .46 - leanIn, 0, .125 - leanIn) * envelope * attack
       hips.position.z += shift * cos(kickYaw - yaw)
       hips.position.x += shift * sin(kickYaw - yaw)
     }
@@ -205,6 +288,7 @@ export function createMotion(THREE, { root, joints }) {
     for (const leg of legs) drop = Math.max(drop, leg.dropNeeded(root, hips))
     if (!reset) drop = Math.max(drop, hips.position.y - height - dt * 1.1)
     drop = Math.min(drop, rest.y * .165)
+    if (!reset && strike) drop = Math.min(drop, Math.max(0, hips.position.y - height + dt * 3.8))
     hips.position.y -= drop
     height = hips.position.y
     // Move the entire skeleton for aerial contact. The root stays on the pitch.
@@ -212,15 +296,24 @@ export function createMotion(THREE, { root, joints }) {
     for (const leg of legs) {
       leg.solve(root, hips, drop)
       const { side, sign } = leg
+      const arm = joints[side + 'Arm']
+      const elbow = joints[side + 'ForeArm']
+      previousArm.copy(arm.quaternion)
+      previousElbow.copy(elbow.quaternion)
       const pump = sign * cos(2 * PI * (phase + .115)) * activity * (.28 + .56 * run) * clamp(forward / 2, -1, 1)
-      const spread = .16 + .1 * run + .54 * guard + .53 * load + .49 * strike + .35 * Math.abs(save) + .13 * anticipate
+      const spread = .16 + .1 * run + .54 * guard + .53 * load + .49 * strike + .35 * Math.abs(save) + .13 * anticipate + .39 * response.brace
       joints[side + 'Shoulder'].rotation.set(.13 * pump, -.11 * sign * guard, .09 * sign * load)
-      joints[side + 'Arm'].rotation.set(.16 + pump - Math.abs(save) * 1.75 + sign * twist * 1.35,
-        -.19 * sign * run, sign * spread + .15 * stumble)
-      joints[side + 'ForeArm'].rotation.set(-.31 - .94 * run - .31 * guard - .16 * pump, 0, -.09 * sign)
+      arm.rotation.set(.16 + pump + response.swing - Math.abs(save) * 1.75 + sign * twist * 1.35,
+        -.19 * sign * run, sign * clamp(spread + sign * (response.spread + .15 * stumble), .105, 1.48))
+      elbow.rotation.set(-.31 - .94 * run - .31 * guard - .16 * pump, 0, -.09 * sign)
       joints[side + 'Hand'].rotation.set(.08 * pump, sign * .1, sign * .06 * load)
       if (hands > .001) gloves.aim(side, sign, yaw, hands)
+      if (!reset && hands > .001) {
+        arm.quaternion.copy(previousArm.rotateTowards(arm.quaternion, 27 * dt))
+        elbow.quaternion.copy(previousElbow.rotateTowards(elbow.quaternion, 30 * dt))
+      }
     }
+    ground(response, speed, p, s.players, yaw)
     tick = s.tick
     match = s.matchId
     player = p.id

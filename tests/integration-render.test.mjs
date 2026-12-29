@@ -69,7 +69,16 @@ test('explicit 3D quality observes both seats and replay seeks without changing 
         const blades = frame.scene.getObjectByName('Turf blades')
         const shadow = frame.scene.getObjectByName('Ball contact shadow')
         if (!blades.isInstancedMesh || blades.visible) throw new Error('Distant grass geometry active')
-        if (stamps.count<=22 || stamps.count>66) throw new Error('Missing animated contact shadows')
+        // The broadcast rig projects both lower legs as well as boots and torso.
+        // Airborne feet and a grounded torso can suppress individual projections.
+        const alpha = stamps.geometry.getAttribute('contactOpacity')
+        if (stamps.count<=3*models.size || stamps.count>5*models.size ||
+            stamps.count>alpha.count || stamps.count>stamps.instanceMatrix.count) {
+          throw new Error('Unexpected broadcast shadow count '+stamps.count+' for '+models.size+' players')
+        }
+        for (let i=0;i<stamps.count;i++) {
+          if (!(alpha.getX(i)>0 && alpha.getX(i)<=1)) throw new Error('Invalid contact opacity')
+        }
         if (frame.ball.position.y<=.11 && !shadow.visible) throw new Error('Missing ball shadow')
         if (frame.ball.position.x===fallen.ball.pos.x && frame.ball.position.z===fallen.ball.pos.z) {
           const {hips,chest} = models.get(down.id).athlete.joints

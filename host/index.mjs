@@ -125,17 +125,23 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
   }
 
   function welcome(p, retryToken) {
-    // Keep only the credential actually presented. Retrying it supersedes
-    // an undelivered welcome. Using the newer one proves it was received.
-    retirePrevious(p)
-    tokens.delete(p.token)
-    if (retryToken) {
-      p.pendingResume = { token: retryToken, id: randomUUID(), until: p.until }
-      tokens.set(retryToken, p)
+    // Both keys follow the owner object across seat changes. A retry proves
+    // which key reached the client, so keep only that one as predecessor.
+    if (retryToken || !p.pendingResume) {
+      const previous = retryToken ?? p.token
+      retirePrevious(p)
+      tokens.delete(p.token)
+      if (previous) {
+        p.pendingResume = { token: previous, until: p.until }
+        tokens.set(previous, p)
+      }
+      p.token = randomBytes(32).toString('base64url')
+      tokens.set(p.token, p)
     }
+    // Overlapping live rotations reuse the pending key pair and deadline.
+    // Only the receipt for the latest seat assignment can finalize it.
+    if (p.pendingResume) p.pendingResume.id = randomUUID()
     p.until = null
-    p.token = randomBytes(32).toString('base64url')
-    tokens.set(p.token, p)
     send(p.socket, { v: 1, type: 'welcome', token: p.token,
       ...(p.pendingResume && { resumeId: p.pendingResume.id }),
       seat: p.room.seats.indexOf(p), room: publicRoom(p.room) })
@@ -146,7 +152,8 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
       const p = tokens.get(msg.token)
       // The directory can expire an idle room before the next host sweep.
       const now = Date.now()
-      check(p && (msg.token === p.token || now < p.pendingResume?.until) &&
+      const deadline = p?.pendingResume?.until
+      check(p && (msg.token === p.token || deadline == null || now < deadline) &&
         (p.socket ? directory.get(p.room.code) : now < p.until),
         'INVALID_TOKEN', 'Request a fresh invite.')
       check(!p.socket, 'ALREADY_CONNECTED', 'This seat is already connected.')
@@ -300,8 +307,9 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     switch (msg.type) {
       case 'resumed':
         check(typeof msg.resumeId === 'string' && msg.resumeId.length === 36)
-        if (p.socket === client.socket && p.pendingResume?.id === msg.resumeId) retirePrevious(p)
-        return
+        if (p.socket !== client.socket || p.pendingResume?.id !== msg.resumeId) return
+        retirePrevious(p)
+        return send(client.socket, { v: 1, type: 'resumed', resumeId: msg.resumeId })
       case 'settings': case 'choose': case 'swap': case 'ready':
         return configure(room, p, msg)
       case 'loaded':
@@ -410,7 +418,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     const room = p.room
     const seat = room.seats.indexOf(p)
     detach(p)
-    // A provisional transport failure is still the original interruption.
+    // Live rotations start grace on loss. A retry keeps the original deadline.
     p.until = p.pendingResume?.until ?? Date.now() + graceMs
     try { directory.disconnect(p.credential) } catch (error) {
       if (error.code !== 'INVALID_TOKEN') throw error
@@ -440,7 +448,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
       }
       for (const p of room.seats) {
         if (p?.until && p.until <= now) release(p, false)
-        else if (p?.pendingResume?.token && p.pendingResume.until <= now) {
+        else if (p?.pendingResume?.token && p.pendingResume.until != null && p.pendingResume.until <= now) {
           // A still-open socket may send a late receipt. Keep the ID and
           // original deadline, but never let the old token recover again.
           tokens.delete(p.pendingResume.token)

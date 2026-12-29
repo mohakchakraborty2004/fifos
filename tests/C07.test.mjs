@@ -283,3 +283,179 @@ test('B03 reaches a playable kickoff and retries a stationary ball in live play'
     }
   }
 })
+
+// Two centre-backs away from the duel. Fix the outlets elsewhere so only
+// visible neighbour motion changes the first defender's tactical direction.
+function supportPair(gap) {
+  const s = match()
+  const [p, q, check, runner, carrier] = [2, 3, 5, 8, 9].map(i => s.players[i])
+  s.players = [p, q, check, runner, carrier]
+  p.home.z = 0
+  p.pos = { x: -25, z: 0 }
+  q.pos = { x: -25, z: gap }
+  check.pos = { x: -6, z: 9 }
+  runner.pos = { x: 13, z: -8 }
+  carrier.pos = { x: 0, z: 0 }
+  return { s, p, q }
+}
+
+test('closing speed anticipates a crossing, with bounded local and line corrections', () => {
+  const { s, p, q } = supportPair(3.5)
+  const move = () => plan(s)[p.id].move
+  const base = move()
+  assert.deepEqual(base, { x: 1, z: 0 })
+  q.vel.z = -6
+  const closing = move()
+  assert.ok(closing.z < -0.2 && distance(closing, base) <= 0.42)
+  assert.ok(Math.hypot(closing.x, closing.z) <= 1 + 1e-12)
+
+  q.pos.z = 8
+  q.vel.z = 4
+  const along = move()
+  assert.ok(along.z > 0 && distance(along, base) <= 0.09)
+  q.position = 'MF'
+  assert.deepEqual(move(), base)
+  q.position = 'DF'
+  q.pos.z = 15
+  assert.deepEqual(move(), base)
+  q.pos = { ...p.pos }
+  assert.ok(move().z * plan(s)[q.id].move.z < 0, 'coincident teammates split')
+})
+
+test('C05 falls and slides suspend movement and group influence until recovery ends', () => {
+  for (const kind of ['fall', 'slide']) {
+    const { s, p, q } = supportPair(8)
+    q.vel.z = 4
+    q.impact = { kind }
+    q.recovery = 0.5
+    const down = plan(s)
+    assert.deepEqual(down[q.id].move, { x: 0, z: 0 })
+    assert.equal(down[q.id].action, 'none')
+    assert.deepEqual(down[p.id].move, { x: 1, z: 0 })
+    q.recovery = 0
+    assert.ok(plan(s)[p.id].move.z > 0)
+    q.recovery = 0.5
+    q.pos.z = 1
+    assert.ok(plan(s)[p.id].move.z < 0, 'still leaves room for the fallen player')
+  }
+})
+
+test('steering leaves contact paths, designated pressure and cover intact', () => {
+  const { s, p } = supportPair(1)
+  const base = { x: 1, z: 0 }
+  assert.ok(plan(s)[p.id].move.z < 0)
+  p.pendingStrike = { tick: s.tick }
+  assert.deepEqual(plan(s)[p.id].move, base)
+  delete p.pendingStrike
+  s.ball.pos.x = -20
+  s.ball.vel.x = -14
+  // Isolate support from a fast incoming pass with a closer, human receiver.
+  s.players.at(-1).pos.x = -20
+  const commands = () => plan(s, { [s.players.at(-1).id]: {} })
+  assert.equal(commands()[p.id].move.z, 0)
+
+  const drill = turnover()
+  const before = plan(drill.s)
+  const [a, b] = [drill.s.players[1], drill.s.players[4]]
+  a.pos = { x: -4, z: 1.1 }
+  b.pos = { x: -10, z: -4.5 }
+  const after = plan(drill.s, { [a.id]: {}, [b.id]: {} })
+  for (const role of [drill.press, drill.cover]) assert.deepEqual(after[role.id], before[role.id])
+})
+
+test('shuffled rosters give identical commands without reordering state', () => {
+  const { s } = turnover()
+  for (const possession of [0, 1, null]) {
+    s.possession = possession
+    const expected = plan(s)
+    // 7 is coprime to 22, so every player is retained once.
+    s.players = s.players.map((_, i, players) => players[(7 * i + 3) % players.length])
+    const ids = s.players.map(p => p.id)
+    assert.deepEqual(plan(s), expected)
+    assert.deepEqual(s.players.map(p => p.id), ids)
+  }
+})
+
+test('support cannot push a player farther forward at the offside line or outside a touchline', () => {
+  const { s, p, q } = supportPair(0)
+  p.pos = { x: 30, z: 32.5 }
+  q.pos = { x: 29, z: 32 }
+  s.players.push(...match().players.filter(r => r.team === 1))
+  for (const opponent of s.players.filter(r => r.team === 1 && r.position !== 'GK')) {
+    opponent.pos.x = 31
+  }
+  const crowded = plan(s)[p.id].move
+  q.red = true
+  const alone = plan(s)[p.id].move
+  assert.deepEqual(crowded, alone)
+  assert.ok(crowded.x < 0 && crowded.z < 0)
+})
+
+// Replay the same ball path and possession changes with the actual formation
+// anchors and B03. A pair-tick counts one unordered pair in one 60 Hz frame.
+test('seeded changes of possession limit overlaps without delaying pressure', {
+  skip: movementTest.skip || (!existsSync(new URL('../integration/simulation.mjs', import.meta.url)) &&
+    'C17 formation anchors pending integration')
+}, async t => {
+  const { create } = await import('../integration/simulation.mjs')
+  const { movePlayer } = await import('../movement/index.mjs')
+  const gaps = [], pressure = []
+  let overlaps = 0, close = 0, acceleration = 0, peak = 0
+  for (const [i, seed] of [42, 20260054, 7007, 173].entries()) {
+    const ids = clubs.slice(i * 2, i * 2 + 2).map(c => c.id)
+    const s = create({ matchId: 'spacing-' + seed, seed, clubs: ids, settings: { halfSeconds: 360 } })
+    s.phase = 'live'
+    s.restart = null
+    const players = s.players.filter(p => p.position !== 'GK')
+    let state = seed
+    const random = () => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32)
+    let target = { x: 0, z: 0 }
+    for (let leg = 0; leg < 16; leg++) {
+      const start = target
+      target = { x: random() * 60 - 30, z: random() * 54 - 27 }
+      s.possession = leg % 2
+      let pressed = false
+      for (let frame = 0; frame < 150; frame++) {
+        s.tick++
+        for (const k of ['x', 'z']) {
+          s.ball.pos[k] = start[k] + (target[k] - start[k]) * frame / 150
+          s.ball.vel[k] = (target[k] - start[k]) / 2.5
+        }
+        const ctx = { dt, clubs, commands: {} }
+        planAI(s, ctx)
+        for (const p of players) {
+          const velocity = { ...p.vel }
+          movePlayer(p, ctx.commands[p.id], ctx)
+          const a = distance(p.vel, velocity) / dt
+          acceleration += a
+          peak = Math.max(peak, a)
+          if (leg && !pressed && frame <= 120 && p.team !== s.possession && distance(p.pos, s.ball.pos) <= 3) {
+            pressed = true
+            pressure.push(frame)
+          }
+        }
+        const nearest = players.map(() => Infinity)
+        for (const [j, p] of players.entries()) {
+          for (let k = j + 1; k < players.length; k++) {
+            if (p.team !== players[k].team) continue
+            const d = distance(p.pos, players[k].pos)
+            nearest[j] = Math.min(nearest[j], d)
+            nearest[k] = Math.min(nearest[k], d)
+            if (d < 2) close++
+            if (d < 0.8) overlaps++
+          }
+        }
+        gaps.push(...nearest)
+      }
+    }
+  }
+  const quantile = (values, q) => values.sort((a, b) => a - b)[Math.floor(values.length * q)]
+  t.diagnostic(JSON.stringify({ overlaps, close, nearestP05: quantile(gaps, 0.05),
+    meanAcceleration: acceleration / gaps.length, peak, transitionsPressed: pressure.length,
+    medianPressTicks: quantile(pressure, 0.5) }))
+  // The unsteered 4fb2fa4 baseline had 348 overlaps, 3061 close pair-ticks
+  // and 48/60 turnovers pressed within two seconds. Allow movement tuning.
+  assert.ok(overlaps < 250 && close < 2000)
+  assert.ok(pressure.length >= 45 && quantile(pressure, 0.5) < 30)
+  assert.ok(peak <= 11 + 1e-8)
+})

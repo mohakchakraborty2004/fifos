@@ -1,6 +1,6 @@
 /**
  * @typedef {import('../contracts/index.mjs').State & {lineup?:Array<{width:string}>}} State
- * @typedef {import('../contracts/index.mjs').Player} Player
+ * @typedef {import('../contracts/index.mjs').Player & {impact?:{kind:string}}} Player
  * @typedef {import('../contracts/index.mjs').Context} Context
  * @typedef {import('../contracts/index.mjs').Command} Command
  * @typedef {import('../contracts/index.mjs').V2} V2
@@ -19,6 +19,9 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 const ahead = (p, v, t) => ({ x: p.x + t * v.x, z: p.z + t * v.z })
 /** @type {(x:number, z:number) => V2} */
 const field = (x, z) => ({ x: clamp(x, -52, 52), z: clamp(z, -33.5, 33.5) })
+
+/** @param {Player} p */
+const grounded = p => p.recovery > 0 && (p.impact?.kind === 'fall' || p.impact?.kind === 'slide')
 
 /** @param {V2} from @param {V2} to @param {number} fallback */
 function direction(from, to, fallback) {
@@ -59,6 +62,71 @@ function steer(c, p, target, urgent = false) {
 }
 
 /**
+ * Bias the tactical stick, never the physical velocity. Neighbours are read
+ * from the same world snapshot regardless of who controls them.
+ * @param {State} s
+ * @param {Player} p
+ * @param {Command} c
+ * @param {Player[]} mates
+ * @param {boolean} individual Marking, checking or making a designated run.
+ * @param {number} [line] Forward limit in attacking coordinates.
+ */
+function spaceSupport(s, p, c, mates, individual, line = goal) {
+  if (p.recovery > 0 || 'pendingStrike' in p || s.restart) return
+  // Protect a reception or challenge in the next half second.
+  const bx = s.ball.pos.x - p.pos.x, bz = s.ball.pos.z - p.pos.z
+  const vx = s.ball.vel.x - p.vel.x, vz = s.ball.vel.z - p.vel.z
+  const t = clamp(-(bx * vx + bz * vz) / (vx * vx + vz * vz || 1), 0, 0.5)
+  if ((bx + vx * t) ** 2 + (bz + vz * t) ** 2 < 2.5 ** 2) return
+
+  let dx = 0, dz = 0, groupX = 0, groupZ = 0, weight = 0
+  for (const q of mates) {
+    if (q === p) continue
+    const x = p.pos.x - q.pos.x, z = p.pos.z - q.pos.z
+    const d2 = x * x + z * z
+    if (d2 >= 14 * 14) continue
+    const d = Math.sqrt(d2)
+    const ux = d ? x / d : 0, uz = d ? z / d : p.id < q.id ? 1 : -1
+    const rx = q.vel.x - p.vel.x, rz = q.vel.z - p.vel.z
+    const closing = ux * rx + uz * rz
+    // Look farther ahead on converging paths. Sidestep a head-on crossing
+    // instead of braking both runners directly into the same lane.
+    const range = 2.8 + clamp(0.45 * closing, 0, 4)
+    if (d < range) {
+      const push = (1 - d / range) * clamp(0.65 + closing * 0.09, 0.2, 1)
+      const lateral = ux * rz - uz * rx
+      const dodge = clamp(closing / 5, 0, 1) * (lateral < 0 ? 1 : -1)
+      dx += push * (ux - dodge * uz)
+      dz += push * (uz + dodge * ux)
+    }
+    // Align and gather only within a positional line. Fade out at the
+    // edge of the neighbourhood and leave space around close teammates.
+    if (!individual && p.position === q.position && d > 4 && !grounded(q)) {
+      const w = Math.min(1, (d - 4) / 3, (14 - d) / 3)
+      const cohesion = clamp(-closing / 5, 0, 1) * 0.045
+      groupX += w * (rx * 0.012 - ux * cohesion)
+      groupZ += w * (rz * 0.012 - uz * cohesion)
+      weight += w
+    }
+  }
+  if (weight) {
+    const blend = Math.min(1 / Math.max(1, weight), 0.09 / Math.hypot(groupX, groupZ))
+    dx += groupX * blend
+    dz += groupZ * blend
+  }
+  const sign = s.attack[p.team]
+  // Don't add forward movement at the offside line or push out of play.
+  if (sign * p.pos.x >= line - 2 && sign * dx > 0) dx = 0
+  if (Math.abs(p.pos.x) >= 51 && dx * p.pos.x > 0) dx = 0
+  if (Math.abs(p.pos.z) >= 32 && dz * p.pos.z > 0) dz = 0
+  if (!dx && !dz) return
+  const scale = Math.min(1, (individual ? 0.26 : 0.42) / Math.hypot(dx, dz))
+  const x = c.move.x + scale * dx, z = c.move.z + scale * dz
+  const length = Math.max(1, Math.hypot(x, z))
+  c.move = { x: x / length, z: z / length }
+}
+
+/**
  * @param {Command} c
  * @param {V2} ball
  * @param {V2} target
@@ -88,7 +156,7 @@ function chaseCost(p, ball) {
 }
 
 /** @param {State} s @param {Context['commands']} commands @param {Side} side */
-function defend(s, commands, { team, bots, rivals, style }) {
+function defend(s, commands, { team, bots, mates, rivals, style }) {
   const sign = s.attack[team]
   const ball = s.ball.pos
   const depth = sign * ball.x
@@ -124,7 +192,7 @@ function defend(s, commands, { team, bots, rivals, style }) {
   // Reserve the far-side lane. Hand the deepest runners to separate markers.
   const block = rest.filter(p => p !== cover)
   const markers = block.filter(p => p.position !== 'FW' && p.home.z * ball.z > -180)
-  const threats = rivals.filter(p => p.position !== 'GK' && distance(p.pos, ball) > 2 &&
+  const threats = rivals.filter(p => p.position !== 'GK' && !grounded(p) && distance(p.pos, ball) > 2 &&
     sign * p.pos.x < Math.min(12, depth + 5))
   threats.sort((a, b) => sign * (a.pos.x - b.pos.x))
   const marks = new Map()
@@ -153,6 +221,7 @@ function defend(s, commands, { team, bots, rivals, style }) {
       station = field(ball.x, ball.z + 5 * side)
     }
     steer(commands[p.id], p, station, sign * (p.pos.x - station.x) > 5)
+    spaceSupport(s, p, commands[p.id], mates, marks.has(p))
   }
 }
 
@@ -208,7 +277,7 @@ function onBall(s, c, p, mates, rivals, line) {
 
   const option = best(mates, q => {
     const d = distance(q.pos, ball)
-    if (q === p || d < 3 || d > 15 + p.attributes.passing * 0.32 || sign * q.pos.x > line) return Infinity
+    if (q === p || grounded(q) || d < 3 || d > 15 + p.attributes.passing * 0.32 || sign * q.pos.x > line) return Infinity
     const space = clearance(ball, q.pos, rivals)
     const progress = sign * (q.pos.x - ball.x)
     const switchPlay = p.attributes.passing >= 90 && ball.z * q.pos.z < -50
@@ -234,7 +303,7 @@ function attack(s, commands, { team, bots, mates, rivals, style }) {
   const depth = sign * ball.x
   const defenders = rivals.map(p => sign * p.pos.x).sort((a, b) => b - a)
   const line = Math.max(0, depth, defenders[1] ?? goal)
-  const carrier = best(mates, p => chaseCost(p, s.ball))
+  const carrier = best(mates, p => grounded(p) ? Infinity : chaseCost(p, s.ball))
   if (carrier && !s.ball.heldBy && bots.includes(carrier)) {
     const c = commands[carrier.id]
     if (distance(carrier.pos, ball) > 1.25 || ball.y > 0.95 || carrier.recovery > 0) {
@@ -279,6 +348,7 @@ function attack(s, commands, { team, bots, mates, rivals, style }) {
     }
     const target = field(sign * Math.min(x, line - 1.3), z)
     steer(commands[p.id], p, target, p === runner || sign * p.pos.x > line)
+    spaceSupport(s, p, commands[p.id], mates, p === runner || p === check, line)
   }
 }
 
@@ -339,7 +409,8 @@ function restart(s, commands, team, bots, mates, r) {
  */
 export function planAI(s, ctx) {
   const { commands } = ctx
-  const active = s.players.filter(p => !p.red)
+  // Canonical summation order for steering and equal-depth marking ties.
+  const active = s.players.filter(p => !p.red).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
   const setPiece = s.phase === 'kickoff' || s.phase === 'restart' ||
     (s.phase === 'shootout' && s.restart?.kind === 'penalty')
   /** @type {false | NonNullable<State['restart']>} */
@@ -348,16 +419,20 @@ export function planAI(s, ctx) {
   let possession = s.possession
   // A stationary loose ball at a player's feet must still invite a kick.
   if (live && possession == null && s.ball.pos.y < 0.7) {
-    const first = best(active, p => distance(p.pos, s.ball.pos))
+    const first = best(active, p => grounded(p) ? Infinity : distance(p.pos, s.ball.pos))
     if (first && distance(first.pos, s.ball.pos) < 1) possession = first.team
   }
 
   for (const team of [0, 1]) {
     const players = active.filter(p => p.team === team)
     const mates = players.filter(p => p.position !== 'GK')
-    const bots = mates.filter(p => !Object.hasOwn(commands, p.id))
+    const bots = []
+    for (const p of mates) {
+      if (Object.hasOwn(commands, p.id)) continue
+      commands[p.id] = idle(s, p)
+      if (!grounded(p)) bots.push(p)
+    }
     if (!bots.length) continue
-    for (const p of bots) commands[p.id] = idle(s, p)
     if (r) {
       restart(s, commands, team, bots, players, r)
     } else if (live) {

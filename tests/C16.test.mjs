@@ -184,6 +184,37 @@ test('close calls wait for dead play, skip locally and never block live play', (
   }
 })
 
+test('a half-second stoppage shows the latest impact even with a full replay buffer', () => {
+  for (const impact of [383, 430]) {
+    const viewer = createReplay({ seat: 0, send: assert.fail })
+    const events = [{ id: 'M1:1', type: 'post', tick: 310 },
+      { id: 'M1:2', type: 'save', tick: impact }]
+    let contact
+    for (let tick = 246; tick <= 432; tick += 3) {
+      const frame = state(tick, tick === 432 ? 'stoppage' : 'live')
+      frame.events = events.filter(event => event.tick <= tick)
+      if (tick >= impact) contact ??= frame
+      viewer.record(frame)
+    }
+    const start = viewer.sample(0)
+    assert.ok(start.tick < impact)
+    assert.deepEqual(viewer.sample(200), contact)
+    assert.equal(viewer.sample(450), null)
+    viewer.record(state(462, 'restart'))
+    assert.equal(viewer.sample(500), null)
+  }
+})
+
+test('an accepted same-tick forfeit ends playback and disables skip', () => {
+  const viewer = createReplay({ seat: 0, send: assert.fail })
+  const frames = goalSequence()
+  for (const s of frames) viewer.record(s)
+  assert.deepEqual(viewer.sample(0), frames[0])
+  viewer.record({ ...frames.at(-1), phase: 'fulltime', endReason: 'forfeit' })
+  assert.equal(viewer.sample(10), null)
+  viewer.skip()
+})
+
 test('bounds history by simulation time and isolates rematches and disposal', () => {
   const viewer = createReplay({ send: assert.fail, seat: 0 })
   for (let tick = 0; tick < 600; tick += 3) viewer.record(state(tick))

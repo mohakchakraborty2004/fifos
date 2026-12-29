@@ -3,6 +3,7 @@
 const HZ = 60
 const LOOKBACK = 150 // 2.5 seconds, leaving room for the goal in a 3 s hold.
 const FRAME_TICKS = 3 // Show the final decision for one 20 Hz snapshot interval.
+const CLOSE_MARGIN = 12 // 0.2 s on either side of contact within B12's 0.5 s stoppage.
 
 /**
  * Feed decoded, authoritative snapshots to record, including during playback.
@@ -30,7 +31,8 @@ export function createReplay({ send, seat }) {
       history = []
       latest = undefined
     }
-    if (latest && s.tick <= latest.tick) return
+    // C01 can confirm a B05 forfeit at the current, already recorded tick.
+    if (latest && (s.tick < latest.tick || (s.tick === latest.tick && s.phase !== 'fulltime'))) return
 
     const entering = latest?.phase !== s.phase || latest.period !== s.period
     if (entering) {
@@ -48,13 +50,23 @@ export function createReplay({ send, seat }) {
     history.push(latest)
     if (!entering || history.length < 2 || s.phase === 'live') return
 
-    // A save or post can rebound into play. Only replay it during a stoppage.
-    if (s.phase === 'stoppage' && !history.some(frame => frame.events.some(event =>
-      event.tick >= history[0].tick && (event.type === 'post' || event.type === 'save')
-    ))) return
-
     // Pin the original frames even as later snapshots age out of the window.
-    clip = history.slice()
+    if (s.phase === 'stoppage') {
+      // The goal lookback would often end before the save was shown. Use the
+      // latest impact tick, even when its event persists across many packets.
+      let impact = -Infinity
+      for (const frame of history) {
+        for (const event of frame.events) {
+          if (event.type === 'post' || event.type === 'save') impact = Math.max(impact, event.tick)
+        }
+      }
+      if (impact < history[0].tick) return
+      const frames = history.filter(frame => Math.abs(frame.tick - impact) <= CLOSE_MARGIN)
+      if (!frames.some(frame => frame.tick >= impact)) return
+      clip = frames
+    } else {
+      clip = history.slice()
+    }
     startMs = null
   }
 
@@ -69,7 +81,11 @@ export function createReplay({ send, seat }) {
     startMs ??= nowMs
     // Allow a microsecond of clock roundoff at 1/60 s boundaries.
     const tick = clip[0].tick + (nowMs - startMs + 0.001) * HZ / 1000
-    if (tick >= clip[clip.length - 1].tick + FRAME_TICKS) {
+    // A save and whistle can share a tick. Hold that last frame long enough
+    // to see the contact, still yielding immediately on an actual restart.
+    const end = latest?.phase === 'stoppage' ? clip[0].tick + 2 * CLOSE_MARGIN
+      : clip[clip.length - 1].tick
+    if (tick >= end + FRAME_TICKS) {
       clip = null
       return null
     }

@@ -134,13 +134,57 @@ test('flexing one hip moves its boot forward while the support boot stays plante
       assert.ok(p.z > position.getZ(i) + .5)
       moved++
     } else {
-      near(p.y, 0)
+      near(p.y, position.getY(i))
       near(p.z, position.getZ(i))
-      planted++
+      assert.ok(p.y >= -1e-6)
+      if (Math.abs(p.y) < 1e-6) planted++
     }
   }
   assert.ok(moved && planted)
   athlete.dispose()
+})
+
+test('sleeves and shorts stay joined through a bent sprint pose at both distances', () => {
+  const player = home.players.find(p => p.id === home.captain)
+  const { root, joints, dispose } = createAthlete(THREE, { player, club: home })
+  joints.chest.rotation.y = .3
+  joints.leftShoulder.rotation.z = .17
+  joints.leftArm.rotation.x = .86
+  joints.rightArm.rotation.x = -.9
+  joints.leftUpLeg.rotation.x = -1.2
+  joints.rightUpLeg.rotation.x = .5
+  root.updateMatrixWorld()
+  for (const { object: mesh } of root.levels) {
+    const { geometry } = mesh
+    const { position, normal } = geometry.attributes
+    const shirt = geometry.groups[1]
+    const torso = new Set(geometry.index.array.subarray(shirt.start))
+    const seams = new Map()
+    const point = i => new THREE.Vector3().fromBufferAttribute(position, i).divideScalar(player.height)
+    for (let i = 0; i < position.count; i++) {
+      const key = point(i).toArray().map(x => Math.round(x * 1e6)).join(',')
+      if (!seams.has(key)) seams.set(key, [])
+      seams.get(key).push(i)
+    }
+    const armholes = [0, 0]
+    let rise = 0
+    for (const [a, ...rest] of seams.values()) {
+      if (!rest.length) continue
+      const { x, y } = point(a)
+      if (y > .7 && rest.some(b => torso.has(a) !== torso.has(b))) armholes[Number(x > 0)]++
+      else if (Math.abs(x) < 1e-6 && y > .43 && y < .53) rise++
+      else continue
+      const posed = i => mesh.getVertexPosition(i, new THREE.Vector3())
+      const direction = i => new THREE.Vector3().fromBufferAttribute(normal, i)
+      for (const b of rest) {
+        near(posed(a).distanceTo(posed(b)), 0)
+        near(direction(a).distanceTo(direction(b)), 0)
+      }
+    }
+    assert.ok(armholes.every(count => count >= 8), 'both sleeves meet the torso')
+    assert.ok(rise >= 6, 'front and back of shorts meet at the centre')
+  }
+  dispose()
 })
 
 test('B09 atlas has upright outward-facing UVs, white tint and caller lifetime', () => {
@@ -157,8 +201,8 @@ test('B09 atlas has upright outward-facing UVs, white tint and caller lifetime',
     const index = geometry.index.getX(i)
     const u = uv.getX(index), v = uv.getY(index)
     const x = position.getX(index), z = position.getZ(index)
-    if (u > 0 && u < .5) assert.ok(z > 0)
-    if (u > .5 && u < 1) assert.ok(z < 0)
+    if (u > 0 && u < .5) assert.ok(z > 0 || (v === 1 && z === 0))
+    if (u > .5 && u < 1) assert.ok(z < 0 || (v === 1 && z === 0))
     if (u > .5 && u < .75) assert.ok(x > 0)
     if (u > .75) assert.ok(x < 0)
     if (v === 1) assert.ok(position.getY(index) > 1.4)

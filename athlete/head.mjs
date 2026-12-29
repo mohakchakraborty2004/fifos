@@ -10,12 +10,19 @@ export function addHead({ patch, loft, oval, distant }, face = {}) {
   } = face
   const head = 'head'
   const faceWidth = 1 + .26 * (jawScale - 1) + .22 * (browScale - 1)
-  const volume = { shaved: 0, buzz: .002, fade: .006, waves: .01, part: .012,
-    coils: .014, twists: .009 }[style] ?? .008
+  const volume = { shaved: 0, buzz: .002, fade: .006, waves: .01, part: .009,
+    coils: .013, twists: .013 }[style] ?? .005
   const bind = y => y < .85 ? ['chest', 'neck', .35] : ['neck', head, clamp((y - .85) / .04)]
   patch(distant ? distantCranium : cranium, 1, bind, (x, offset, z) => {
     const y = 1 + offset, side = Math.abs(x)
     const p = { x, y, z, color: skin, u: .5 + x * 8, v: .84 + offset * 4.7 }
+    // Extend and taper the cut neck edge inside the shirt.
+    if (y < .867) {
+      const collar = clamp((.867 - y) / .028)
+      p.y -= .019 * collar
+      p.x *= 1 - .25 * collar
+      p.z *= 1 - .13 * collar
+    }
     // Recess the scalp under the hair shell, leaving the ears and temples free.
     if (volume) {
       const covered = clamp((y - .934 - .45 * z) / .018)
@@ -30,6 +37,12 @@ export function addHead({ patch, loft, oval, distant }, face = {}) {
     p.z += .012 * (jawScale - 1) * jaw * clamp((z - .02) / .03)
     p.z += .026 * (noseScale - 1) * nose
     p.shade = .79 + .21 * clamp((y - .86) / .023)
+    // Taper into the sideburns instead of stopping above the ears.
+    if (volume && side < .046 && z < .031 &&
+        y > .928 + .56 * z - .014 * clamp(1 - Math.abs(z - .017) / .012)) {
+      p.color = hair
+      p.shade *= .68
+    }
     if (z > .055 && side < .014 && y > .887 && y < .897) {
       p.shade *= .48
     }
@@ -60,31 +73,48 @@ export function addHead({ patch, loft, oval, distant }, face = {}) {
     })
   }
   if (!volume) return
-  // Follow the temples down to the nape independently of scalp tessellation.
+  // A close undercut follows the ears and curves in at the nape.
+  // Above the temples, move the crest independently of the hairline.
+  const curly = style === 'coils' || style === 'twists'
+  const parted = style === 'part'
   loft(0, [
-    [.936, .043, .058, -.002], [.941, .0465, .063, -.002],
-    [.966, .045, .06, -.003], [.98, .04, .052, -.003],
-    [.992, .031, .04, -.004], [1, .014, .02, -.005]
+    [.936, .037, .049, -.002], [.942, .044, .058, -.002],
+    [.957, .044, .060, -.002], [.971, .041, .057, -.003],
+    [.987, .033, .045, -.004], [1, .013, .018, -.005]
   ], hair, head, {
     sides: 24, tile: 'hair',
     shape(p, dx, dz, j) {
       const t = j / 5
-      const edge = .032 * dz - .003 * Math.cos(6 * dx) + (style === 'fade' ? .005 : 0)
-      p.y += edge * [1, .99, .37, .1, 0, 0][j] + volume * t
-      if (j < 2 && dz < 0) p.z += (j ? .009 : .014) * Math.abs(dz) ** 3
-      p.x += volume * t * (dx - (style === 'part' ? .92 : 0))
-      p.z += volume * t * dz
-      if (j === 5) p.y += .002 * dz
-      if (style === 'waves') p.y += .002 * Math.sin(dx * 14)
-      p.shade = .6 + .4 * t + .08 * Math.cos(dx * 18)
+      const angle = Math.atan2(dx, dz)
+      const temple = Math.exp(-((Math.abs(dz) - .29) ** 2) * 90)
+      const ridge = Math.sin(7 * angle + 2 * t) + .4 * Math.cos(11 * angle)
+      const front = clamp(dz) ** 2
+      const sweep = parted ? .5 - .5 * dx : .5
+      const edge = .026 * dz - .013 * clamp(-dz) ** 2 + .003 * temple - .003 * front
+        + (style === 'fade' ? .007 : 0) + .002 * ridge
+      p.y += edge * [1, 1, .75, .45, .2, 0][j] + volume * t
+      if (j < 2 && dz < 0) p.z += .016 * Math.abs(dz) ** 3
+      const bulk = volume * (curly ? .87 : .47) * Math.sin(t * Math.PI)
+      p.x += bulk * dx - (parted ? .012 * t ** 2 : 0)
+      p.z += bulk * dz * (.5 + sweep)
+      p.y += (sweep - .5) * .008 * Math.sin(t * Math.PI) + .002 * dz * t
+      if (style === 'crop') p.y -= .003 * front * (1 - t)
+      if (parted) {
+        const part = clamp(1 - Math.abs(dx - .51) / .22)
+        p.y -= .004 * part * clamp(dz) + .004 * dx * (1 - t)
+        p.z -= .003 * part
+      }
+      if (style === 'waves' || curly) p.y += .002 * ridge
+      p.shade = .47 + .53 * t + (style === 'buzz' ? .03 : .13) * ridge
     }
   })
   if (style === 'bun') oval(head, hair, 0, .985, -.056, .025, .025, .025, 10, 'hair')
-  if (!distant && (style === 'coils' || style === 'twists')) {
+  if (!distant && curly) {
     for (let i = 0; i < 13; i++) {
       const t = i * Math.PI * 2 / 13
-      oval(head, hair, .036 * Math.sin(t), .982 + .007 * Math.cos(t) + .002 * Math.sin(5 * t),
-        .046 * Math.cos(t) - .003, .014, style === 'twists' ? .027 : .017, .015, 6, 'hair')
+      const lift = .004 * Math.sin(5 * t) + .002 * Math.cos(3 * t)
+      oval(head, hair, .035 * Math.sin(t), .985 + .007 * Math.cos(t) + lift,
+        .047 * Math.cos(t) - .003, .014, style === 'twists' ? .021 : .016, .016, 6, 'hair')
     }
   }
 }

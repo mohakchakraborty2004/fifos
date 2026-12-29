@@ -203,6 +203,25 @@ test('recall keeps the original restart and sanctions independent misconduct at 
   }
 })
 
+test('a second foul at the loss instant still stands, and retained possession can earn fresh advantage', () => {
+  for (const lost of [true, false]) {
+    const s = match({ possession: 0 })
+    tick(s, [challenge({ reckless: true })])
+    if (lost) s.possession = 1
+    const next = challenge({ pos: point(12), t: 0.25, force: lost ? 1 : 0.35 })
+    const d = tick(s, [next], lost ? [touch('K', 'catch', 0.25)] : [])
+    if (lost) {
+      assert.equal(d.reason, 'serious foul play')
+      assert.deepEqual(d.restart.pos, next.pos)
+      assert.deepEqual(colors(d), ['yellow', 'red'])
+    } else {
+      assert.equal(d.type, 'advantage')
+      assert.deepEqual(s.advantage.decision.restart.pos, next.pos)
+      assert.deepEqual(colors(s.discipline), ['yellow'])
+    }
+  }
+})
+
 test('successful advantage defers reckless caution to stoppage and cancels tactical caution', () => {
   for (const reckless of [true, false]) {
     const s = match({ possession: 0 })
@@ -1047,6 +1066,83 @@ test('C11 keeps a beneficiary goal ahead of a catch, a later foul or loose-ball 
       assert.equal(settled.t, 0.5)
       assert.deepEqual((settled.cards ?? []).map(c => c.reason), dogso ? [] : ['reckless challenge'], later)
       assert.equal(settlePeriodSanctions(s, null, ctx), null)
+    }
+  })
+
+test('a projected foul after a crossing cannot undo an earlier loss of advantage',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const make = await matchFactory(42)
+    for (const loss of [0, 0.25]) for (const late of [false, true]) {
+      const { s, runner, marker, context, adjudicate } = make()
+      s.possession = 0
+      const first = context()
+      const slide = challenge({ kind: 'slide', playerId: marker.id, victimId: runner.id,
+        t: 0.8, pos: point(-20), reckless: true })
+      first.evidence.push(slide)
+      assert.equal(adjudicate(first).type, 'advantage')
+      s.possession = 1
+      s.ball.pos = ball(52.5)
+      const ctx = context()
+      s.ball.pos = ball(52.72) // Whole-ball crossing at t=0.5.
+      if (loss) {
+        const keeper = s.players.find(p => p.team === 1 && p.position === 'GK')
+        s.ball.heldBy = keeper.id
+        s.lastTouch = { ...touch(keeper.id, 'catch', loss, ball(52.555)), tick: s.tick, deliberate: false }
+        ctx.touches.push(s.lastTouch)
+      }
+      if (late) ctx.evidence.push({ ...slide, t: 0.85, pos: point(12), force: 1, reckless: false })
+      const d = adjudicate(ctx)
+      assert.equal(d.reason, 'advantage recalled')
+      assert.equal(d.t, loss)
+      assert.equal(d.offenceTick, 1)
+      assert.deepEqual(d.restart, { kind: 'direct', team: 0, pos: slide.pos })
+      assert.deepEqual(s.score, [0, 0])
+      assert.deepEqual(d.cards, [{ playerId: marker.id, color: 'yellow', reason: 'reckless challenge' }])
+      assert.equal(s.stats[1].fouls, 1)
+      assert.equal(settlePeriodSanctions(s, null, ctx), null)
+    }
+  })
+
+test('a real keeper catch and a second slide are decided in contact order',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { launch, place, radius, xy, xyz } = await import('../sim-qa/support.mjs')
+    const make = await matchFactory(42)
+    const slide = { action: 'slide', edge: 'press', aim: xy(1) }
+    for (const later of [false, true]) {
+      const { s, runner, marker, tick } = make()
+      const slider = s.players.find(p => p.team === 1 && p.position === 'DF' && p !== marker)
+      place(s.players.find(p => p.team === 1 && p.position === 'GK'), 37.4, 0)
+      place(runner, 35.6, 0)
+      place(marker, 34.95, 0).facing = xy(1)
+      place(slider, 26, 5).facing = xy(1)
+      slider.vel = xy(7)
+      // Move the second victim 25 cm to put the slide on either side of the catch.
+      place(s.players.find(p => p.team === 0 && p.position === 'MF'), later ? 29.45 : 29.2, 5)
+      launch(s, xyz(36, radius), xyz(3))
+      s.possession = 0
+      s.lastTouch = { ...touch(runner.id, 'dribble', 0, { ...s.ball.pos }), team: 0, tick: 0 }
+      tick({}, slide)
+      const original = s.advantage.decision.restart
+      const run = { move: xy(1), aim: xy(1), sprint: true }
+      tick({}, { ...run, action: 'switch', edge: 'press', aim: xy(-9, 5) })
+      for (let i = 3; i < 17; i++) tick({}, run)
+      tick({}, { ...run, ...slide })
+      const hit = s.events.find(e => e.type === 'tackle' && e.playerId === slider.id)
+      assert.equal(hit.outcome, 'playerFirst')
+      assert.equal(s.lastTouch.kind, 'catch')
+      assert.equal(hit.tick, s.lastTouch.tick)
+      assert.ok(later ? hit.t > s.lastTouch.t : hit.t < s.lastTouch.t)
+      assert.deepEqual(s.restart.pos, later ? original.pos : hit.pos)
+      assert.equal(slider.red, !later)
+      tick()
+      assert.equal(s.events.filter(e => e.type === 'whistle').length, 1)
+      assert.deepEqual(s.events.filter(e => e.type === 'card').map(e => e.color),
+        later ? ['yellow'] : ['yellow', 'red'])
+      assert.equal(s.stats[1].fouls, later ? 1 : 2)
+      assert.equal(s.stats[1].yellowCards, 1)
+      assert.equal(s.stats[1].redCards, later ? 0 : 1)
     }
   })
 

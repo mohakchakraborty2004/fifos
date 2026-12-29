@@ -223,8 +223,10 @@ export function evaluateFouls(state, ctx) {
       ctx.advantageAtStart = { pending: { ...pending }, cards: m.cards.slice() }
     }
     pending.shot ||= shot
-    if (!pending.shot && lost && (!foul || foul.decision.team !== pending.team)) {
-      const lossT = s.possession === null ? Math.max(0, expiresAt) : takeover
+    const lossT = s.possession === null ? Math.max(0, expiresAt) : takeover
+    // A second foul against the beneficiary takes priority at or before the loss.
+    const fouledAgain = foul?.decision.team === pending.team && foul.decision.t <= lossT
+    if (!pending.shot && lost && !fouledAgain) {
       const t = Math.min(lossT, foul?.decision.t ?? 1)
       // The original restart stands. At the whistle only independent misconduct
       // survives, since the new challenge cannot deny an attack already stopped.

@@ -607,17 +607,153 @@ for (const kind of ['direct', 'indirect']) for (const team of [0, 1]) {
   }
 }
 
-test('an attacking keeper substitution, unprepared kick or unrelated restart keeps interpolation', () => {
+// Model the two placements in a single C12 substitution snapshot. Include
+// a 1.5 m swap that cannot be detected by the per-player distance cut.
+function restartSwap(kind, team, { short = false, pending = false } = {}) {
+  const { live } = samples()
+  const sign = live.attack[team]
+  const defence = 1 - team
+  const mark = { corner: [52.5, 34], throw: [38, 34], goalKick: [-47, 0], kickoff: [0, 0],
+    drop: [20, 0], direct: [35, 0], indirect: [35, 0], penalty: [41.5, 0] }
+  const [x, z] = mark[kind]
+  const before = { ...live, tick: 1, phase: kind === 'kickoff' ? 'kickoff' : 'restart',
+    restart: { kind, team, pos: { x: x * sign, z } } }
+  const [dismissed, standIn] = before.players.filter(p => p.team === defence)
+  dismissed.red = true
+  standIn.pos = { x: 51 * sign, z: short ? 3 * sign : 0 }
+  const outgoing = local(before, defence)
+  outgoing.pos = short ? { x: 51 * sign, z: 4.5 * sign } : { x: 4 * sign, z: -9 * sign }
+  if (pending) before.phase = 'stoppage'
+  else prepareRestart(before, { dt: 1 / 60, commands: {}, emit() {} })
+  before.tick = 6
+  const after = advance(before)
+  const reserve = local(after, defence)
+  reserve.id = team ? 'CBA-nor' : 'VGR-cor'
+  reserve.position = 'GK'
+  reserve.pos = { ...standIn.pos }
+  after.players.find(p => p.id === standIn.id).pos = { ...outgoing.pos }
+  after.selected[defence] = after.nextSelected[defence]
+  after.nextSelected[defence] = standIn.id
+  return { before, after, standIn, reserve }
+}
+
+for (const kind of ['corner', 'throw', 'goalKick', 'kickoff', 'drop']) {
+  test(`prepared ${kind} swaps a defending keeper and stand-in together at either end`, () => {
+    for (const team of [0, 1]) for (const short of [true, false]) {
+      const { before, after, standIn, reserve } = restartSwap(kind, team, { short })
+      for (const seat of [0, 1]) {
+        let now = 100
+        const client = createSync({ seat, send: assert.fail, now: () => now })
+        const initial = published(encodeSnapshot(before, null, 3, epoch + now), 1)
+        assert.ok(client.receive(initial))
+        now = 150
+        const swap = published(encodeSnapshot(after, before, 4, epoch + now), 2)
+        assert.equal(swap.type, 'snapshot')
+        assert.ok(client.receive(swap))
+        assert.equal(client.receive(initial), false)
+        for (const ms of [150, 175, 199]) {
+          const timing = {}
+          const shown = client.sample(ms, timing)
+          const onSpot = shown.players.filter(p => !p.red &&
+            p.pos.x === standIn.pos.x && p.pos.z === standIn.pos.z)
+          assert.deepEqual(onSpot.map(p => p.id), [reserve.id])
+          assert.deepEqual(shown.players, swap.state.players)
+          assert.deepEqual(shown.selected, after.selected)
+          assert.deepEqual(shown.nextSelected, after.nextSelected)
+          assert.equal(timing.playerTicks[standIn.id], after.tick)
+          assert.equal(timing.playerTicks[reserve.id], after.tick)
+          assert.equal(timing.ballTick, after.tick)
+        }
+        client.dispose()
+      }
+    }
+  })
+}
+
+for (const kind of ['corner', 'throw', 'goalKick', 'kickoff', 'drop', 'direct', 'indirect', 'penalty']) {
+  test(`keeper changes during a ${kind} stoppage precede preparation on both seats`, () => {
+    for (const team of [0, 1]) for (const waiting of [false, true]) {
+      const { before, after, standIn, reserve } = restartSwap(kind, team, { short: true, pending: true })
+      if (waiting) {
+        // A delayed entrant is outside the roster until admitted.
+        const defence = 1 - team
+        const outgoing = local(before, defence)
+        const index = before.players.indexOf(outgoing)
+        before.players.splice(index, 1)
+        before.selected[defence] = before.nextSelected[defence]
+        before.personnel = [{ waiting: [], injuries: [] }, { waiting: [], injuries: [] }]
+        after.personnel = structuredClone(before.personnel)
+        before.personnel[defence].waiting.push({ index, player: { ...reserve, pos: outgoing.pos },
+          outId: outgoing.id, attack: before.attack[defence], elapsed: 60 })
+      }
+      const stable = advance(after)
+      const runner = stable.players.find(p => p.team === team && p.position === 'MF')
+      runner.pos.x += 0.4
+      const prepared = advance(stable)
+      prepared.phase = kind === 'kickoff' ? 'kickoff' : 'restart'
+      prepareRestart(prepared, { dt: 1 / 60, commands: {}, emit() {} })
+      for (const seat of [0, 1]) {
+        let now = 100
+        const client = createSync({ seat, send: assert.fail, now: () => now })
+        const receive = (s, prev) => assert.ok(client.receive(encodeSnapshot(s, prev, 0, epoch + now)))
+        receive(before, null)
+        now = 150
+        receive(after, before)
+        for (const ms of [150, 175]) {
+          const timing = {}
+          const shown = client.sample(ms, timing)
+          assert.deepEqual(shown.players, after.players)
+          assert.equal(timing.playerTicks[standIn.id], after.tick)
+          assert.equal(timing.playerTicks[reserve.id], after.tick)
+          assert.equal(shown.restart.preparedTick, undefined)
+        }
+        now = 200
+        receive(stable, after)
+        const x = client.sample(225).players.find(p => p.id === runner.id).pos.x
+        assert.ok(Math.abs(x - runner.pos.x + 0.2) < 1e-8)
+        now = 250
+        receive(prepared, stable)
+        const shown = client.sample(now)
+        assert.equal(shown.restart.preparedTick, prepared.tick)
+        assert.deepEqual(shown.players, JSON.parse(JSON.stringify(prepared.players)))
+        client.dispose()
+      }
+    }
+  })
+}
+
+test('a released throw, drop or live ball stays in flight through a keeper change', () => {
+  for (const kind of ['throw', 'drop', 'live']) {
+    const { before, after } = restartSwap(kind === 'live' ? 'throw' : kind, 0)
+    if (kind === 'live') {
+      before.phase = after.phase = 'live'
+      before.restart = after.restart = null
+    } else before.restart.released = after.restart.released = true
+    before.ball.pos.y = 1.5
+    after.ball.pos.y = 1.2
+    let now = 100
+    const client = createSync({ seat: 0, now: () => now, send: assert.fail })
+    assert.ok(client.receive(encodeSnapshot(before, null, 0, epoch + now)))
+    now = 150
+    assert.ok(client.receive(encodeSnapshot(after, before, 0, epoch + now)))
+    const timing = {}
+    assert.ok(Math.abs(client.sample(175, timing).ball.pos.y - 1.35) < 1e-8)
+    assert.equal(timing.ballTick, 7.5)
+    client.dispose()
+  }
+})
+
+test('attacking keeper changes, unprepared kicks and ordinary corner substitutions keep interpolation', () => {
   for (const change of ['attack', 'unprepared', 'corner']) {
-    const { before, after } = freeKickSubstitution('direct', 0, false)
-    if (change === 'attack') {
-      after.players = structuredClone(before.players)
-      after.players[0].id = 'CBA-nor'
-    } else if (change === 'unprepared') {
+    const { before, after } = change === 'corner'
+      ? restartSwap('corner', 0) : freeKickSubstitution('direct', 0, false)
+    if (change === 'unprepared') {
       delete before.restart.preparedTick
       delete after.restart.preparedTick
     } else {
-      before.restart.kind = after.restart.kind = 'corner'
+      after.players = structuredClone(before.players)
+      if (change === 'attack') after.players[0].id = 'CBA-nor'
+      else after.players.find(p => p.id === 'VGR-hal').id = 'VGR-dun'
     }
     const runner = after.players[2]
     const start = runner.pos.x

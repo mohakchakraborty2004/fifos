@@ -1,4 +1,4 @@
-import { arrange, assign, assignPenaltyKeeper, available, distance, mark, refreshFreeKickWall } from './placement.mjs'
+import { arrange, assign, assignPenaltyKeeper, available, distance, mark, refreshDefenders, refreshFreeKickWall } from './placement.mjs'
 import { contact, intent, keeperInput, receiverRun } from './commands.mjs'
 import { pitch } from '../pitch/index.mjs'
 
@@ -67,6 +67,22 @@ export function refreshPenaltyKeeper(s) {
   }
   arrange(s,r,end(s,r),changed)
   return true
+}
+
+/**
+ * After a successful defending substitution, before publishing the new squad.
+ * @param {State} s
+ * @param {string} [previousKeeperId] Effective keeper before the change.
+ * @returns {boolean} Whether the defending assignment or wall changed.
+ */
+export function refreshDefendingRestart(s,previousKeeperId) {
+  const r = s.restart
+  if (!r || r.released || !['stoppage','goal','kickoff','restart'].includes(s.phase)) return false
+  if (r.kind === 'penalty') return refreshPenaltyKeeper(s)
+  if (r.preparedTick != null && (r.kind === 'direct' || r.kind === 'indirect')) {
+    return refreshFreeKickWall(s,previousKeeperId)
+  }
+  return refreshDefenders(s,r,previousKeeperId)
 }
 
 /**

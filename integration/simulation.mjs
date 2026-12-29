@@ -5,7 +5,7 @@ import { DT, TICK_HZ } from '../contracts/index.mjs'
 import { clubs } from '../roster/index.mjs'
 import { applyLineups, applyTactics } from '../lineup/index.mjs'
 import { createMatch, trackPenalty, stepMatch, substitute, endGoalHold } from '../match/index.mjs'
-import { prepareRestart, executeRestart, confirmRestart, refreshPenaltyKeeper, refreshFreeKickWall } from '../restarts/index.mjs'
+import { prepareRestart, executeRestart, confirmRestart, refreshDefendingRestart } from '../restarts/index.mjs'
 import { selectPlayers } from '../selection/index.mjs'
 import { planAI } from '../tactics/index.mjs'
 import { planKeepers, keeperContacts } from '../keeper/index.mjs'
@@ -158,7 +158,20 @@ export function step(s, inputs = [null,null], connected = [true,true], carry) {
   const offside = evaluateOffside(s,ctx)
   const foul = evaluateFouls(s,ctx)
   const ruling = decide(s,ctx,offside,foul)
-  stepMatch(s,finalizeSanctions(s,ruling,ctx),ctx)
+  const decision = finalizeSanctions(s,ruling,ctx)
+  // Late substitutes enter at the next qualifying stoppage, after the
+  // original tactics message. Capture the defender before B12 admits them.
+  const restart = decision?.type === 'restart' || decision?.type === 'card' ? decision.restart : null
+  const defending = restart?.team === 0 ? 1 : 0
+  const waiting = s.phase === 'live' && restart
+    ? /** @type {Parameters<typeof effectiveKeeper>[0]} */ (s).personnel?.[defending]?.waiting
+    : undefined
+  const priorCount = waiting?.length ?? 0
+  const priorKeeper = priorCount ? effectiveKeeper(s,defending)?.id : undefined
+  stepMatch(s,decision,ctx)
+  if (s.phase === 'stoppage' && waiting && waiting.length < priorCount) {
+    refreshDefendingRestart(s,priorKeeper)
+  }
   if (s.period !== period) {
     for (const p of s.players) {
       if (p.impact?.kind === 'fall' || p.impact?.kind === 'slide') p.recovery = 0
@@ -189,17 +202,11 @@ export function lobbyMessage(room,seat,msg) {
 
 export function message(s,seat,msg) {
   if (msg.type === 'tactics') {
-    const r = s.restart
-    const defendingSub = msg.inId && r?.team === 1-seat
-    const freeKick = defendingSub && s.phase === 'restart' && r.preparedTick != null &&
-      !r.released && (r.kind === 'direct' || r.kind === 'indirect')
-    const previousKeeper = freeKick ? effectiveKeeper(s,seat)?.id : undefined
+    const defendingSub = msg.inId && s.restart?.team === 1-seat
+    const previousKeeper = defendingSub ? effectiveKeeper(s,seat)?.id : undefined
     const result = applyTactics(s,seat,msg,context(s))
     // A reconnect can publish the changed squad before the next simulation tick.
-    if (result.ok && defendingSub) {
-      if (freeKick) refreshFreeKickWall(s,previousKeeper)
-      else if (r.kind === 'penalty') refreshPenaltyKeeper(s)
-    }
+    if (result.ok && defendingSub) refreshDefendingRestart(s,previousKeeper)
     return result
   }
   if (msg.type === 'skip' && voteSkip(s,seat)) return endGoalHold(s)

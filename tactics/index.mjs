@@ -9,6 +9,8 @@
  */
 
 const goal = 52.5
+const strikes = new Set(['pass', 'driven', 'through', 'loft', 'cross', 'cutback', 'oneTwo',
+  'shot', 'placed', 'power', 'chip', 'volley', 'header'])
 /** @type {(n:number, low:number, high:number) => number} */
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n))
 /** @type {(a:V2, b:V2) => number} */
@@ -185,6 +187,11 @@ function onBall(s, c, p, mates, rivals, line) {
   const drive = field(sign * goal, ball.z * 0.28)
   steer(c, p, distance(p.pos, ball) > 0.7 ? ball : drive)
   c.aim = direction(ball, drive, sign)
+
+  // Under pressure the ball can still be within boot reach during the
+  // follow-through. Only a confirmed strike starts this 0.2 s recovery.
+  const last = s.lastTouch
+  if (last?.playerId === p.id && strikes.has(last.kind) && s.tick - last.tick < 12) return
 
   // Different scan intervals and small aim errors without any private state
   // or random draws. Pressure shortcuts the wait for the next scan.

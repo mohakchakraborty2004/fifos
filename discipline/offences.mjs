@@ -1,3 +1,4 @@
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { pitch, restartPosition } from '../pitch/index.mjs'
 
 /**
@@ -141,7 +142,7 @@ export function classify(s, ctx, e) {
   let reason = level
   let indirect = false
   if (hand) {
-    if (player.position === 'GK' && inArea(s, player.team, pos)) return null
+    if (effectiveKeeper(s, player.team)?.id === player.id && inArea(s, player.team, pos)) return null
     if (!e.deliberate && !e.unnatural && !e.immediateGoal) return null
     reason = 'handball'
   } else if (hold) reason = 'holding'

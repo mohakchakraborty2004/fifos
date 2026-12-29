@@ -43,7 +43,13 @@ async function launch(t) {
 }
 
 test('D01 Playwright • two real lobby screens and keyboard controls', { skip }, async t => {
-  log(t, await testLobby({ url, browser: await launch(t) }))
+  const [browser, secondBrowser] = await Promise.all([launch(t), launch(t)])
+  await testLobby({ url, browser, secondBrowser, rapid: true, log: result => log(t, result) })
+})
+
+test('D01 Playwright • direct browser stalls and one J release per seat', { skip }, async t => {
+  const [browser, secondBrowser] = await Promise.all([launch(t), launch(t)])
+  await testLobby({ url, browser, secondBrowser, log: result => log(t, result) })
 })
 
 test('D01 Playwright • separate Chromium contexts over /ws', { skip }, async t => {

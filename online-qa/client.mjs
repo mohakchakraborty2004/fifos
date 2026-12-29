@@ -23,13 +23,11 @@ export function playwrightTransport(browser) {
     const context = await browser.newContext()
     try {
       const page = await context.newPage()
-      // Use the server origin for browser handshake checks. Do not start
-      // the game's second input pump on these protocol-only pages.
-      const origin = new URL(url)
-      origin.protocol = 'http:'
-      await page.route('**/*', route =>
-        route.request().resourceType() === 'document' ? route.continue() : route.abort())
-      await page.goto(origin.origin)
+      // A real same-origin text resource gives Chromium a loopback document
+      // without starting the app's input pump. testLobby covers the UI itself.
+      const document = new URL('/contracts/index.mjs', url)
+      document.protocol = 'http:'
+      await page.goto(document.href)
       await page.exposeFunction('frame', receive)
       await page.exposeFunction('ended', closed)
       await page.evaluate(url => new Promise((resolve, reject) => {
@@ -55,7 +53,12 @@ export function playwrightTransport(browser) {
  * movement updates can actually be discarded, never base-dependent deltas. */
 function link(rtt, seed, counters) {
   let due = 0
-  const timers = new Set()
+  const queue = []
+  let timer
+  function drain() {
+    while (queue.length && queue[0].due <= performance.now()) queue.shift().fn()
+    if (queue.length) timer = setTimeout(drain, Math.ceil(queue[0].due - performance.now()))
+  }
   function random() {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
     return seed / 2 ** 32
@@ -70,13 +73,11 @@ function link(rtt, seed, counters) {
     if (lost) counters.stalls++
     const now = performance.now()
     due = Math.max(due, now + rtt * (0.4 + 0.2 * random())) + (lost ? rtt : 0)
-    const timer = setTimeout(() => {
-      timers.delete(timer)
-      fn()
-    }, Math.ceil(due - now))
-    timers.add(timer)
+    // Equal deadlines after a stall must still preserve receive order.
+    queue.push({ fn, due })
+    if (queue.length === 1) timer = setTimeout(drain, Math.ceil(due - now))
   }
-  return { deliver, stop: () => timers.forEach(clearTimeout) }
+  return { deliver, stop() { clearTimeout(timer); queue.length = 0 } }
 }
 
 export function distribution(values) {
@@ -103,6 +104,22 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
   const down = link(rtt, 124 + 2 * id, counters)
   const start = performance.now()
   const pending = new Map()
+  const traffic = { peakIssued1s: 0, peakSent1s: 0, peakSent17ms: 0, rateErrors: {} }
+  const issued = [], sent = []
+  function noteInput(times, seq) {
+    const now = performance.now() - start
+    times.push(now)
+    while (now - times[0] >= 1000) times.shift()
+    if (times === issued) traffic.peakIssued1s = Math.max(traffic.peakIssued1s, times.length)
+    else {
+      traffic.peakSent1s = Math.max(traffic.peakSent1s, times.length)
+      const batch = times.filter(t => now - t < 1000 / 60)
+      if (batch.length > traffic.peakSent17ms) {
+        traffic.peakSent17ms = batch.length
+        traffic.burst = { seq, ms: batch.map(t => +t.toFixed(1)) }
+      }
+    }
+  }
   const responses = [], corrections = [], tickIntervals = []
   let failure, stopped = false, sync, previousFrame
   const client = {
@@ -139,6 +156,13 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
     assert.ok(!before || s.tick >= before.tick, 'tick regressed')
     assert.ok(Number.isInteger(msg.ack) && msg.ack >= client.ack, 'ack regressed')
     assert.ok(Number.isFinite(msg.serverTime), 'missing server time')
+    if (msg.revision !== undefined || client.revision !== undefined) {
+      assert.ok(Number.isSafeInteger(msg.revision) && msg.revision > 0, 'invalid seat revision')
+      if (client.revision !== undefined || client.load) {
+        assert.equal(msg.revision, (client.revision ?? 0) + 1, 'seat revision discontinuity')
+      }
+      client.revision = msg.revision
+    }
     client.ack = msg.ack
     const now = performance.now()
     for (const [seq, when] of pending) {
@@ -196,6 +220,7 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
             client.events.clear()
             pending.clear()
             previousFrame = null
+            client.revision = undefined
             client.ack = -1
             client.seq = 0
           }
@@ -206,6 +231,10 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
         case 'event': record(msg.event); break
         case 'error':
           assert.ok(/^[A-Za-z0-9_-]+$/.test(msg.code), 'missing error code')
+          if (msg.code === 'RATE_LIMITED') {
+            const reason = msg.message.includes('queued') ? 'queue' : 'limiter'
+            traffic.rateErrors[reason] = (traffic.rateErrors[reason] ?? 0) + 1
+          }
           client.errors.push(msg.code)
           break
         case 'disconnect': client.disconnect = msg; break
@@ -227,8 +256,10 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
 
   function transmit(msg) {
     const raw = JSON.stringify(msg)
+    if (msg.type === 'input') noteInput(issued, msg.command.seq)
     up.deliver(() => {
       if (stopped) return
+      if (msg.type === 'input') noteInput(sent, msg.command.seq)
       counters.sent += Buffer.byteLength(raw)
       Promise.resolve().then(() => socket.send(raw)).catch(error => { failure = error })
     }, msg.type === 'input' && msg.command.action === 'none')
@@ -256,8 +287,8 @@ export async function openClient({ url, transport = connect, rtt = 0, createSync
   function report() {
     const seconds = (performance.now() - start) / 1000
     return {
-      seat: client.seat, phases: [...client.phases], tick: client.state?.tick,
-      errors: client.errors.slice(-5), ...counters,
+      seat: client.seat, revision: client.revision, phases: [...client.phases], tick: client.state?.tick,
+      errors: client.errors.slice(-5), traffic, ...counters,
       upBytesPerSecond: Math.round(counters.sent / seconds),
       downBytesPerSecond: Math.round(counters.received / seconds),
       inputToAckMs: distribution(responses), syncCorrectionM: distribution(corrections),

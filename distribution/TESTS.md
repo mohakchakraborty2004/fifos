@@ -1,5 +1,15 @@
 # FIFOS release checks
 
+## Replay coverage
+
+The [integration board](../docs/board.md#continuous-pitchside-playback)
+records Pitchside framing checks at 30, 60 and 120 Hz. At `328164b`,
+repeated seeks still needed corrections to joint poses and ball rotation.
+The multiplayer results below predate Pitchside and do not establish
+end-to-end coverage of this angle.
+
+## Multiplayer and graphics rehearsal
+
 Tested integration `00dc71d47a18c642e834e7ecbaedc23dd062c8ee` on one
 Linux machine with Node 22.24.0, npm 10.9.9 and Chromium 159.0.8154.112
 using SwiftShader. The original export and a second export with updated
@@ -95,9 +105,9 @@ while sending the following keys.
 | Overhead | Manual room code with WebGL disabled | Same rapid sequence |
 
 Each process must use only the game server for HTTP and WebSocket traffic.
-Both WebGL clients must load Three.js and all 40 visual modules in the
-tested export. These include the anatomy, kits, motion, pitch, lighting,
-stadium, goal nets, ball and camera effects.
+Both WebGL clients must load Three.js and every visual module in the
+export. These include the anatomy, kits, motion, pitch, lighting,
+stadium, goal nets, ball, Pitchside camera and broadcast effects.
 These checks require the expected canvas context, at least 60 common
 live ticks and zero server errors. Both players must send movement before
 direction keyup, return to neutral afterward, and have movement, neutral
@@ -132,6 +142,7 @@ path if necessary.
 
 ```sh
 c=/usr/local/bin/chromium
+node --test tests/integration-pitchside.test.mjs
 env -u DISPLAY FIFOS_QA_CHROMIUM="$c" FIFOS_QA_URL=http://127.0.0.1:7315 \
   node --test tests/integration-render.test.mjs
 env -u DISPLAY B07_CHROMIUM="$c" B08_CHROMIUM="$c" B09_CHROMIUM="$c" \

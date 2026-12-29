@@ -1,7 +1,39 @@
 import { check, limiter, validateInput } from './protocol.mjs'
 
+const QUEUE_LIMIT = 8
+const BURST = 10
+
 function controls() {
-  return { seq: -1, tick: 0, ack: -1, revision: 0, pending: [], limit: limiter(60, 10), previous: null }
+  return {
+    seq: -1, tick: 0, ack: -1, revision: 0, pending: [], previous: null,
+    limit: limiter(60, BURST),
+    // Coalescing cannot turn a stream of replacements into unlimited traffic.
+    // Bound raw samples too, allowing up to one queue of superseded samples.
+    samples: limiter(60, BURST + QUEUE_LIMIT)
+  }
+}
+
+// Replace only adjacent continuous controls. A different action, a new press,
+// a release or a cancel always separates runs, even within the same wire tick.
+function continuous(c) {
+  return c && c.edge === 'hold' && c.action !== 'cancel'
+}
+
+function enqueue(stream, command, state) {
+  stream.samples()
+  validateInput(command, state, stream.seq, stream.tick)
+  const queue = stream.pending
+  const last = queue.at(-1)
+  if (continuous(last) && continuous(command) && last.action === command.action) {
+    // Use the latest sample verbatim. held is elapsed time, not an increment.
+    queue[queue.length - 1] = command
+  } else {
+    stream.limit()
+    check(queue.length < QUEUE_LIMIT, 'RATE_LIMITED', 'Too many queued actions.')
+    queue.push(command)
+  }
+  stream.seq = command.seq
+  stream.tick = command.tick
 }
 
 /**
@@ -20,16 +52,7 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
 
   function input(side, command) {
     check(!stopped && !paused, 'NOT_PLAYING', 'Wait for play to resume.')
-    const stream = streams[side]
-    stream.limit()
-    validateInput(command, state, stream.seq, stream.tick)
-    const queue = stream.pending
-    // Supersede an unsimulated movement, but preserve press and release order.
-    if (queue.at(-1)?.action === 'none') queue.pop()
-    check(queue.length < 8, 'RATE_LIMITED', 'Too many queued actions.')
-    queue.push(command)
-    stream.seq = command.seq
-    stream.tick = command.tick
+    enqueue(streams[side], command, state)
   }
 
   function consume(stream) {

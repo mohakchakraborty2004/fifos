@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { clubs, rosterVersion } from '../roster/index.mjs'
-import { badge, chooseKits } from '../identity/index.mjs'
+import { badge, chooseKits, kitSurface } from '../identity/index.mjs'
 
 const rgb = hex => hex.slice(1).match(/../g).map(c => parseInt(c, 16))
 
@@ -69,20 +69,94 @@ test('untrusted metadata cannot inject markup, styles or references', () => {
   assert.doesNotMatch(svg, /script|onload|href|bad|url\(/i)
 })
 
+test('shared knit has periodic unit normals, tailored seams and independently owned maps', async () => {
+  const T = await import('three')
+  const surface = kitSurface(T)
+  const { normalMap, roughnessMap } = surface
+  const { width, height, data } = normalMap.image
+  assert.equal(width, height * 2)
+  assert.equal(normalMap.format, T.RGBAFormat)
+  assert.equal(roughnessMap.format, T.RGFormat)
+  let releases = 0
+  for (const map of [normalMap, roughnessMap]) {
+    assert.equal(map.colorSpace, T.NoColorSpace)
+    assert.equal(map.image.width, width)
+    assert.equal(map.image.height, height)
+    assert.ok(map.flipY && map.generateMipmaps && map.version > 0)
+    assert.equal(map.minFilter, T.LinearMipmapLinearFilter)
+    assert.equal(map.magFilter, T.LinearFilter)
+    assert.equal(map.wrapS, T.RepeatWrapping)
+    assert.equal(map.wrapT, T.RepeatWrapping)
+    map.addEventListener('dispose', () => releases++)
+  }
+  // Crops are expressed in the 512 x 256 colour atlas coordinate system.
+  function sample(u, v) {
+    let slope = 0, finish = 0
+    const scale = width / 512
+    for (let y = -8; y < 8; y++) for (let x = -8; x < 8; x++) {
+      const i = (v * scale + y) * width + u * scale + x
+      const nx = data[i * 4] / 127.5 - 1
+      const ny = data[i * 4 + 1] / 127.5 - 1
+      const nz = data[i * 4 + 2] / 127.5 - 1
+      assert.ok(nz > 0 && Math.abs(Math.hypot(nx, ny, nz) - 1) < .008)
+      slope += nx * nx + ny * ny
+      finish += roughnessMap.image.data[i * 2 + 1]
+    }
+    return { slope: slope / 256, finish: finish / 256 }
+  }
+  const body = sample(128, 128)
+  assert.ok(body.slope > .005 && body.slope < .05)
+  assert.ok(sample(16, 128).finish > body.finish)
+  for (const [u, v] of [[128, 37.5], [384, 16.5], [128, 246], [38, 128]]) {
+    const seam = sample(u, v)
+    assert.ok(seam.slope > 2 * body.slope && seam.finish < body.finish)
+  }
+  // The left and right sides must continue the vent repeat across U=0.
+  const row = width * height / 2
+  for (const [map, stride] of [[normalMap, 4], [roughnessMap, 2]]) {
+    const block = x => map.image.data.subarray((row + x) * stride, (row + x + 8) * stride)
+    assert.deepEqual(block(0), block(width - 8))
+    // The hem and neck taper to the same plain stitch at the V boundary.
+    const wrap = y => map.image.data[(y * width + width / 4) * stride]
+    const reference = height / 2
+    for (const y of [-1, 0]) {
+      assert.ok(Math.abs(wrap((y + height) % height) - wrap(reference + y)) <= 5)
+    }
+  }
+  const other = kitSurface(T)
+  assert.deepEqual(other.normalMap.image.data, data)
+  assert.deepEqual(other.roughnessMap.image.data, roughnessMap.image.data)
+  other.dispose()
+  assert.equal(releases, 0)
+  surface.dispose()
+  surface.dispose()
+  assert.equal(releases, 2)
+})
+
 // Optional real browser pass with the integration package's Playwright and Three.js.
 // B09_CHROMIUM=$(command -v chromium) node --test tests/B09.test.mjs
-if (process.env.B09_CHROMIUM) test('16px masks and actual sRGB shirt panels', async t => {
+async function browserPage(t) {
   const { chromium } = await import('playwright')
-  const browser = await chromium.launch({ executablePath: process.env.B09_CHROMIUM })
+  const env = { ...process.env }
+  delete env.DISPLAY
+  const browser = await chromium.launch({
+    executablePath: process.env.B09_CHROMIUM, env,
+    args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'],
+  })
   t.after(() => browser.close())
   const page = await browser.newPage()
   await page.route('**/*', route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' })
-    if (!/^\/(identity|roster|node_modules\/three\/build)\/[\w.-]+\.m?js$/.test(path)) return route.abort()
+    if (!/^\/(athlete|identity|roster|node_modules\/three\/build)\/[\w.-]+\.m?js$/.test(path)) return route.abort()
     return route.fulfill({ path: new URL('..' + path, import.meta.url).pathname, contentType: 'text/javascript' })
   })
   await page.goto('http://identity.test/')
+  return page
+}
+
+if (process.env.B09_CHROMIUM) test('16px masks and actual sRGB shirt panels', async t => {
+  const page = await browserPage(t)
   const result = await page.evaluate(async () => {
     const THREE = await import('/node_modules/three/build/three.module.js')
     const { clubs } = await import('/roster/index.mjs')
@@ -156,4 +230,83 @@ if (process.env.B09_CHROMIUM) test('16px masks and actual sRGB shirt panels', as
   }
   t.diagnostic(`Minimum contrast between mean panel colours across ${clubs.length ** 2} fixtures is ${minimum.toFixed(2)}`)
   assert.ok(minimum >= 3 && Number.isFinite(minimum))
+})
+
+if (process.env.B09_CHROMIUM) test('B10 knit detail under grazing light fades at match distance', async t => {
+  const page = await browserPage(t)
+  const stats = await page.evaluate(async () => {
+    const T = await import('/node_modules/three/build/three.module.js')
+    const { clubs } = await import('/roster/index.mjs')
+    const { kitTexture, kitSurface } = await import('/identity/index.mjs')
+    const { createAthlete } = await import('/athlete/index.mjs')
+    const renderer = new T.WebGLRenderer()
+    const scene = new T.Scene()
+    const camera = new T.OrthographicCamera(-1, 1, 1, -1, .1, 5)
+    camera.position.set(0, .69, 3)
+    const key = new T.DirectionalLight(0xffffff, 3.8)
+    key.position.set(-4, 1, 1)
+    scene.add(key, new T.AmbientLight(0xffffff, 1))
+    const surface = kitSurface(T)
+    let releases = 0
+    for (const map of [surface.normalMap, surface.roughnessMap]) {
+      map.addEventListener('dispose', () => releases++)
+    }
+    const ctx = new OffscreenCanvas(512, 512).getContext('2d', { willReadFrequently: true })
+    const stats = []
+    for (const club of clubs.slice(0, 2)) {
+      const player = club.players.find(p => p.id === club.captain)
+      const texture = kitTexture(T, club, club.home, player)
+      const athlete = createAthlete(T, { club, player, kit: club.home, texture })
+      const mesh = athlete.root.getObjectByProperty('isSkinnedMesh', true)
+      const material = mesh.material.find(m => m.map === texture)
+      athlete.root.scale.setScalar(1 / player.height)
+      scene.add(athlete.root)
+      function frame(detail, size, stature, offset) {
+        renderer.setSize(size, size)
+        camera.zoom = 2 * stature / size
+        camera.position.x = offset / stature
+        camera.updateProjectionMatrix()
+        material.normalMap = detail ? surface.normalMap : null
+        material.roughnessMap = detail ? surface.roughnessMap : null
+        material.normalScale.set(.55, .55)
+        material.needsUpdate = true
+        renderer.render(scene, camera)
+        if (renderer.getContext().getError()) throw Error('Shirt render failed')
+        ctx.drawImage(renderer.domElement, 0, 0)
+        return ctx.getImageData(0, 0, size, size).data
+      }
+      // Compare paired frames so motion of a silhouette or number does not
+      // count as fabric shimmer. Move across a pixel in four subpixel steps.
+      for (const stature of [2400, 64, 25, 14]) {
+        const size = stature > 64 ? 512 : 32
+        let peak = 0, sum = 0, count = 0
+        for (const offset of size === 512 ? [0] : [0, .25, .5, .75]) {
+          const flat = frame(false, size, stature, offset)
+          const knit = frame(true, size, stature, offset)
+          for (let i = 0; i < flat.length; i += 4) {
+            const diff = Math.max(
+              Math.abs(flat[i] - knit[i]),
+              Math.abs(flat[i + 1] - knit[i + 1]),
+              Math.abs(flat[i + 2] - knit[i + 2]),
+            )
+            peak = Math.max(peak, diff)
+            sum += diff
+            if (diff) count++
+          }
+        }
+        stats.push({ club: club.id, stature, peak, mean: sum / (count || 1), count })
+      }
+      athlete.dispose()
+      texture.dispose()
+      if (releases) throw Error('Athlete disposed shared fabric')
+    }
+    surface.dispose()
+    renderer.dispose()
+    return stats
+  })
+  for (const { club, stature, peak, mean, count } of stats) {
+    t.diagnostic(`${club} at ${stature}px, peak RGB channel change ${peak}, mean over changed pixels ${mean.toFixed(2)}`)
+    if (stature > 64) assert.ok(peak >= 10 && count > 10000)
+    else assert.ok(peak <= 6)
+  }
 })

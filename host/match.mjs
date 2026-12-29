@@ -2,14 +2,14 @@ import { check, limiter, validateInput } from './protocol.mjs'
 
 const QUEUE_LIMIT = 8
 const BURST = 10
+const RAW_BURST = BURST + QUEUE_LIMIT
+const MAX_BORROW = 2
 
 function controls() {
   return {
     seq: -1, tick: 0, ack: -1, revision: 0, pending: [], previous: null,
     limit: limiter(60, BURST),
-    // Coalescing cannot turn a stream of replacements into unlimited traffic.
-    // Bound raw samples too, allowing up to one queue of superseded samples.
-    samples: limiter(60, BURST + QUEUE_LIMIT)
+    credit: RAW_BURST, refilledAt: Date.now(), replaced: 0
   }
 }
 
@@ -19,17 +19,41 @@ function continuous(c) {
   return c && c.edge === 'hold' && c.action !== 'cancel'
 }
 
+// Charge every ordinary sample before validation as usual. After coalescing,
+// at most two action edges can spend future refills. They incur debt only
+// after validation and admission to the same bounded queue as other actions.
+function needsLoan(stream, command) {
+  const now = Math.max(Date.now(), stream.refilledAt)
+  stream.credit = Math.min(RAW_BURST, stream.credit + (now - stream.refilledAt) * 60 / 1000)
+  stream.refilledAt = now
+  if (stream.credit === RAW_BURST) stream.replaced = 0
+  if (stream.credit >= 1) {
+    stream.credit--
+    return false
+  }
+  const edge = command?.action === 'cancel' || (command?.action !== 'none' &&
+    (command?.edge === 'press' || command?.edge === 'release'))
+  check(edge && stream.replaced > 0 && stream.credit >= 1 - MAX_BORROW,
+    'RATE_LIMITED', 'Slow down and retry.')
+  return true
+}
+
 function enqueue(stream, command, state) {
-  stream.samples()
+  const borrow = needsLoan(stream, command)
   validateInput(command, state, stream.seq, stream.tick)
   const queue = stream.pending
   const last = queue.at(-1)
   if (continuous(last) && continuous(command) && last.action === command.action) {
     // Use the latest sample verbatim. held is elapsed time, not an increment.
     queue[queue.length - 1] = command
+    stream.replaced = Math.min(MAX_BORROW, stream.replaced + 1)
   } else {
     stream.limit()
     check(queue.length < QUEUE_LIMIT, 'RATE_LIMITED', 'Too many queued actions.')
+    if (borrow) {
+      stream.credit--
+      stream.replaced--
+    }
     queue.push(command)
   }
   stream.seq = command.seq
@@ -64,6 +88,7 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
 
   function clear(side) {
     streams[side].pending.length = 0
+    streams[side].replaced = 0
     streams[side].previous = null
   }
 

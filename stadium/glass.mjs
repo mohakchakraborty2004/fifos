@@ -35,7 +35,13 @@ export function windscreens(T, scene, root, technical, renderer) {
   target.texture.name = 'Harbour planar reflection'
   glass.emissiveMap = target.texture
   glass.emissive.setRGB(.91, .97, 1)
-  glass.addEventListener('dispose', () => target.dispose())
+  // The 36-row mirror cannot resolve the millimetre-scale turf relief.
+  // Keep the live material and full-field UVs on a two-triangle plane.
+  let flatTurf
+  glass.addEventListener('dispose', () => {
+    flatTurf?.dispose()
+    target.dispose()
+  })
 
   const mirror = new T.PerspectiveCamera()
   mirror.name = 'Dugout reflection'
@@ -101,9 +107,16 @@ export function windscreens(T, scene, root, technical, renderer) {
     const face = renderer.getActiveCubeFace()
     const level = renderer.getActiveMipmapLevel()
     const shadows = renderer.shadowMap.enabled, xr = renderer.xr.enabled, clear = renderer.autoClear
+    const grass = scene.children.find(node => node.name === 'grass' && node.isMesh)
+    const surface = grass?.geometry
     busy = true
     try {
       select()
+      if (surface?.type === 'PlaneGeometry' && surface.index.count > 6) {
+        const {width, height} = surface.parameters
+        flatTurf ??= new T.PlaneGeometry(width, height)
+        grass.geometry = flatTurf
+      }
       renderer.xr.enabled = false
       renderer.shadowMap.enabled = false
       renderer.autoClear = true
@@ -111,6 +124,7 @@ export function windscreens(T, scene, root, technical, renderer) {
       renderer.render(scene, mirror)
       last.copy(eye)
     } finally {
+      if (grass) grass.geometry = surface
       for (const node of changed) node.visible = !node.visible
       changed.length = 0
       renderer.shadowMap.enabled = shadows

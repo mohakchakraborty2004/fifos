@@ -298,10 +298,8 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
       model.practice.clubs[Number(name.at(-1))] = value
     } else if (Object.hasOwn(defaults, name)) {
       const field = name === 'halfSeconds' ? Number(value) : name === 'knockout' ? value === 'true' : value
-      if (!local) {
-        const settings = {...model.settings, [name]: field}
-        return transmit('settings', {settings})
-      }
+      // Other fields may have changed since the last room echo.
+      if (!local) return transmit('settings', {settings: {[name]: field}})
       model.practice.settings[name] = field
     } else return
     render()

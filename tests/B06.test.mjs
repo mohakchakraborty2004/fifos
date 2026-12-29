@@ -125,6 +125,7 @@ async function connect(page) {
         sessionStorage.setItem('seat',packet.token)
         ui.update({room,seat})
       }
+      if (type === 'lobby' && window.heldRooms) return window.heldRooms.push(room)
       if (type === 'lobby' || type === 'load') ui.update({room})
       if (type === 'load') window.load = packet
       if (type === 'error') ui.update({error:packet})
@@ -305,6 +306,44 @@ test('a fresh lobby restores Change Teams for either survivor and resets on room
   }
 })
 
+for (const first of ['duration','weather']) {
+  test('rapid settings edits survive delayed host echoes, ' + first + ' first', async t => {
+    const browser = await onlineBrowser(t)
+    if (!browser) return
+    const host = await client(browser,'',true)
+    const guest = await client(browser,'',true)
+    await host.click('Create Room')
+    await host.field('Nickname').fill('Ada')
+    await host.click('Create Room')
+    const code = await host.page.locator('[data-room-code]').textContent()
+    await guest.click('Join Room')
+    await guest.field('Nickname').fill('Paz')
+    await guest.field('Room code').fill(code)
+    await guest.click('Join Room')
+    await guest.click('Ready')
+    await host.page.locator('.team').last().getByText('Ready',{exact:true}).waitFor()
+
+    // Let the server process both edits before the creator sees either reply.
+    await host.page.evaluate(() => { window.heldRooms = [] })
+    const edits = [['Half duration','180'],['Conditions','rain']]
+    if (first === 'weather') edits.reverse()
+    for (const [label,value] of edits) await host.field(label).selectOption(value)
+    await host.page.waitForFunction(() => window.heldRooms.length === 2)
+    const replies = await host.page.evaluate(() => window.heldRooms)
+    assert.deepEqual(replies[1].settings,{...settings,halfSeconds:180,weather:'rain'})
+    for (const room of replies) {
+      assert.deepEqual(room.seats.map(p => p.ready),[false,false])
+      await host.update({room})
+    }
+    for (const c of [host,guest]) {
+      await c.page.waitForFunction(() => document.querySelector('[name=halfSeconds]').value === '180' &&
+        document.querySelector('[name=weather]').value === 'rain')
+      assert.equal(await c.field('Stadium').inputValue(),'Harbour')
+      assert.ok(await c.page.getByRole('button',{name:'Ready',exact:true}).isEnabled())
+    }
+  })
+}
+
 test('fixed Stadium preserves readiness and canonical settings in rooms and practice', async t => {
   const browser = await browserFor(t)
   if (!browser) return
@@ -343,8 +382,12 @@ test('fixed Stadium preserves readiness and canonical settings in rooms and prac
     assert.equal(await c.field('Conditions').isDisabled(),seat === 1)
     assert.equal(await c.page.locator('.team').last().locator('.accent').textContent(),'Ready')
   }
+  await c.field('Half duration').selectOption('180')
   await c.field('Conditions').selectOption('rain')
-  assert.deepEqual(await c.next(),{v:1,type:'settings',settings:{...settings,weather:'rain'}})
+  await c.field('Rules').selectOption('true')
+  for (const patch of [{halfSeconds:180},{weather:'rain'},{knockout:true}]) {
+    assert.deepEqual(await c.next(),{v:1,type:'settings',settings:patch})
+  }
 })
 
 test('invite, recovery messages, local options, visibility and disposal', async t => {

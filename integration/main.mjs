@@ -381,6 +381,8 @@ function resetLocal() {
 
 function sample(dt) {
   const command = input.sample({tick:latest.tick+1,matchId:latest.matchId,attacking,dt,
+    penaltyTaker: (latest.phase==="restart" || latest.phase==="shootout") && latest.restart?.kind==="penalty" &&
+      latest.restart.team===seat && !latest.restart.released && latest.restart.takerId===latest.selected[seat],
     forward:scene.forward()})
   power = chargePower(latest,seat,command)
   return command

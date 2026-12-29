@@ -409,10 +409,12 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   }
 
   /**
-   * @param {{tick:number,matchId:string,attacking:boolean,forward:V2,dt:number}} frame
+   * Set penaltyTaker only for the selected human taking an unreleased
+   * regulation or shootout penalty. Recheck on every sample, including up.
+   * @param {{tick:number,matchId:string,attacking:boolean,forward:V2,dt:number,penaltyTaker?:boolean}} frame
    * @returns {Command}
    */
-  function sample({ tick, matchId, attacking, forward = { x: 0, z: -1 }, dt = 1 / 60 }) {
+  function sample({ tick, matchId, attacking, forward = { x: 0, z: -1 }, dt = 1 / 60, penaltyTaker = false }) {
     const inactive = disposed || blurred || !!target?.document?.hidden || editing(target?.document?.activeElement)
     const muted = inactive || suspended
     const now = target?.performance?.now()
@@ -428,24 +430,44 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     context = attacking
 
     /** @param {string} name */
-    function amount(name) {
-      if (muted) return 0
-      if (pressed(name)) return 1
+    function analog(name) {
       const { axis } = controls[name]
       if (!axis) return 0
       const value = (axes[Math.abs(axis) - 1] ?? 0) * Math.sign(axis)
       return Math.max(0, value)
     }
 
+    /** @param {string} name */
+    function amount(name) {
+      if (muted) return 0
+      return pressed(name) ? 1 : analog(name)
+    }
+
+    /** @param {string} east @param {string} west @param {string} north @param {string} south */
+    function digitalDiagonal(east, west, north, south) {
+      return pressed(east) !== pressed(west) && pressed(north) !== pressed(south) &&
+        Math.hypot(analog(east) - analog(west), analog(north) - analog(south)) <= deadZone
+    }
+
     const right = amount('right') - amount('left')
     const up = amount('forward') - amount('backward')
     const aimX = amount('aimRight') - amount('aimLeft')
     const aimY = amount('aimUp') - amount('aimDown')
+    const explicit = Math.hypot(aimX, aimY) > deadZone
+    const aim = explicit ? world(aimX, aimY, forward, true) : world(right, up, forward, true)
+    // Penalties use world Z for placement. Keep the camera-relative quadrant,
+    // but give both digital diagonals the same 45° width regardless of yaw.
+    // Movement remains camera-relative, including its contribution to curl.
+    if (penaltyTaker && attacking && aim.x && aim.z && (explicit
+      ? digitalDiagonal('aimRight', 'aimLeft', 'aimUp', 'aimDown')
+      : digitalDiagonal('right', 'left', 'forward', 'backward'))) {
+      aim.x = Math.sign(aim.x) * Math.SQRT1_2
+      aim.z = Math.sign(aim.z) * Math.SQRT1_2
+    }
     return {
       tick, seq: ++seq, matchId,
       move: world(right, up, forward, false),
-      aim: Math.hypot(aimX, aimY) > deadZone
-        ? world(aimX, aimY, forward, true) : world(right, up, forward, true),
+      aim,
       ...actionEdge(attacking, dt, now),
       sprint: !!amount('sprint'), shield: !!amount('shield'), assist: 0.5,
     }

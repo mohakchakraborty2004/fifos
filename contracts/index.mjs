@@ -86,7 +86,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {number} stride 0..1
  * @property {number} recovery Seconds
  * @property {Impact} [impact]
- * @property {{target?:V3 & {t:number}} & Record<string,unknown>} [keeper] World intercept, t seconds to arrival
+ * @property {{target?:(V3 & {t:number})|null} & Record<string,unknown>} [keeper] World intercept, t seconds to arrival
  * @property {number} yellow
  * @property {boolean} red
  */

@@ -172,6 +172,37 @@ test('recall restores original location and caution after a JSON round trip', ()
   assert.equal(tick(copy), null)
 })
 
+test('recall keeps the original restart and sanctions independent misconduct at the whistle once', () => {
+  const yellow = { playerId: 'A', color: 'yellow', reason: 'reckless challenge' }
+  for (const [fields, booked, additional] of [
+    [{ force: 1 }, false, [{ playerId: 'A', color: 'red', reason: 'serious foul play' }]],
+    [{ reckless: true }, true, [yellow, { playerId: 'A', color: 'red', reason: 'second caution' }]],
+    [{ reckless: true, dogso: true }, false, [yellow]],
+    [{ dogso: true }, false, []],
+    [{ spa: true }, false, []],
+    [{ force: 1, t: 0.01 }, false, []]
+  ]) {
+    const s = match({ possession: 0 })
+    if (booked) s.players[0].yellow = 1
+    const original = challenge({ kind: 'slide', reckless: true, pos: point(1, 2) })
+    assert.equal(tick(s, [original]).type, 'advantage')
+    const offenceTick = s.tick
+    s.possession = 1
+    const slide = challenge({ kind: 'slide', playerId: 'A', team: 0, victimId: 'B',
+      t: 0, pos: point(-3, 1), ...fields })
+    const recall = tick(s, [slide, { ...slide }])
+    assert.equal(recall.type, 'restart')
+    assert.equal(recall.reason, 'advantage recalled')
+    assert.equal(recall.offenceTick, offenceTick)
+    assert.equal(recall.t, 0)
+    assert.deepEqual(recall.restart, { kind: 'direct', team: 0, pos: point(1, 2) })
+    assert.deepEqual(recall.cards, [{ ...yellow, playerId: 'B' }, ...additional])
+    assert.equal(finalizeSanctions(s, recall, {}), recall)
+    assert.equal(settlePeriodSanctions(s, null, {}), null)
+    assert.equal(tick(s), null)
+  }
+})
+
 test('successful advantage defers reckless caution to stoppage and cancels tactical caution', () => {
   for (const reckless of [true, false]) {
     const s = match({ possession: 0 })
@@ -728,6 +759,33 @@ test('period expiry drains pending and queued sanctions once, including a second
   assert.deepEqual(s.discipline.cards, [])
   assert.equal(settlePeriodSanctions(s, settled, ctx), settled)
   assert.equal(settlePeriodSanctions(s, null, ctx), null)
+})
+
+test('penalty completion keeps live sanctions pending until a stoppage or actual expiry', () => {
+  for (const phase of ['live', 'expiry', 'extended']) {
+    const s = match({ possession: 0, penaltyExtended: phase === 'extended' })
+    tick(s, [challenge({ reckless: true })])
+    s.tick += 120
+    tick(s)
+    tick(s, [challenge({ playerId: 'K', reckless: true })])
+    const play = { type: 'play', team: 0, reason: 'caught', penaltyComplete: true }
+    // On the exact expiry tick B12 can project the extension before updating state.
+    const ctx = { penaltyExtended: phase !== 'live' }
+    const ruling = finalizeSanctions(s, play, ctx)
+    if (!s.penaltyExtended) {
+      assert.equal(ruling, play)
+      assert.ok(s.advantage)
+      assert.equal(s.discipline.cards.length, 1)
+    }
+    if (phase === 'live') continue
+    const settled = settlePeriodSanctions(s, ruling, ctx)
+    assert.deepEqual(settled.cards.map(c => [c.playerId, c.color]), [['B', 'yellow'], ['K', 'yellow']])
+    assert.deepEqual(settled, { ...play, cards: settled.cards })
+    assert.equal(s.advantage, null)
+    assert.deepEqual(s.discipline.cards, [])
+    assert.equal(settlePeriodSanctions(s, settled, ctx), settled)
+    assert.equal(settlePeriodSanctions(s, null, ctx), null)
+  }
 })
 
 test('expiry respects a prior goal or penalty cutoff and never restores an already settled card', () => {

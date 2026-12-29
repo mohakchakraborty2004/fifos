@@ -96,3 +96,40 @@ test('last-tick goal and penalty take precedence over period end with an outstan
     assert.deepEqual(s.events.filter(e=>e.type==='card').map(e=>e.playerId),[challenge.playerId])
   }
 })
+
+test('recall keeps the original free kick and sanctions independent misconduct at the cutoff',async()=>{
+  const {matchFactory} = await import('../sim-qa/match.mjs')
+  const make = await matchFactory(20260060)
+  for (const t of [0,.25]) {
+    const {s,runner,marker,context,adjudicate,tick} = make()
+    s.possession = 0
+    const original = {type:'challenge',kind:'slide',playerId:marker.id,victimId:runner.id,
+      pos:{x:1,z:2},t:.4,force:.35,speed:3,ballFirst:false,reckless:true}
+    const first = context()
+    first.evidence.push(original)
+    assert.equal(adjudicate(first).type,'advantage')
+    s.possession = 1
+    const second = context()
+    second.evidence.push({...original,playerId:runner.id,victimId:marker.id,
+      pos:{x:-3,z:1},t,force:1,reckless:false})
+    const ruling = adjudicate(second)
+    assert.equal(ruling.reason,'advantage recalled')
+    assert.equal(ruling.t,0)
+    assert.deepEqual(s.restart,{kind:'direct',team:0,pos:original.pos})
+    assert.equal(s.advantage,null)
+    const expected = [[marker.id,'yellow','reckless challenge']]
+    if (t===0) expected.push([runner.id,'red','serious foul play'])
+    for (const elapsed of [0,1,30]) {
+      while (s.tick<2+elapsed) tick()
+      assert.deepEqual(s.events.filter(e=>e.type==='card').map(e=>[e.playerId,e.color,e.reason]),expected)
+      assert.equal(s.events.filter(e=>e.type==='whistle').length,1)
+      assert.equal(marker.yellow,1)
+      assert.equal(runner.red,t===0)
+      assert.deepEqual(s.personnel[0].dismissed,t===0?[runner.id]:[])
+      assert.deepEqual(s.personnel[1].cautions.map(c=>c.playerId),[marker.id])
+      assert.deepEqual(s.stats.map(side=>[side.yellowCards,side.redCards]),[[0,Number(t===0)],[1,0]])
+      assert.equal(s.stats[1].fouls,1)
+      assert.deepEqual(s.discipline.cards,[])
+    }
+  }
+})

@@ -95,9 +95,12 @@ export function createGround(THREE, root, joints) {
     const drive = gather * (1-stand)
     bend(hips, weight, -1.32*recline + .75*drive, turn, -bank)
     const shift = away * avoidance * .135 * steer
+    // Give the folding knee room before the pelvis has turned fully.
+    const recoil = avoidance * smooth(u/.057) * (1-smooth((u-.06)/.09))
     const sit = -(drop*.082 + .06*drive + .072*avoidance*steer*(1-enter))
     hips.position.x += (shift*Math.cos(turn) + sit*Math.sin(turn) - hips.position.x)*weight
     hips.position.z += (sit*Math.cos(turn) - shift*Math.sin(turn) - hips.position.z)*weight
+    hips.position.z -= .04*recoil
     bend(spine, weight, .21*drop + .29*drive, 0, .08*bank)
     bend(chest, weight, .16*drop + .17*drive, -.17*foot*drop, 0)
     bend(neck, weight, .29*recline - .14*drive, 0, 0)

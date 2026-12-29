@@ -980,6 +980,12 @@ test('practice slide keeps the contact, clears the standing player and rises ove
       const old = anglesOf(joints)
       const y = joints.hips.position.y
       r.model.draw(state,hz,{replay:true},p)
+      if (s.tick === 95 || s.tick === 96) {
+        for (const mesh of surfaces(root)) {
+          const gap = skinGap(mesh,['rightFoot','rightToe'],vector().copy(state.ball.pos))-.11
+          assert.ok(gap > 0,'free boot entered the blocked ball before the slide')
+        }
+      }
       if (s.tick < 97) continue
       const at = name => joints[name].getWorldPosition(vector())
       const hip = at('hips')

@@ -295,7 +295,10 @@ function createSolver(THREE, { root, joints }) {
     const across = sideBall - lag*(s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw))
     const stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
       preparing ? age : 0,reset,dribble)
-    for (const leg of legs) leg.constrain(dt, strike && kicking === leg, reset)
+    for (const leg of legs) {
+      if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball)
+      leg.constrain(dt, strike && kicking === leg, reset)
+    }
 
     const time = s.tick / HZ
     const scan = time * 2.7 + p.number * 1.71

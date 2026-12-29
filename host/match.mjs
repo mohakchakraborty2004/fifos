@@ -1,3 +1,4 @@
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { check, elapsedMs, limiter, validateInput } from './protocol.mjs'
 
 const QUEUE_LIMIT = 8
@@ -89,6 +90,11 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
     return command
   }
 
+  function canCarryStance(side, playerId) {
+    return state.players.some(p => p.id === playerId && p.team === side && !p.red && p.position !== 'GK') &&
+      effectiveKeeper(state, side)?.id !== playerId
+  }
+
   // Only movement survives a brief gap. Keep it separate from the input
   // stream so selection, action planning and ACKs see only real samples.
   function movement(stream, side, command, now) {
@@ -102,7 +108,7 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
       // Only B03 may use this stance. Never retain the aim of an action
       // or a keeper. A stationary player can still turn toward explicit aim.
       const stance = command.shield && command.action === 'none' && command.edge === 'hold' &&
-        state.players.some(p => p.id === playerId && p.team === side && !p.red && p.position !== 'GK')
+        canCarryStance(side, playerId)
       stream.motion = move.x || move.z || (stance && (aim.x || aim.z)) ? {
         playerId, move: { ...move }, sprint, aim: stance ? { ...aim } : null,
         tick: state.tick, time: now,
@@ -118,6 +124,15 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
         state.ball.heldBy !== m.heldBy || state.lastTouch?.team !== m.lastTeam) {
       stream.motion = null
       return null
+    }
+    // A stand-in can take over without changing ID or roster position.
+    // Retire the stance permanently, preserving ordinary keeper movement.
+    if (m.aim && !canCarryStance(side, playerId)) {
+      m.aim = null
+      if (!m.move.x && !m.move.z) {
+        stream.motion = null
+        return null
+      }
     }
     return { playerId, move: { ...m.move }, sprint: m.sprint,
       ...(m.aim && { shield: true, aim: { ...m.aim } }) }

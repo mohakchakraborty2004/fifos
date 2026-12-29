@@ -9,6 +9,7 @@ import { createDirectory } from '../rooms/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
 import { clubs, rosterVersion } from '../roster/index.mjs'
 import { samples } from '../contracts/samples.mjs'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { createSync, encodeSnapshot } from '../sync/index.mjs'
 import { createMatch } from '../match/index.mjs'
 import * as integrated from '../integration/simulation.mjs'
@@ -1813,6 +1814,73 @@ test('only a held outfield shield carries aim, including a stationary turn', t =
   assert.deepEqual(gap(cmd('none', 'hold', 0, { shield: true, aim, move })),
     { playerId: keeper.id, move, sprint: false })
   assert.ok(!a.last('error') && !b.last('error'))
+})
+
+for (const team of [0, 1]) {
+  test(`a stand-in keeper on team ${team} receives fresh controls but no shield or aim in gaps`, t => {
+    let elapsed = 0
+    const { pair, loops, steps, simulation } = setup(t, { monotonicNow: () => elapsed })
+    simulation.create = config => {
+      const s = integrated.create({ ...config, seed: 42 })
+      Object.assign(s, { phase: 'live', restart: null, possession: team })
+      const keeper = effectiveKeeper(s, team)
+      keeper.red = true
+      s.personnel[team].dismissed.push(keeper.id)
+      const standIn = effectiveKeeper(s, team)
+      standIn.pos = { x: -45 * s.attack[team], z: 0 }
+      s.selected[team] = s.ball.heldBy = standIn.id
+      s.ball.pos = { ...standIn.pos, y: 1.1 }
+      return s
+    }
+    simulation.step = (state, inputs, connected, carry) => {
+      steps.push({ inputs, carry })
+      integrated.step(state, inputs, connected, carry)
+    }
+    const { a, b, load } = pair()
+    const matchId = load()
+    const peer = [a, b][team]
+    const playerId = team ? 'VGR-blu' : 'CBA-dem'
+    const target = new EventTarget()
+    const device = createInput({ target })
+    t.after(() => device.dispose())
+    for (const code of ['ControlLeft', team ? 'KeyA' : 'KeyD', 'ArrowUp']) {
+      target.dispatchEvent(Object.assign(new Event('keydown'), { code }))
+    }
+    for (let tick = 1; tick <= 6; tick += 2) {
+      const command = device.sample({ matchId, tick, attacking: true })
+      assert.equal(command.shield, true)
+      peer.post('input', { command })
+      loops[0].advance(2 / 60)
+      elapsed += 2000 / 60
+      assert.deepEqual(steps.at(-2).inputs[team], command)
+      assert.equal(steps.at(-1).inputs[team], null)
+      assert.deepEqual(steps.at(-1).carry[team], { playerId, move: command.move, sprint: false })
+    }
+    assert.equal(peer.last('delta').ack, 3)
+  })
+}
+
+test('becoming keeper retires cached stance even if the same player returns to the outfield', t => {
+  const { pair, loops, steps } = setup(t, { monotonicNow: () => 0 })
+  const { a, b, load } = pair()
+  const matchId = load()
+  const advance = () => loops[0].advance(1 / 60)
+  advance()
+  const s = steps[0].state
+  const keepers = [effectiveKeeper(s, 0), effectiveKeeper(s, 1)]
+  s.selected = [0, 1].map(side => s.players.find(p => p.team === side && p.position === 'DF').id)
+  const move = { x: 1, z: 0 }
+  const stance = { shield: true, aim: { x: 0, z: -1 } }
+  a.post('input', controls(matchId)('none', 'hold', 0, { ...stance, move, sprint: true }))
+  b.post('input', controls(matchId)('none', 'hold', 0, stance))
+  advance()
+  advance()
+  assert.ok(steps.at(-1).carry.every(c => c?.shield))
+  for (const red of [true, false]) {
+    for (const keeper of keepers) keeper.red = red
+    advance()
+    assert.deepEqual(steps.at(-1).carry, [{ playerId: s.selected[0], move, sprint: true }, null])
+  }
 })
 
 test('carry expires at six gaps or 100 ms and never acknowledges an action', t => {

@@ -86,10 +86,15 @@ export function intent(s,r,sign,ctx) {
   const cmd = ctx.commands[r.takerId]
   if (!cmd) return keeperFallback(s,r,sign,ctx)
   if (cmd.matchId !== s.matchId || cmd.tick !== s.tick) return null
-  if (cmd.action === 'cancel') {
+  // The host fills gaps with seq 0. After a press, a real neutral always
+  // has a positive sequence because B05 accepts strictly increasing inputs.
+  if (cmd.action === 'none' && cmd.seq === 0) return null
+  if (cmd.action === 'cancel' || cmd.action === 'none') {
     delete r.charge
     return null
   }
+  // A dropped release can leave a charge even when the next press is identical.
+  if (cmd.edge === 'press') delete r.charge
   const aim = direction(r,cmd,sign)
   if (cmd.action === 'run' && cmd.edge === 'press') startRun(s,r,aim)
   if (!strikes.has(cmd.action)) return null

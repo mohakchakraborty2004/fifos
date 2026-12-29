@@ -468,6 +468,89 @@ test('B04 press, missing input, stale or foreign release and cancel cannot commi
   assert.equal(s.restart.charge,undefined)
 })
 
+// A waiting tick must neither take the restart nor change the award.
+function waitForPass(s,command) {
+  const {kind,team} = s.restart
+  const ctx = frame(s)
+  if (command) input(s,ctx,command.action ?? 'pass',command)
+  assert.equal(executeRestart(s,ctx),null)
+  assert.deepEqual(ctx.contacts,[])
+  stepBall(s,ctx)
+  assert.equal(confirmRestart(s,ctx),false)
+  stepMatch(s,decide(s,ctx,null,evaluateFouls(s,ctx)),ctx)
+  assert.equal(s.restart?.kind,kind)
+  assert.equal(s.restart.team,team)
+  assert.equal(s.lastTouch,null)
+}
+
+function releasePass(s,held) {
+  const ctx = frame(s)
+  input(s,ctx,'pass',{edge:'release',held})
+  executeRestart(s,ctx)
+  stepBall(s,ctx)
+  assert.equal(confirmRestart(s,ctx),true)
+  assert.equal(s.phase,'live')
+  assert.equal(s.lastRestart.team,0)
+  assert.equal(s.events.filter(e=>e.type==='kick').length,1)
+  return Math.hypot(s.ball.vel.x,s.ball.vel.z)
+}
+
+for (const reset of ['neutral','cancel','fresh press']) {
+  test('lost release followed by '+reset+' cannot inflate a new kickoff tap',()=>{
+    const s = state('kickoff')
+    const tap = {edge:'press',held:1/60}
+    waitForPass(s,tap)
+    for (let i=2;i<=8;i++) waitForPass(s,{edge:'hold',held:i/60})
+    assert.equal(s.restart.charge.held,8/60)
+    // B05 rejected the rest of the burst, including release 17 and cancel 18.
+    for (let i=9;i<=18;i++) waitForPass(s,null)
+    if (reset==='neutral') {
+      for (let i=0;i<60;i++) {
+        waitForPass(s,{action:'none',edge:'hold',held:0})
+        assert.equal(s.restart.charge,undefined)
+      }
+    } else if (reset==='cancel') {
+      waitForPass(s,{action:'cancel',edge:'press',held:0})
+      assert.equal(s.restart.charge,undefined)
+    }
+    waitForPass(s,tap)
+    assert.equal(s.restart.charge.held,1/60)
+    assert.equal(releasePass(s,1/60),releasePass(state('kickoff'),1/60))
+  })
+}
+
+test('paced hold survives absent input and host gap fills until release',()=>{
+  const s = state('kickoff')
+  waitForPass(s,{edge:'press',held:1/60})
+  for (const held of [0.05,0.12,0.3]) {
+    waitForPass(s,{edge:'hold',held})
+    waitForPass(s,null)
+    waitForPass(s,{action:'none',edge:'hold',held:0,seq:0})
+    assert.equal(s.restart.charge.held,held)
+  }
+  assert.equal(releasePass(s,0),releasePass(state('kickoff'),0.3))
+})
+
+test('a normal paced release can add the final interval of power',()=>{
+  const s = state('kickoff')
+  waitForPass(s,{edge:'press',held:1/60})
+  for (let i=2;i<=9;i++) waitForPass(s,{edge:'hold',held:i/60})
+  const speed = releasePass(s,10/60)
+  assert.equal(speed,releasePass(state('kickoff'),10/60))
+  assert.ok(speed>releasePass(state('kickoff'),1/60))
+})
+
+test('neutral after a lost throw release preserves the award and never auto-throws',()=>{
+  const s = state('throw')
+  waitForPass(s,{edge:'press',held:1/60})
+  waitForPass(s,{edge:'hold',held:0.4})
+  waitForPass(s,{action:'none',edge:'hold',held:0})
+  for (let i=0;i<60;i++) waitForPass(s,null)
+  assert.equal(s.restart.charge,undefined)
+  assert.equal(s.discipline.countdown,null)
+  assert.equal(s.phase,'restart')
+})
+
 test('an extended penalty retains the B12 flag through retake and legal release',()=>{
   const s = state('penalty')
   s.penaltyExtended = true

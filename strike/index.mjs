@@ -56,6 +56,19 @@ function unit(v, fallback) {
   return d > 1e-6 ? { x: v.x / d, z: v.z / d } : fallback
 }
 
+/**
+ * Normalized live kick load before assistance and contact adjustments.
+ * @param {string} action
+ * @param {number} held Seconds held
+ * @returns {number} 0..1, or zero for non-strikes
+ */
+export function liveStrikePower(action, held) {
+  if (!Object.hasOwn(strikes, action) || !(held > 0)) return 0
+  const charge = clamp(held / FULL_CHARGE)
+  // Chips use linear lift control to preserve their calibrated carry.
+  return action === 'chip' ? charge : charge * (1 - 0.14 * (1 - charge) ** 2)
+}
+
 // Estimate how close each defender can get when the pass reaches their
 // projection on the lane. Airborne balls are most vulnerable near the ends.
 /**
@@ -180,9 +193,7 @@ function plan(s, p, c, ctx) {
   // More glancing contact trades forward momentum for spin.
   const sideSpin = foot * (curl * (0.85 + 0.15 * charge) + 18 * wide) * quality
   const assist = clamp(c.assist)
-  // Preserve the calibrated linear lift control for chips. With a fixed
-  // launch angle a small change in boot speed can move the landing by metres.
-  const load = c.action === 'chip' ? charge : charge * (1 - 0.14 * (1 - charge) ** 2)
+  const load = liveStrikePower(c.action, c.held)
   let speed = min + load * (max - min)
   let aim = unit(c.aim, facing)
   if (pass && assist > 0) {

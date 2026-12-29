@@ -20,7 +20,9 @@ import { createOverview } from './overview.mjs'
 
 const element = id => document.getElementById(id)
 let socket, challenge, opponentGrace
-let room, local, sync, latest, input, editor, hud, replay
+let room, local, sync, latest, editor, hud, replay
+/** @type {ReturnType<typeof createInput> | null} */
+let input = null
 let seat = 0, attacking = true, power = 0, ping, sequence = 0
 let noticeTimer, noticeCode, lastFrame = 0
 let sound, audioMatch, endTimer, volume = .7
@@ -355,7 +357,7 @@ function receive(msg) {
     }
     frameAt = received
     const state = msg.type === 'snapshot' ? msg.state : {...latest,...msg.patch,tick:msg.tick}
-    if (suspended) {
+    if (suspended && input) {
       // Check every accepted frame, including those queued before the pong.
       // A turnover and recovery between endpoints still invalidates the hold.
       suspended.continuous &&= sameControl(latest,state,seat)
@@ -394,8 +396,9 @@ function resetLocal() {
   render(true)
 }
 
-function sample(dt) {
-  const command = input.sample({tick:latest.tick+1,matchId:latest.matchId,attacking,dt,
+/** @param {number} dt @param {ReturnType<typeof createInput>} controls */
+function sample(dt,controls) {
+  const command = controls.sample({tick:latest.tick+1,matchId:latest.matchId,attacking,dt,
     penaltyTaker: (latest.phase==="restart" || latest.phase==="shootout") && latest.restart?.kind==="penalty" &&
       latest.restart.team===seat && !latest.restart.released && latest.restart.takerId===latest.selected[seat],
     forward:scene.forward()})
@@ -408,7 +411,7 @@ function step() {
   if (!local || latest.phase === 'fulltime' || panelOpen()) return
   enableInput()
   if (!input) return
-  const command = sample(DT)
+  const command = sample(DT,input)
   // A new keyboard handler starts at 1 after every dialog. Local play
   // consumes one command per simulation tick for the entire match.
   command.seq = command.tick
@@ -430,7 +433,7 @@ function networkInput() {
   if (now-frameAt > maxFrameGap) return waitForFrame()
   if (now - lastSample < DT*1000 || socket.bufferedAmount > 8192) return
   lastSample = now
-  const command = sample(DT)
+  const command = sample(DT,input)
   command.seq = sequence+1
   if (sync.input(command)) sequence++
 }

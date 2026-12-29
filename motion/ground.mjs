@@ -51,7 +51,7 @@ export function createGround(THREE, root, joints) {
 
   // Keep the accepted touch. Once through the ball, extend that boot into
   // free space and fold the braking leg rather than scissoring the pair.
-  function slidePose(response, player, players, lead) {
+  function slidePose(response, player, players, lead, compression) {
     const {progress:u, side, fore} = response
     const {hips, spine, chest, neck, head} = joints
     const {dx,dz} = player.impact
@@ -100,7 +100,7 @@ export function createGround(THREE, root, joints) {
     const sit = -(drop*.082 + .06*drive + .072*avoidance*steer*(1-enter))
     hips.position.x += (shift*Math.cos(turn) + sit*Math.sin(turn) - hips.position.x)*weight
     hips.position.z += (sit*Math.cos(turn) - shift*Math.sin(turn) - hips.position.z)*weight
-    hips.position.z -= .04*recoil
+    hips.position.z -= (.04+.064*compression)*recoil
     bend(spine, weight, .21*drop + .29*drive, 0, .08*bank)
     bend(chest, weight, .16*drop + .17*drive, -.17*foot*drop, 0)
     bend(neck, weight, .29*recline - .14*drive, 0, 0)
@@ -113,7 +113,7 @@ export function createGround(THREE, root, joints) {
       // height. The rear heel comes under the hip before the lead retracts.
       const distance = (front ? .06 + (.40-.026*brake)*enter*(1-gather) :
         .045 + .135*enter*(1-smooth((u-.38)/.34))) - .044*stand
-      const height = .439 - .397*drop + .077*drive + (front ? 0 : .012*recline)
+      const height = .439 - .069*compression - .397*drop + .077*drive + (front ? 0 : .012*recline)
       const length = clamp(Math.hypot(distance,height),.155,.469)
       const flex = Math.acos(clamp((length**2-.24**2-.235**2)/(2*.24*.235),-1,1))
       const pitch = -Math.atan2(distance,height) - Math.atan2(.235*Math.sin(flex),.24+.235*Math.cos(flex))
@@ -132,12 +132,12 @@ export function createGround(THREE, root, joints) {
     }
   }
 
-  return function ground(response, speed, player, players, yaw, lead, reset) {
+  return function ground(response, speed, player, players, yaw, lead, reset, compression) {
     const {down, rise, side, fore, slide} = response
     if (reset || !down) onset = undefined
     if (!down) return
     if (slide) {
-      slidePose(response, player, players, lead)
+      slidePose(response, player, players, lead, compression)
       joints.hips.position.y -= minimum()
       // As the runner pushes up the ankle rolls over the ball of the foot.
       // Keep that toe fixed while loaded. Give up the anchor if B03 carries

@@ -24,6 +24,7 @@ export function createLeg(THREE, joints, side, sign) {
   const prior = new THREE.Vector3()
   const plant = new THREE.Vector3()
   const correction = new THREE.Vector3()
+  let touchdown = false
   let releasing = false
   let locked = false, lockYaw = 0
   const lockedAt = new THREE.Vector3()
@@ -159,7 +160,7 @@ export function createLeg(THREE, joints, side, sign) {
     // Capture the loaded sole, including soft landings outside the nominal
     // gait duty phase. A correction belongs to the swing, never the plant.
     const supporting = locked
-    if (reset || contact || target.y>sole+.006 || Math.abs(pitch)>.055) locked = false
+    if (reset || contact || target.y>sole+(touchdown ? .010*reach : .006) || Math.abs(pitch)>.055) locked = false
     if (locked) {
       const travel = hypot(root.position.x-lockedAt.x,root.position.z-lockedAt.z)
       // Swing targets can jump while the loaded ankle is still directly
@@ -185,7 +186,17 @@ export function createLeg(THREE, joints, side, sign) {
         target.y = Math.max(target.y,sole+.052*smooth(travel/.21))
       }
     }
-    if (!locked && !contact && target.y<=sole+.005 && Math.abs(pitch)<.055) {
+    // Finish the horizontal transfer before bearing weight. On descent,
+    // take up the last bit of boot clearance as the ankle flattens.
+    const landing = !reset && prior.y>target.y && target.y-sole < .010*reach
+    if (!locked && !contact && (landing || target.y<=sole+.005) && Math.abs(pitch)<.055) {
+      if (landing && target.y>sole+.005) {
+        const descent = prior.y-target.y
+        const follow = Math.min(.7,(target.y-sole)/descent)
+        target.x += (target.x-prior.x)*follow
+        target.z += (target.z-prior.z)*follow
+      }
+      touchdown = landing
       locked = true
       lockedAt.copy(target)
       lockedAt.y = target.y = sole

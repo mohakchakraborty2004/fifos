@@ -38,8 +38,8 @@ export function createReach(THREE,legs) {
       a>.45 && range<.83 && ahead<.16 && ahead>-.49
     if (turning && !hook) {
       const support = legs[Number(dir>0)]
-      brace.set(p.pos.x - dir*.17*cos(yaw)+p.vel.x*.078, support.sole,
-        p.pos.z + dir*.17*sin(yaw)+p.vel.z*.078)
+      brace.set(p.pos.x - dir*.078*cos(yaw)+p.vel.x*.061, support.sole,
+        p.pos.z + dir*.078*sin(yaw)+p.vel.z*.061)
       braceYaw = yaw
     }
     if (loose || turning || wrapAround) side = dir
@@ -85,6 +85,29 @@ export function createReach(THREE,legs) {
           point.x -= shrink*sin(yaw)
           point.z -= shrink*cos(yaw)
         }
+      }
+    }
+    const elapsed = s.tick-p.impact?.tick
+    const impact = elapsed>=0 && elapsed<p.impact.durationTicks ? p.impact : undefined
+    // Catch a backwards stumble on a narrower base while the far boot
+    // is still airborne. Never move a settled support towards the ball.
+    if (impact?.kind==='stumble' && contact?.missed && a>.42 && range<.96) {
+      const leg = legs[Number(dir>0)]
+      const force = -(impact.dx*sin(yaw)+impact.dz*cos(yaw))
+      const weight = smooth(force)*smooth((s.tick-impact.tick+1)/2)
+      const inward = .082*weight*dir
+      leg.target.x += inward*cos(yaw)
+      leg.target.z -= inward*sin(yaw)
+    }
+    // Draw the unloaded boot back under a runner pushed backwards.
+    if (impact?.kind==='pressure' && contact?.tick!==s.tick) {
+      const along = p.vel.x*sin(yaw)+p.vel.z*cos(yaw)
+      const push = -(impact.dx*sin(yaw)+impact.dz*cos(yaw))
+      const weight = smooth(push)*smooth(-along)*smooth((s.tick-impact.tick+1)/2)
+      for (const leg of legs) {
+        const step = weight*smooth((leg.target.y-leg.sole)/.06)*.103
+        leg.target.x -= step*sin(yaw)
+        leg.target.z -= step*cos(yaw)
       }
     }
     // Slow turning steps have time to follow the ball across the body.

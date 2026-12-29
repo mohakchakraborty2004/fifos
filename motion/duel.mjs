@@ -40,6 +40,8 @@ const challenge = [
 export function createDuel(joints, legs) {
   const values = new Float64Array(14), goal = values.slice()
   let shield = 0, crowd = 0, nearSide = 0, front = 0
+  let counter = 0, lunge = 0
+  let compress = 0, catchStep = 0, recoil = 0, support = 0
   let total, cutStart, cutSide, depth, plant, readyUntil, foot, receiveAt, mark
   const { hips, spine, chest, neck, head } = joints
 
@@ -62,6 +64,8 @@ export function createDuel(joints, legs) {
       cutStart = readyUntil = receiveAt = -Infinity
       cutSide = mark = foot = 1
       shield = crowd = nearSide = front = 0
+      counter = lunge = 0
+      compress = catchStep = recoil = support = 0
       values.fill(0)
     }
     total = 0
@@ -140,13 +144,52 @@ export function createDuel(joints, legs) {
     nearSide += (lateralRisk-nearSide)*fade
     front += (frontalRisk-front)*fade
     shield += (smooth(-front)*smooth(1.5-speed)-shield)*fade
+    // Loading depends on force relative to travel. Driving into a push
+    // calls for a low brace, while being propelled from behind calls for
+    // a catch step. Neither is evidence of a future tackle.
+    const impact = p.impact
+    const ageTicks = impact ? tick-impact.tick : -1
+    let brace = 0, catchWeight = 0, resist = 0
+    if (ageTicks>=0 && ageTicks<impact.durationTicks) {
+      const fore = impact.dx*sin(yaw)+impact.dz*cos(yaw)
+      const force = smooth(impact.strength/.37)*smooth((ageTicks+1)/3)
+      const remaining = smooth((impact.durationTicks-ageTicks)/5)
+      const owns = s.possession===p.team || s.lastTouch?.playerId===p.id
+      if (impact.kind==='pressure') {
+        brace = force*smooth(-fore)*smooth(forward/1.05)*remaining
+      } else if (impact.kind==='stumble') {
+        const recover = smooth((impact.durationTicks-ageTicks)/(5+6*p.balance))
+        catchWeight = force*smooth(fore)*recover*(owns ? 1 : .68)
+        resist = force*smooth(-fore)*remaining*(1-.42*p.balance)
+      }
+      const loaded = clamp((legs[1].target.y-legs[0].target.y)/.047,-1,1)
+      support += (loaded-support)*fade
+    }
+    // Balance a running turn and a wide one-foot reach with bent elbows
+    // and opposing shoulder roll. Fold the arms back in traffic.
+    const span = legs[0].target.distanceTo(legs[1].target)
+    const reaching = smooth((span-.48)/.39)*smooth((1.45-range)/.62)
+    const running = smooth((speed-1.6)/2.8)
+    counter += ((running*(.68+.32*smooth(abs(spin)/5)))*(1-crowd)-counter)*fade
+    lunge += (reaching*(1-.28*crowd)-lunge)*fade
+    compress += (brace-compress)*(1-exp(-28*dt))
+    catchStep += (catchWeight-catchStep)*fade
+    recoil += (resist-recoil)*fade
     const scale = 1/Math.max(1,total)
     for (let i=0;i<values.length;i++) values[i] += (goal[i]*scale-values[i])*fade
   }
 
   function body() {
     const [sink,shift,lean,bank,pelvis,ribs,lead,down] = values
-    hips.position.y -= sink
+    hips.position.y -= sink+.108*compress+.038*recoil-.035*catchStep
+    hips.position.z -= .078*compress+.025*recoil
+    hips.position.x += support*(.053*compress+.043*catchStep+.026*recoil)
+    const pitch = .29*compress+.37*catchStep-.21*recoil+.19*lunge
+    spine.rotation.x += .63*pitch
+    chest.rotation.x += .37*pitch
+    chest.rotation.z -= support*(.18*catchStep-.11*recoil)
+    neck.rotation.x -= pitch*.45
+    head.rotation.x += .17*recoil-.38*pitch
     hips.position.x += shift
     hips.rotation.y += pelvis
     spine.rotation.x += .57*lean - .19*front*crowd
@@ -183,8 +226,22 @@ export function createDuel(joints, legs) {
     arm.x += (.21+.66*front-arm.x)*fold
     arm.z += (sign*(.29+.48*shield)-arm.z)*fold
     elbow.x += (-1.32-elbow.x)*fold
+    const free = .5-.5*support*sign
+    arm.x += .16*compress - (.22+.38*free)*catchStep + .19*recoil
+    arm.z = sign*Math.min(1.48,sign*arm.z+free*(.24*catchStep+.12*recoil)+.11*counter+.28*lunge*(1-fold))
+    elbow.x = Math.max(-2.28,elbow.x-(.18*compress+.38*recoil+.23*catchStep)*free
+      -.42*counter-.71*lunge*(1-fold))
   }
-  return {sample,body,arm}
+  // Keep the braced socket offsets while the slide takes over the legs.
+  function transfer(u,reset) {
+    if (reset) compress = 0
+    const load = compress*(1-smooth(u/.15))
+    hips.position.y -= .108*load
+    hips.position.z -= .078*load
+    hips.position.x += support*.053*load
+    return load
+  }
+  return {sample,body,arm,transfer}
 }
 
 // Retain the upper chain's incoming angular velocity for the first part of

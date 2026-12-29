@@ -981,6 +981,8 @@ test('practice slide keeps the contact, clears the standing player and rises ove
       const y = joints.hips.position.y
       r.model.draw(state,hz,{replay:true},p)
       if (s.tick === 95 || s.tick === 96) {
+        assert.equal(p.impact.kind,'pressure')
+        assert.ok(joints.hips.position.y<.83,'load the brace before leaving the feet')
         for (const mesh of surfaces(root)) {
           const gap = skinGap(mesh,['rightFoot','rightToe'],vector().copy(state.ball.pos))-.11
           assert.ok(gap > 0,'free boot entered the blocked ball before the slide')
@@ -992,6 +994,7 @@ test('practice slide keeps the contact, clears the standing player and rises ove
       close(root.position.x,p.pos.x)
       close(root.position.z,p.pos.z)
       if (s.tick === 97) {
+        assert.ok(hip.y<.84,'retain the brace through contact')
         assert.equal(state.lastTouch.kind,'slide')
         const point = vector().copy(state.lastTouch.pos)
         for (const mesh of surfaces(root)) {
@@ -1285,6 +1288,7 @@ test('11v11 cuts keep the support fixed and reach the accepted tangent on either
   skip:!existsSync(new URL('../sim-qa/duel.mjs',import.meta.url))
 },async t => {
   const {scanDuel} = await import('../sim-qa/duel.mjs')
+  const {stances} = await import('../sim-qa/stance.mjs')
   for (const route of ['inside','loss','outside']) {
     const {tracks} = await scanDuel(42,route,{rates:[30,60,120]})
     for (const track of tracks) {
@@ -1303,6 +1307,23 @@ test('11v11 cuts keep the support fixed and reach the accepted tangent on either
           // Impact at t<1 and the ball endpoint are distinct samples.
           assert.ok(level.overlaps.every(o=>o.confirmed || o.mm<5),label+' loose ball')
         }
+      }
+      // Repeat the independent 5 mm load classification with one more
+      // millimetre of heel and forefoot clearance on approach.
+      if (live) for (const i of [0,1]) for (const side of ['L','R']) {
+        for (const level of ['close','broadcast']) {
+          const samples = track.frames.map(({tick,players})=>{
+            const {heel,fore,yaw} = players[i][level][side]
+            return {tick,yaw,heel:{...heel,minMm:heel.minMm-1},fore:{...fore,minMm:fore.minMm-1}}
+          })
+          const measured = stances(samples)
+          assert.ok(measured.slip.max<20)
+        }
+      }
+      if (route==='loss' && live) {
+        const [carrier,challenger] = track.frames.find(f=>f.tick===138).players
+        assert.ok(carrier.forwardLean-challenger.forwardLean>16)
+        assert.ok(carrier.hipsY-challenger.hipsY>.065)
       }
       if (live && track.hz===60) {
         const touches = Object.values(track.players).flatMap(p=>p.close.contacts)

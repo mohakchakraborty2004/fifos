@@ -318,7 +318,7 @@ function createSolver(THREE, { root, joints }) {
       const recover = contact.kind === 'dribble' ? smooth((age-.05)/.1) *
         smooth(behind/.32) * smooth((target.y-kicking.sole)/.14) * smooth(forward/3) : 0
       // Accelerate out of a rear strike into the next matched footfall.
-      const returnStep = contact.extended ? smooth((age-.052)/.208) :
+      const returnStep = contact.extended ? smooth((age-.025)/.17) :
         contact.transfer ? smooth((age-.015)/.171) : smooth((travel-.26)/.72)
       kicking.pose(target, angle, -.24*sweep + .68*recover, envelope * (1 - returnStep))
       reception.clear()
@@ -428,6 +428,7 @@ function createSolver(THREE, { root, joints }) {
       duel.body()
       reach.load(hips)
     }
+    const compression = response.slide ? duel.transfer(response.progress,reset) : 0
     duelActive = upright
 
     let drop = 0
@@ -465,7 +466,7 @@ function createSolver(THREE, { root, joints }) {
       }
     }
     releaseUpper(p.impact,s.tick,reset)
-    ground(response, speed, p, s.players, yaw, contact?.tick === p.impact?.tick ? kicking?.sign : 0, reset)
+    ground(response, speed, p, s.players, yaw, contact?.tick === p.impact?.tick ? kicking?.sign : 0, reset, compression)
     tick = s.tick
     match = s.matchId
     player = p.id

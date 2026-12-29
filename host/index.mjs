@@ -5,6 +5,7 @@ import { check, limiter, parse, Rejection, settingsPatch, tactics } from './prot
 const defaults = { halfSeconds: 360, knockout: false, weather: 'dry', stadium: 'Harbour' }
 const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const graceMs = 45_000
+const heartbeatMs = 10_000
 const directoryErrors = new Set(['INVALID_CODE', 'ROOM_EXPIRED', 'ROOM_FULL', 'INVALID_NICKNAME',
   'INVALID_TOKEN', 'ALREADY_CONNECTED', 'RATE_LIMITED'])
 
@@ -12,6 +13,52 @@ function send(socket, packet) {
   if (socket?.readyState !== 1) return
   if (socket.bufferedAmount > 2 ** 20) return socket.terminate()
   socket.send(typeof packet === 'string' ? packet : JSON.stringify(packet))
+}
+
+// Control frames keep checking the transport even when the match clock stops.
+// Each socket owns one timer and at most one unanswered ping.
+function heartbeat(socket) {
+  let pending, timer, expiry
+
+  function schedule() {
+    clearTimeout(timer)
+    clearImmediate(expiry)
+    timer = setTimeout(() => {
+      if (!pending) return ping()
+      // A stalled event loop can wake with both the deadline and a pong
+      // ready. Give the poll phase a chance to deliver queued I/O first.
+      expiry = setImmediate(() => {
+        if (pending) socket.terminate()
+        else ping()
+      })
+    }, heartbeatMs)
+    timer.unref()
+  }
+
+  function ping() {
+    if (socket.readyState !== 1) return
+    const challenge = randomBytes(8)
+    pending = challenge
+    schedule() // Bound a blocked write, too.
+    socket.ping(challenge, error => {
+      if (pending !== challenge) return
+      if (error) return socket.terminate()
+      schedule() // Allow the full reply interval from the actual write.
+    })
+  }
+
+  function pong(data) {
+    if (pending?.equals(data)) pending = null
+  }
+
+  socket.on('pong', pong)
+  schedule()
+  return () => {
+    pending = null
+    clearTimeout(timer)
+    clearImmediate(expiry)
+    socket.off('pong', pong)
+  }
 }
 
 function publicRoom(room) {
@@ -337,7 +384,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
 
   function disconnected(client) {
     const p = client.player
-    if (!p) return
+    if (!p || p.socket !== client.socket) return
     const room = p.room
     const seat = room.seats.indexOf(p)
     detach(p)
@@ -379,10 +426,11 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
 
   function connection(socket, request) {
     const address = request?.socket?.remoteAddress
-    const client = { socket, address, local: loopback.has(address), player: null }
+    const client = { socket, address, local: loopback.has(address), player: null, stopHeartbeat: heartbeat(socket) }
     clients.set(socket, client)
     const limit = limiter(100, 120)
     function message(data, binary) {
+      if (socket.readyState !== 1) return
       try {
         limit()
         route(client, parse(data, binary))
@@ -395,6 +443,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
       }
     }
     function close() {
+      client.stopHeartbeat()
       socket.off('message', message)
       disconnected(client)
       clients.delete(socket)
@@ -413,7 +462,10 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
       wss.off('connection', connection)
       clearInterval(timer)
       for (const room of rooms.values()) dispose(room, 'shutdown')
-      for (const socket of clients.keys()) socket.close()
+      for (const client of clients.values()) {
+        client.stopHeartbeat()
+        client.socket.close()
+      }
       sources.clear()
     }
   }

@@ -198,7 +198,65 @@ test('passive teammates separate even at coincident positions without foul evide
   planDuels(s, ctx)
   assert.ok(b.pos.x !== a.pos.x)
   assert.deepEqual(ctx.evidence, [])
+  assert.equal(a.impact, undefined)
+  assert.equal(b.impact, undefined)
   assert.deepEqual(JSON.parse(JSON.stringify(s)), s)
+})
+
+test('passive pressure has one onset, preserves travel along the contact and expires', () => {
+  const { s, ctx, a, b } = fixture('none')
+  b.pos = v(0, 0.53)
+  a.vel = v(4, 1)
+  b.vel = v(4)
+  planDuels(s, ctx)
+  assert.deepEqual(ctx.evidence, [])
+  assert.equal(b.impact.kind, 'pressure')
+  assert.equal(a.impact.dz, -1)
+  assert.equal(b.impact.dz, 1)
+  assert.equal(b.vel.x, 4)
+  assert.ok(b.vel.z > 0 && b.vel.z < 1)
+  const once = structuredClone(b)
+  s.tick++
+  planDuels(s, ctx)
+  assert.deepEqual(b, once)
+  s.tick = once.impact.tick + once.impact.durationTicks
+  planDuels(s, ctx)
+  assert.equal(b.impact, undefined)
+  assert.deepEqual(s.events, [])
+})
+
+test('balance loss responds to facing, foot support, shielding and relative motion', () => {
+  function charge(fields = {}, shield = false) {
+    const { s, ctx, a, b } = fixture('shoulder')
+    a.vel = v(4)
+    Object.assign(b, { pos: v(0.54), ...fields })
+    ctx.commands[b.id] = { ...command('none'), shield }
+    planDuels(s, ctx)
+    return b
+  }
+  const planted = charge()
+  assert.ok(charge({ stride: 0.25 }).balance < planted.balance)
+  assert.ok(charge({ facing: v(1) }).balance < planted.balance)
+  assert.ok(charge({}, true).vel.x < planted.vel.x)
+  assert.ok(charge({ vel: v(2) }).balance > planted.balance)
+  assert.equal(charge({ vel: v(5) }).impact, undefined)
+})
+
+test('crowd projection does not invent a third impact and is independent of lineup order', () => {
+  function run(reverse) {
+    const { s, ctx, a, b } = fixture('none')
+    b.pos.x = 0.46
+    a.vel.x = 3
+    const c = player('third', 0, 1.03)
+    s.players.push(c)
+    if (reverse) s.players.reverse()
+    planDuels(s, ctx)
+    assert.ok(b.pos.x-a.pos.x >= 0.5599 && c.pos.x-b.pos.x >= 0.5599)
+    assert.equal(c.impact, undefined)
+    assert.equal(c.vel.x, 0)
+    return [a, b, c]
+  }
+  assert.deepEqual(run(false), run(true))
 })
 
 test('held balls and dead play ignore tackle inputs', () => {
@@ -298,21 +356,23 @@ test('B04 input through B03, C04, C05 and B02', {
       for (const code of codes) target.dispatchEvent(Object.assign(new Event(type), { code }))
     }
     const touches = []
-    function step(duels = true) {
+    function step(duels = true, defence) {
       s.tick++
-      const ctx = { dt, clubs, prevBall: { ...s.ball.pos }, commands: { [p.id]: sample() },
+      const ctx = { dt, tick: s.tick, clubs, prevBall: { ...s.ball.pos }, commands: { [p.id]: sample() },
         contacts: [], evidence: [], touches: [], path: [],
         emit(type, data) {
           const event = { type, tick: s.tick, id: s.matchId + ':' + s.events.length, ...data }
           s.events.push(event)
           return event
         } }
+      if (defence) ctx.commands[q.id] = { ...defence, tick: s.tick, matchId: s.matchId }
       for (const player of s.players) movePlayer(player, ctx.commands[player.id], ctx)
       planStrikes(s, ctx)
+      const strikes = [...ctx.contacts]
       if (duels) planDuels(s, ctx)
       stepBall(s, ctx)
       touches.push(...ctx.touches)
-      return ctx
+      return { ...ctx, strikes }
     }
     return { s, p, q, keys, step, touches }
   }
@@ -339,9 +399,87 @@ test('B04 input through B03, C04, C05 and B02', {
       assert.equal(s.lastTouch.playerId, p.id)
       assert.ok(Math.abs(s.lastTouch.t - e.ballT) < 0.01)
       assert.ok(s.ball.vel.x > 4)
-      if (slide) assert.ok(s.lastTouch.t < e.playerT)
+      if (slide) {
+        assert.ok(s.lastTouch.t < e.playerT)
+        assert.equal(p.impact.kind, 'slide')
+        assert.equal(q.impact.kind, 'fall')
+        const durations = [p.impact.durationTicks, q.impact.durationTicks]
+        // Isolate recovery from any further player contact.
+        q.pos = v(15)
+        keys('keyup', 'KeyL', 'KeyD', 'ShiftLeft')
+        for (let age = 0; age <= Math.max(...durations); age++) {
+          for (const [i, player] of [p, q].entries()) {
+            assert.equal(player.recovery > 0, age < durations[i])
+            assert.equal(!!player.impact, age < durations[i])
+          }
+          step()
+        }
+      }
     })
   }
+
+  await t.test('side-on pressure, stumble and fall increase with shoulder and tackle speed', () => {
+    for (const action of ['shoulder', 'tackle']) {
+      let previous = 0
+      for (const [speed, kind] of [[1, 'pressure'], [4, 'stumble'], [8, 'fall']]) {
+        const { p, q, step, s } = play(0.7, true, 9)
+        q.pos = v(0, action === 'shoulder' ? 0.57 : 1.09)
+        q.vel = v(0, -speed)
+        q.facing = v(0, -1)
+        const ctx = step(true, { ...command(action, q.facing), move: q.facing, sprint: true })
+        assert.equal(ctx.evidence[0].victimId, p.id)
+        assert.equal(p.impact.kind, kind)
+        assert.equal(p.impact.tick, s.tick)
+        assert.ok(p.impact.strength > previous && p.impact.strength <= 1)
+        previous = p.impact.strength
+        assert.equal(p.impact.dz, -1)
+        assert.ok(p.vel.z < 0 && q.vel.z <= 0)
+        assert.ok(p.vel.z**2 + q.vel.z**2 <= ctx.evidence[0].speed**2 + 1e-8)
+        assert.ok(q.pos.z - p.pos.z >= 0.56-1e-8)
+        assert.deepEqual(JSON.parse(JSON.stringify(p.impact)), p.impact)
+        if (kind !== 'pressure') {
+          const duration = p.impact.durationTicks
+          q.pos = v(15)
+          for (let i = 0; i < duration; i++) step()
+          assert.equal(p.impact, undefined)
+          assert.equal(p.recovery, 0)
+        }
+      }
+    }
+  })
+
+  await t.test('a fall interrupts only strikes later than the player contact', () => {
+    for (const earlyHit of [false, true]) {
+      const { p, q, keys, step, touches } = play(0.55, true, 9)
+      keys('keydown', 'KeyK', 'ArrowRight')
+      step()
+      keys('keyup', 'KeyK')
+      q.pos = v(0, earlyHit ? 1.32 : 1.5)
+      q.facing = v(0, -1)
+      q.vel = v(0, -8)
+      const ctx = step(true, { ...command('slide', q.facing), move: q.facing, sprint: true })
+      assert.equal(p.impact.kind, 'fall')
+      assert.equal(ctx.strikes[0].kind, 'shot')
+      assert.equal(ctx.evidence[0].playerT < ctx.strikes[0].t, earlyHit)
+      assert.deepEqual(touches.map(hit => hit.kind), earlyHit ? [] : ['shot'])
+    }
+  })
+
+  await t.test('a pending C04 tap cannot survive a fall', () => {
+    const { s, p, q, keys, step } = play(1.55, true, 9)
+    s.ball.vel.x = -5
+    keys('keydown', 'KeyJ')
+    step()
+    keys('keyup', 'KeyJ')
+    step()
+    assert.ok(p.pendingStrike)
+    q.pos = v(0, 1.4)
+    q.facing = v(0, -1)
+    q.vel = v(0, -8)
+    step(true, { ...command('slide', q.facing), move: q.facing, sprint: true })
+    assert.equal(p.impact.kind, 'fall')
+    assert.equal(p.pendingStrike, undefined)
+  })
 
   await t.test('clear shots and passes match uninterrupted solver flight', () => {
     function release(duels, code, aim, moving, index) {

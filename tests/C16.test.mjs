@@ -94,6 +94,80 @@ test('preserves individual 60 Hz ticks at fractional presentation times', () => 
   assert.equal(viewer.sample(1024 + 2000 / 60).tick, 2)
 })
 
+test('never shows the next impact before its recorded frame boundary', () => {
+  const viewer = createReplay({ seat: 0, send: assert.fail })
+  const contact = state(603)
+  contact.players[0].impact = {
+    tick: 603, dx: 1, dz: 0, strength: 0.75, kind: 'fall', durationTicks: 15
+  }
+  viewer.record(state(600))
+  viewer.record(contact)
+  viewer.record(state(618, 'goal'))
+  viewer.sample(1000)
+  assert.deepEqual(viewer.sample(1049.9995), state(600))
+  assert.deepEqual(viewer.sample(1050), contact)
+})
+
+test('both seats seek through mirrored impacts, keeper motion and expiry without borrowing live data', () => {
+  for (const kind of ['pressure', 'stumble', 'fall', 'slide']) {
+    for (const sign of [1, -1]) {
+      const viewers = [0, 1].map(seat => createReplay({ seat, send: assert.fail }))
+      const s = state(600)
+      const [runner, keeper] = s.players
+      s.attack = [sign, -sign]
+      keeper.keeper = { mode: 'set', hand: { x: -0.42 * sign, y: 1.04, z: 0 }, touched: -1 }
+      const frames = new Map()
+      // Reuse the mutable simulation state, including the keeper's hand.
+      function record(tick) {
+        s.tick = tick
+        s.clock = tick / 60
+        frames.set(tick, structuredClone(s))
+        for (const viewer of viewers) viewer.record(s)
+        assert.deepEqual(s, frames.get(tick))
+      }
+      record(600)
+      runner.impact = { tick: 602, dx: 0.6 * sign, dz: -0.8 * sign, strength: 0.875,
+        kind, durationTicks: 7 }
+      Object.assign(runner, { stride: 0.72, balance: 0.3, recovery: 0.4 })
+      keeper.keeper.mode = 'dive'
+      keeper.keeper.hand.z = 0.95 * sign
+      s.lastTouch = { playerId: keeper.id, team: 1, tick: 603, t: 0.8125, kind: 'parry',
+        pos: { x: 51 * sign, y: 1, z: 2 * sign }, deliberate: false, save: true }
+      s.events.push({ id: 'M1:1', type: 'save', ...s.lastTouch })
+      record(603)
+      keeper.keeper.touched = 603
+      keeper.keeper.mode = 'recover'
+      keeper.keeper.hand.z = 0.4 * sign
+      Object.assign(runner, { stride: 0.8, balance: 0.5, recovery: 0.35 })
+      record(606)
+      delete runner.impact
+      record(609)
+      s.phase = 'goal'
+      s.score[0]++
+      s.events.push({ id: 'M1:2', type: 'goal', tick: 612, team: 0 })
+      record(612)
+
+      for (const viewer of viewers) assert.deepEqual(viewer.sample(1000), frames.get(600))
+      keeper.keeper.hand.z = 0
+      record(615)
+      for (const viewer of viewers) {
+        // The impact starts between packets. Keep its original tick on the first
+        // confirmed frame, and seek back across expiry while playback is active.
+        for (const tick of [603, 606, 609, 612, 606, 600, 603, 609]) {
+          const sample = viewer.sample(1000 + (tick - 600) * 1000 / 60)
+          assert.deepEqual(sample, frames.get(tick), kind + ' at tick ' + tick)
+          if (sample.players[0].impact) sample.players[0].impact.dx = 0
+          sample.players[1].keeper.hand.z = 99
+        }
+      }
+      assert.deepEqual(s, frames.get(615))
+      s.phase = 'live'
+      record(621)
+      for (const viewer of viewers) assert.equal(viewer.sample(1200), null)
+    }
+  }
+})
+
 test('two authenticated votes release one hold and both clients render the same restart', () => {
   const sequence = goalSequence()
   const server = sequence.at(-1)

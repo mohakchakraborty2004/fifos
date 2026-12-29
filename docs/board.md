@@ -11,8 +11,8 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B01 | pitch | 3834652f | — | verified | ff48bea ball and referee geometry D02 |
 | B02 | ball | 38c04db9 | B01 | verified | 39f50ab D02 travel, rebound and crossings |
 | B03 | movement | 0ed8e0aa | A02 | verified | c6f0359 D01 opposite movement and D02 |
-| B04 | input | d08ff89b | A02 | verified | 4c34974 opposite J and K, timing recheck pending |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | ready for integration | d89d8b1 D01 quit passes, complete scoring journey pending |
+| B04 | input | d08ff89b | A02 | verified | 3b41230 opposite rapid J and K at fb09d7b, timestamp recheck pending |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | d89d8b1 D01 full journey and same-tick quit |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
 | B07 | lighting | 53fb93e0 | B01 | ready for integration | e2b886c drill inspected, D03 views pending |
 | B08 | stadium | c860cc09 | B01–02 | ready for integration | e65b73f crowd visible, end views pending |
@@ -37,11 +37,11 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
 | C16 | replay | e6a84264 | B12 C01 | ready for integration | 11ba54e replay and mutual skip passed owner overlay |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | ready for integration | 639d1ae live substitution pending |
-| D01 | online-qa | d0de3e67 | B04–06 C01–02 | ready for integration | a2f23da independent 1–0 journey at 2989ef4, pacing recheck pending |
-| D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 562b5d8 all 51 strict tests passed |
+| D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | a2f23da 4 real checks at fb09d7b including 1–0 and two browser tests |
+| D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 4e80465 all 57 strict tests passed including reset and complete cutback |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | ready for integration | 459881d full captures pending |
 | D04 | perf | cbdc3a77 | A02 B05 D01 | ready for integration | b7b01ed profile pending |
-| D05 | distribution | 49601609 | D01–04 | ready for integration | 46e7a38 4 release checks passed locally, fresh package retest pending |
+| D05 | distribution | 49601609 | D01–04 | ready for integration | 0fa39bef expanded rapid and spaced input checks pending |
 
 ## Reproduce
 

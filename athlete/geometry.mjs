@@ -10,6 +10,7 @@ export function surface(THREE, joints, height, distant) {
   const seams = []
   const boneIndex = new Map(Object.keys(joints).map((name, i) => [name, i]))
   const palette = new Map()
+  const borders = new Map()
   let shirtStart
 
   function vertex(x, y, z, tint, bind, u, v, tile, shade = 1) {
@@ -38,10 +39,32 @@ export function surface(THREE, joints, height, distant) {
     }
   }
 
-  function loft(center, rows, color, bind, { sides = 10, shape, shirt = false, tile = 'fabric' } = {}) {
+  // Adjacent garment panels can have independent UVs and materials. Average
+  // normals at matching borders, keeping the duplicate UV seam vertices.
+  function panel(columns, rows, sample, { reverse = false, shirt = false } = {}) {
+    if (shirt) shirtStart ??= indices.length
+    for (let j = 0; j <= rows; j++) {
+      for (let i = 0; i <= columns; i++) {
+        const p = sample(i, j)
+        const n = positions.length / 3
+        vertex(p.x, p.y, p.z, p.color, p.bind, p.u ?? i / columns, p.v ?? j / rows,
+          shirt ? null : 'fabric', p.shade)
+        if (!i || !j || i === columns || j === rows) {
+          const key = [p.x, p.y, p.z].map(x => Math.round(x * 1e6)).join(',')
+          if (!borders.has(key)) borders.set(key, [])
+          borders.get(key).push(n)
+        }
+        if (!i || !j) continue
+        const a = n - columns - 2, b = a + 1, c = n - 1
+        if (reverse) indices.push(a, c, b, c, n, b)
+        else indices.push(a, b, c, c, b, n)
+      }
+    }
+  }
+
+  function loft(center, rows, color, bind, { sides = 10, shape, tile = 'fabric', capped = true } = {}) {
     const start = positions.length / 3
-    if (distant) sides = shirt ? 12 : sides > 10 ? 8 : 6
-    if (shirt) shirtStart = indices.length
+    if (distant) sides = sides > 10 ? 8 : 6
     const stride = sides + 1
     for (const [j, [y, rx, rz, z = 0, x = 0]] of rows.entries()) {
       const row = start + j * stride
@@ -51,7 +74,7 @@ export function surface(THREE, joints, height, distant) {
         const point = { x: center + x + rx * dx, y, z: z + rz * dz, color }
         shape?.(point, dx, dz, j)
         const v = (y - rows[0][0]) / (rows.at(-1)[0] - rows[0][0])
-        vertex(point.x, point.y, point.z, point.color, bind, i / sides, v, shirt ? null : tile, point.shade)
+        vertex(point.x, point.y, point.z, point.color, bind, i / sides, v, tile, point.shade)
         if (j && i < sides) {
           const a = row + i, b = row + i + 1
           indices.push(a - stride, b - stride, a, a, b - stride, b)
@@ -59,6 +82,7 @@ export function surface(THREE, joints, height, distant) {
       }
       seams.push([row, row + sides])
     }
+    if (!capped) return
     // Duplicate the perimeter for flat end caps, keeping side normals smooth.
     for (const top of [false, true]) {
       const row = start + (top ? rows.length - 1 : 0) * stride
@@ -92,15 +116,17 @@ export function surface(THREE, joints, height, distant) {
     geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4))
     geometry.computeVertexNormals()
     const { normal } = geometry.attributes
-    for (const [a, b] of seams) {
-      const n = new THREE.Vector3().fromBufferAttribute(normal, a)
-      n.add(new THREE.Vector3().fromBufferAttribute(normal, b)).normalize()
-      normal.setXYZ(a, n.x, n.y, n.z)
-      normal.setXYZ(b, n.x, n.y, n.z)
+    const n = new THREE.Vector3(), temp = new THREE.Vector3()
+    for (const edge of [...seams, ...borders.values()]) {
+      if (edge.length < 2) continue
+      n.set(0, 0, 0)
+      for (const i of edge) n.add(temp.fromBufferAttribute(normal, i))
+      n.normalize()
+      for (const i of edge) normal.setXYZ(i, n.x, n.y, n.z)
     }
     geometry.addGroup(0, shirtStart, 0)
     geometry.addGroup(shirtStart, indices.length - shirtStart, 1)
     return geometry
   }
-  return { loft, oval, patch, finish, distant }
+  return { loft, oval, patch, panel, finish, distant }
 }

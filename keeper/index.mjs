@@ -2,7 +2,7 @@ import { pitch } from '../pitch/index.mjs'
 import { flightReader, intercept, diveSpan, reachHeight, GLOVE, SPACING } from './forecast.mjs'
 
 /**
- * @typedef {import('../contracts/index.mjs').State & {shootout?:{attempt:number},lastRestart?:{dive?:number}|null}} State
+ * @typedef {import('../contracts/index.mjs').State & {lastRestart?:{dive?:number}|null}} State
  * @typedef {import('../contracts/index.mjs').Context} Context
  * @typedef {import('../contracts/index.mjs').Player & {keeper?:ReturnType<typeof ready>}} Keeper
  */
@@ -24,11 +24,10 @@ const playing = s => ['live', 'extra', 'shootout'].includes(s.phase)
 const handling = p => p.attributes.handling / 100
 const saves = ['catch', 'parry', 'punch', 'tip']
 
-// Team 0 kicks first. Both teams take shootout penalties towards +X.
+// Both teams shoot towards +X. B12 owns the kicking order and retakes.
 function defendingEnd(s, p) {
   if (s.phase !== 'shootout') return s.attack[p.team]
-  const attempt = s.shootout?.attempt ?? 1
-  return p.team === attempt % 2 ? -1 : 0
+  return s.shootout?.team === 1-p.team ? -1 : 0
 }
 
 // All memory, including the last glove offset from the feet, survives a snapshot.

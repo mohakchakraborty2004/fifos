@@ -161,8 +161,8 @@ test('AI takes kickoff and each restart, including after a delay and without a n
     s.phase = 'restart'
     const [x, z] = ({ throw: [7, 34], corner: [-52.5, 34], goalKick: [47, 0],
       penalty: [-41.5, 0], indirect: [-20, 7] })[kind] ?? [0, 0]
-    s.restart = { kind, team: 1, takerId: taker.id, pos: { x, z } }
-    for (const tick of [0, 60, 127]) {
+    s.restart = { kind, team: 1, takerId: taker.id, pos: { x, z }, preparedTick: 0 }
+    for (const tick of [kind === 'penalty' ? 48 : 0, 60, 127]) {
       s.tick = tick
       const c = plan(s)
       assert.deepEqual(Object.keys(c).filter(id => c[id].edge === 'release'), [taker.id])
@@ -463,6 +463,29 @@ test('seeded changes of possession limit overlaps without delaying pressure', {
   assert.ok(peak <= 11 + 1e-8)
 })
 
+test('penalty preparation uses the current award and never reads the keeper or pre-rolls a shot', () => {
+  const s = match()
+  s.phase = 'shootout'
+  const taker = s.players[11]
+  const keeper = s.players[0]
+  const human = new Proxy({}, { get: () => assert.fail('read the keeper command') })
+  s.restart = { kind: 'penalty', team: 1, takerId: taker.id, keeperId: keeper.id, pos: { x: 41.5, z: 0 } }
+  const waiting = () => {
+    const commands = plan(s, { [keeper.id]: human }, () => assert.fail('early random draw'))
+    assert.equal(commands[keeper.id], human)
+    assert.equal(commands[taker.id].action, 'none')
+    assert.deepEqual(commands[taker.id].move, { x: 0, z: 0 })
+  }
+  waiting()
+  s.restart.preparedTick = s.tick
+  for (let age = 0; age < 48; age++, s.tick++) waiting()
+  const shot = plan(s, { [keeper.id]: human })[taker.id]
+  assert.equal(shot.edge, 'release')
+  assert.deepEqual(plan(structuredClone(s))[taker.id], shot)
+  s.tick++
+  assert.equal(plan(s)[taker.id].edge, 'release', 'an unconfirmed contact can retry')
+})
+
 test('penalty sticks use C12 world Z, preferred-foot curl and the correct end', () => {
   for (const sign of [1, -1]) {
     const s = match(clubs[0], clubs[1], sign)
@@ -470,7 +493,7 @@ test('penalty sticks use C12 world Z, preferred-foot curl and the correct end', 
       s.phase = phase
       for (const p of s.players) {
         const end = phase === 'shootout' ? 1 : s.attack[p.team]
-        s.restart = { kind: 'penalty', team: p.team, takerId: p.id, pos: { x: 41.5 * end, z: 0 } }
+        s.restart = { kind: 'penalty', team: p.team, takerId: p.id, preparedTick: s.tick - 48, pos: { x: 41.5 * end, z: 0 } }
         const c = plan(s)[p.id]
         assert.equal(c.action, 'shot')
         assert.equal(c.edge, 'release')
@@ -492,7 +515,7 @@ test('only an explicitly nominated, unassigned penalty keeper gets a C07 command
   for (const team of [0, 1]) {
     const taker = s.players[11 * team]
     const defender = s.players[11 * (1 - team)]
-    s.restart = { kind: 'penalty', team, takerId: taker.id, pos: { x: 41.5, z: 0 } }
+    s.restart = { kind: 'penalty', team, takerId: taker.id, preparedTick: s.tick - 48, pos: { x: 41.5, z: 0 } }
     const commands = plan(s)
     assert.equal(commands[defender.id], undefined)
     const central = plan(s, {}, () => 0.05)[taker.id]
@@ -513,6 +536,76 @@ const matchIntegration = {
   skip: !existsSync(new URL('../integration/simulation.mjs', import.meta.url)) && 'Match pipeline pending integration'
 }
 
+test('both shootout orders allow a keeper choice after selection and start fresh on a retake',
+  matchIntegration, async () => {
+    const { create, step } = await import('../integration/simulation.mjs')
+    const { stepMatch } = await import('../match/index.mjs')
+    for (const team of [0, 1]) {
+      const s = create({ clubs: ['CBA', 'VGR'], matchId: 'retake', seed: 42, settings: { knockout: true } })
+      Object.assign(s, { period: 4, phase: 'live', restart: null, clock: 900, attack: [-1, 1] })
+      s.competition.shootoutKick = team
+      step(s, [null, null], [false, false])
+      const taker = s.shootout.takerId
+      const keeper = s.players.find(p => p.team !== team && p.position === 'GK')
+      for (const side of [-1, 1]) {
+        if (side === 1) {
+          // A referee-ordered retake keeps the attempt and taker.
+          s.tick++
+          stepMatch(s, { type: 'restart', team, reason: 'retake',
+            restart: { kind: 'penalty', team, pos: { x: 41.5, z: 0 } } }, { dt, clubs, emit() {} })
+        }
+        assert.equal(s.shootout.attempt, 1)
+        assert.equal(s.restart.takerId, taker)
+        const ready = s.tick + 1
+        for (let age = 0; age <= 48; age++) {
+          const inputs = [null, null]
+          const connected = [false, false]
+          // Briefly leave and re-enter the defending seat mid-preparation.
+          connected[1 - team] = age < 9 || age >= 15
+          if (age === 24) inputs[1 - team] = {
+            matchId: s.matchId, seq: s.tick + 1, tick: s.tick + 1, action: 'rush', edge: 'press',
+            aim: { x: 0, z: side }, move: { x: 0, z: 0 }, held: dt, shield: false, sprint: false, assist: 0.5
+          }
+          step(s, inputs, connected)
+          assert.equal(s.selected[1 - team], keeper.id)
+          if (age === 48) break
+          assert.equal(s.restart.preparedTick, ready)
+          assert.equal(s.restart.dive, age < 24 ? undefined : side)
+          assert.notEqual(s.lastTouch?.tick, s.tick)
+        }
+        assert.equal(s.restart, null)
+        assert.equal(s.lastRestart.dive, side)
+        assert.equal(s.lastTouch.tick, ready + 48)
+        assert.equal(s.lastTouch.playerId, taker)
+        assert.equal(s.lastTouch.kind, 'shot')
+        assert.equal(s.events.filter(e => e.tick === s.tick && e.type === 'kick').length, 1)
+      }
+    }
+  })
+
+test('taker re-entry keeps manual control and a later handoff cannot stall the AI',
+  matchIntegration, async () => {
+    const { create, step } = await import('../integration/simulation.mjs')
+    const s = create({ clubs: ['CBA', 'VGR'], matchId: 'handoff', seed: 42 })
+    s.phase = 'restart'
+    s.restart = { kind: 'penalty', team: 0, pos: { x: 41.5, z: 0 } }
+    for (let age = 0; age < 60; age++) {
+      const press = { matchId: s.matchId, seq: 1, tick: s.tick + 1, action: 'shot', edge: 'press',
+        aim: { x: 1, z: 0 }, move: { x: 0, z: 0 }, held: dt, shield: false, sprint: false, assist: 0.5 }
+      step(s, [age === 20 ? press : null, null], [age >= 20, false])
+      assert.equal(s.restart.preparedTick, 1)
+      if (age >= 20) assert.equal(s.restart.charge.action, 'shot')
+    }
+    const restored = structuredClone(s)
+    for (const state of [s, restored]) {
+      step(state, [null, null], [false, false])
+      assert.equal(state.restart, null)
+      assert.equal(state.lastTouch.tick, 61)
+      assert.equal(state.lastTouch.kind, 'shot')
+    }
+    assert.deepEqual(s, restored)
+  })
+
 test('disconnected regulation penalties reach the correct goal through C12, B02 and C08',
   matchIntegration, async () => {
     const { create, step } = await import('../integration/simulation.mjs')
@@ -522,6 +615,12 @@ test('disconnected regulation penalties reach the correct goal through C12, B02 
       const end = s.attack[team]
       s.phase = 'restart'
       s.restart = { kind: 'penalty', team, pos: { x: end * 41.5, z: 0 } }
+      for (let tick = 1; tick <= 48; tick++) {
+        step(s, [null, null], [false, false])
+        assert.equal(s.restart.preparedTick, 1)
+        assert.equal(s.selected[1 - team], s.restart.keeperId)
+        assert.equal(s.lastTouch, null)
+      }
       step(s, [null, null], [false, false])
       assert.equal(s.lastTouch.kind, 'shot')
       assert.equal(s.lastTouch.team, team)
@@ -545,15 +644,18 @@ test('disconnected shootouts finish with varied kicks even after the keeper rota
       while (s.phase !== 'fulltime') {
         assert.ok(s.tick < 12000, 'shootout stalled for seed ' + seed)
         if (s.phase === 'shootout' && s.shootout.attempt === 1 && s.restart && seed % 2) s.attack = [1, -1]
-        const id = s.phase === 'shootout' && s.restart?.takerId
+        const pending = s.phase === 'shootout' && s.restart
+        const id = pending?.takerId
         const taker = id && s.players.find(p => p.id === id)
-        if (taker && taker.position === 'GK') {
+        if (taker?.position === 'GK' && s.tick + 1 === pending.preparedTick + 48) {
           // Inspect the C07 → C08 handoff on a copy. Advance only the real
           // match below, including all keeper attempts and sudden death.
           const copy = structuredClone(s)
+          copy.tick++
           const ctx = { clubs, dt, commands: {}, rng: () => 0.25 }
           planAI(copy, ctx)
           const command = structuredClone(ctx.commands[id])
+          assert.equal(command.edge, 'release')
           validateInput(command, copy, -1, -1)
           planKeepers(copy, ctx)
           assert.deepEqual(ctx.commands[id], command)
@@ -563,7 +665,13 @@ test('disconnected shootouts finish with varied kicks even after the keeper rota
         if (!s.shootout) continue
         if (s.lastTouch?.tick === s.tick && s.lastTouch.save) saves++
         if (!taker) continue
-        assert.equal(s.lastTouch.tick, s.tick, 'nominated taker releases without waiting for fallback')
+        if (s.tick - pending.preparedTick < 48) {
+          assert.equal(s.restart, pending)
+          assert.notEqual(s.lastTouch?.tick, s.tick)
+          continue
+        }
+        assert.equal(s.tick - pending.preparedTick, 48)
+        assert.equal(s.lastTouch.tick, s.tick, 'nominated taker releases before keeper fallback')
         assert.equal(s.lastTouch.playerId, id)
         assert.equal(s.lastTouch.kind, 'shot')
         assert.ok(s.ball.vel.x > 0)

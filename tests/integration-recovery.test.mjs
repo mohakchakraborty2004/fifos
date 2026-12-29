@@ -262,7 +262,7 @@ test('rejected tactics during live play leave the first legal edit available aft
   for (const page of [home,away]) assert.equal(await page.evaluate(()=>window.view.lineup[0].width),'wide')
 })
 
-async function localGame(t) {
+async function localGame(t,halfSeconds=2) {
   const browser = await launch(t)
   const page = await browser.newPage()
   page.setDefaultTimeout(5000)
@@ -278,7 +278,7 @@ async function localGame(t) {
   await page.route('**/integration/practice.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
     import {createPractice as practice} from './practice.mjs?real'
     export function createPractice(options) {
-      const game = practice(options.mode==='offline' ? {...options,settings:{...options.settings,halfSeconds:2}} : options)
+      const game = practice(options.mode==='offline' ? {...options,settings:{...options.settings,halfSeconds:${halfSeconds}}} : options)
       const {step,reset} = game
       return {...game,reset() {
         window.commands=[]
@@ -613,4 +613,54 @@ test('opponent warning ends at grace expiry and clears on exit',{
   await button(home,'Claim forfeit win').click()
   await button(home,'Change Teams').waitFor()
   await warning.waitFor({state:'hidden'})
+})
+
+test('offline goalkeeper can choose a side before the AI shoots',options,async t => {
+  const {page,advance} = await localGame(t,1)
+  await button(page,'Practice').click()
+  await page.getByLabel('Practice mode').selectOption('offline')
+  await page.getByLabel('Rules').selectOption('true')
+  await button(page,'Start Practice').click()
+  await page.locator('#field:focus').waitFor()
+  // Play the two home kickoffs, including the extra-time one.
+  await advance(190)
+  await page.keyboard.press('KeyJ')
+  await advance(730)
+  await page.keyboard.press('KeyJ')
+  await advance(350)
+  assert.deepEqual(await page.evaluate(()=>[window.state.phase,window.state.restart?.team]),['shootout',0])
+  await page.keyboard.down('ArrowDown')
+  await page.keyboard.down('KeyK')
+  await advance(24)
+  await page.keyboard.up('KeyK')
+  await advance(1)
+  await page.keyboard.up('ArrowDown')
+  const ready = await page.evaluate(()=>{
+    const s = window.state
+    for (let i=0;i<400 && s.shootout.team===0;i++) window.advance(1)
+    // Allow confirmation, the next input sample and a human response.
+    window.advance(24)
+    return {tick:s.tick,keeper:s.restart?.keeperId,selected:s.selected[0],prepared:s.restart?.preparedTick}
+  })
+  t.diagnostic('AI prepared at tick '+ready.prepared+', keeper input at '+(ready.tick+1))
+  assert.equal(ready.keeper,'CBA-nal')
+  assert.equal(ready.selected,ready.keeper)
+  assert.equal(ready.tick+1-ready.prepared,24)
+  await page.keyboard.down('ArrowUp')
+  await page.keyboard.press('KeyI')
+  await advance(2)
+  await page.keyboard.up('ArrowUp')
+  const choice = await page.evaluate(()=>[window.commands.at(-2).action,window.state.restart?.dive])
+  assert.deepEqual(choice,['rush',-1])
+  const result = await page.evaluate(()=>{
+    const s=window.state
+    const keeper=s.players.find(p=>p.id==='CBA-nal')
+    const dives=[]
+    while(s.shootout.team===1 && s.tick<2100) {
+      window.advance(1)
+      if (keeper.keeper?.mode==='dive') dives.push(keeper.keeper.side)
+    }
+    return {dive:s.lastRestart?.dive,team:s.shootout.kicks[1]?.team,dives:[...new Set(dives)]}
+  })
+  assert.deepEqual(result,{dive:-1,team:1,dives:[-1]})
 })

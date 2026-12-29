@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {create,step} from '../integration/simulation.mjs'
+import {stepMatch} from '../match/index.mjs'
 import {present} from '../hud/presentation.mjs'
 import {createSync,encodeSnapshot} from '../sync/index.mjs'
 import {createReplay} from '../replay/index.mjs'
@@ -169,3 +170,57 @@ test('both seats and a replay seek preserve the penalty choice on deltas and ful
   replay.dispose()
   for (const client of sync) client.dispose()
 })
+
+for (const first of [0,1]) {
+  test('the assigned keeper defends a retake and the next kick with seat '+first+' starting',()=>{
+    const s = create({clubs:['CBA','VGR'],matchId:'order',seed:42,settings:{halfSeconds:1,knockout:true}})
+    s.competition.shootoutKick = first
+    while (s.phase!=='shootout' && s.tick<1800) step(s,[null,null],[false,false])
+    assert.equal(s.phase,'shootout')
+    const keeper = s.players.find(p=>p.team!==first && p.position==='GK')
+    const connected = [first===1,first===0]
+    const side = first ? -1 : 1
+    // Respond to a prepared AI penalty after 400 ms. A keeper remains
+    // connected even on ticks without a new command.
+    for (let elapsed=0;elapsed<=48;elapsed++) {
+      const inputs = [null,null]
+      if (elapsed===24) inputs[1-first] = command(s,1-first,{
+        action:'rush',edge:'press',aim:xy(0,side)
+      })
+      step(s,inputs,connected)
+      if (elapsed<48) assert.equal(s.restart?.keeperId,keeper.id)
+    }
+    assert.equal(s.lastTouch.kind,'shot')
+    assert.equal(s.lastRestart.dive,side)
+    for (let i=0;i<20 && !keeper.keeper?.dive;i++) step(s,[null,null],connected)
+    assert.equal(keeper.keeper?.mode,'dive')
+    assert.equal(keeper.keeper.side,side)
+
+    // A referee-ordered retake must clear the old choice without rotating
+    // the taker. Play both central shots through an actual save and ruling.
+    s.tick++
+    stepMatch(s,{type:'restart',team:first,reason:'encroachment',restart:{kind:'penalty',team:first}},
+      {dt:1/60,clubs,emit(){}})
+    assert.equal(s.shootout.kicks.length,0)
+    for (const team of [first,1-first]) {
+      step(s)
+      const id = s.restart.keeperId
+      assert.equal(s.restart.team,team)
+      assert.equal(s.shootout.attempt,team===first ? 1 : 2)
+      assert.equal(s.players.find(p=>p.id===id).team,1-team)
+      assert.deepEqual(s.players.filter(p=>p.keeper).map(p=>p.id),[id])
+      assert.equal(s.restart.dive,undefined)
+      assert.equal(s.players.find(p=>p.id===id).keeper.penaltySide,0)
+      const inputs = [null,null]
+      inputs[team] = command(s,team,{action:'shot',edge:'release',held:.01,aim:xy(1)})
+      step(s,inputs)
+      assert.equal(s.lastTouch.kind,'shot')
+      const end = s.tick+90
+      while (s.shootout.team===team && s.tick<end) step(s)
+      assert.equal(s.lastTouch.playerId,id)
+      assert.equal(s.lastTouch.save,true)
+      assert.equal(s.shootout.kicks.at(-1)?.decision,'miss')
+      assert.deepEqual(s.shootout.score,[0,0])
+    }
+  })
+}

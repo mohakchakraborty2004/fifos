@@ -108,6 +108,40 @@ test('a sprinting right-angle cut carries momentum and costs balance', () => {
   assert.ok(p.vel.z > 8 && p.vel.x === 0)
 })
 
+test('nearby stick angles across 120° give nearby sprint cuts in both directions', () => {
+  const approach = advance(player(), sprint, 120)
+  const cut = degrees => {
+    const angle = degrees * Math.PI / 180
+    const c = { ...sprint, move: { x: Math.cos(angle), z: Math.sin(angle) } }
+    const p = advance(structuredClone(approach), c, 1)
+    assert.ok(p.vel.x < approach.vel.x && p.vel.z * degrees > 0)
+    return advance(p, c, 29)
+  }
+  for (const sign of [-1, 1]) {
+    const a = cut(sign * 119.99)
+    const b = cut(sign * 120.01)
+    assert.ok(Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z) < 0.002)
+    assert.ok(Math.hypot(a.vel.x - b.vel.x, a.vel.z - b.vel.z) < 0.005)
+    assert.ok(b.vel.x > 0 && b.pos.z * sign > 0.4 && b.balance < 1)
+  }
+})
+
+test('sprint steering fades into a full braking plant without shifting the abrupt cutoff', () => {
+  const approach = advance(player(), sprint, 120)
+  let prior
+  for (let tenths = 900; tenths <= 1800; tenths++) {
+    const angle = tenths * Math.PI / 1800
+    const move = { x: Math.cos(angle), z: Math.sin(angle) }
+    const p = advance(structuredClone(approach), { ...sprint, move }, 30)
+    if (prior) {
+      assert.ok(p.pos.z <= prior.pos.z + 1e-10)
+      assert.ok(prior.pos.z - p.pos.z < 0.015, 'lateral jump at ' + tenths / 10 + '°')
+    }
+    prior = p
+  }
+  assert.deepEqual(prior.vel, advance(approach, null, 30).vel)
+})
+
 test('shield and contain override sprint, allow lateral steps and retain aim', () => {
   for (const stance of [{ shield: true }, { action: 'contain' }]) {
     const c = { ...sprint, ...stance, move: lateral }
@@ -301,4 +335,89 @@ test('fixed steps replay identically at 30/60/120 Hz with JSON restore and comma
   const expected = replay(60, false)
   assert.deepEqual(replay(30, true), expected)
   assert.deepEqual(replay(120, true), expected)
+})
+
+const yawStep = (a, b) => Math.atan2(a.x * b.z - a.z * b.x, dot(a, b))
+
+test('running hips wait for the plant and stay continuous across the yaw wrap', () => {
+  for (const sign of [-1, 1]) for (const end of [-1, 1]) {
+    const p = player({ pace: 99, acceleration: 92, strength: 60 })
+    p.facing.x = end
+    advance(p, { ...sprint, move: { x: end, z: 0 } }, 120)
+    let plant = false
+    for (let t = 0; t < 140; t++) {
+      // Alternating tiny stick errors either side of an exact U-turn.
+      const move = { x: -end, z: sign * end * (t % 2 ? -0.001 : 0.001) }
+      const before = p.facing
+      advance(p, { ...sprint, move }, 1)
+      const yaw = yawStep(before, p.facing)
+      assert.ok(Math.abs(yaw) <= 10 * dt + 1e-10)
+      if (!t) assert.ok(yaw * sign > 0)
+      if (p.vel.x === 0) plant = true
+      if (!plant) assert.ok(yaw * sign >= -1e-10)
+      assert.ok(dot(p.facing, p.vel) > -1.5, 'running backwards during the pivot')
+    }
+    assert.ok(plant && p.vel.x * end < -8 && p.facing.x * end < -0.99)
+  }
+})
+
+test('cut response comes from velocity, scales with entry speed and mirrors at either end', () => {
+  for (const end of [-1, 1]) for (const side of [-1, 1]) {
+    for (const [amount, boost, limits] of [
+      [0.24, false, [9, 15, 11, 11]],
+      [1, false, [28, 54, 38, 38]],
+      [1, true, [43, 80, 61, 61]]
+    ]) {
+      const approach = player({ pace: 94, acceleration: 96, strength: 53 })
+      approach.facing.x = end
+      const run = { ...sprint, sprint: boost, move: { x: end * amount, z: 0 } }
+      advance(approach, run, 100)
+      for (const [i, degrees] of [45, 90, 135, 180].entries()) {
+        const angle = side * degrees * Math.PI / 180
+        const move = { x: end * amount * Math.cos(angle), z: end * amount * Math.sin(angle) }
+        const p = structuredClone(approach)
+        let stopped = false
+        let tick = 0
+        do {
+          const old = p.facing
+          advance(p, { ...run, move }, 1)
+          tick++
+          assert.ok(Math.abs(yawStep(old, p.facing)) <= 10 * dt + 1e-10)
+          assert.ok(dot(p.facing, p.vel) > -1.5)
+          if (tick === 1) {
+            assert.ok(end * (approach.vel.x - p.vel.x) > 0.05)
+            if (degrees <= 90) assert.ok(end * side * p.vel.z > 0.1)
+          }
+          if (!norm(p.vel)) stopped = true
+          assert.ok(tick <= limits[i], 'late exit at ' + degrees + '°')
+        } while (!norm(p.vel) || Math.abs(yawStep(p.vel, move)) > Math.PI / 36)
+        assert.equal(stopped, degrees >= 135)
+        const carry = end * (p.pos.x - approach.pos.x)
+        if (boost && degrees === 90) {
+          assert.ok(carry > 5 && carry < 6.2)
+          assert.ok(side * end * p.pos.z > 5)
+        }
+        if (degrees === 180) assert.ok(carry < (boost ? 4.5 : amount === 1 ? 1.79 : 0.12))
+      }
+    }
+  }
+})
+
+test('short repeated feints register on the next step and release without a pending turn', () => {
+  const p = advance(player(), { ...sprint, sprint: false, move: { x: 0.25, z: 0 } }, 60)
+  for (const side of [1, -1, 1, -1]) {
+    const feint = { ...sprint, sprint: false, move: { x: 0.2, z: side * 0.2 } }
+    const before = p.vel
+    const facing = p.facing
+    advance(p, feint, 1)
+    assert.ok(side * (p.vel.z - before.z) > 0.05)
+    assert.ok(side * yawStep(facing, p.facing) > 0)
+    advance(p, feint, 4)
+  }
+  const facing = p.facing
+  advance(p, null, 15)
+  assert.equal(norm(p.vel), 0)
+  assert.deepEqual(p.facing, facing)
+  advance(p, sprint, 1)
+  assert.ok(p.vel.x > 0 && p.vel.z === 0)
 })

@@ -9,6 +9,7 @@ import { createLobby } from '../lobby/index.mjs'
 import { createLineup } from '../lineup/index.mjs'
 import { createHUD } from '../hud/index.mjs'
 import { createSound } from '../sound/index.mjs'
+import { predictFlight } from '../ball/index.mjs'
 import { createReplay } from '../replay/index.mjs'
 import { createRecovery } from '../recovery/index.mjs'
 import { createSync } from '../sync/index.mjs'
@@ -210,7 +211,7 @@ function begin(side) {
   seat = side
   editor = createLineup({root:document.body,send,clubs,seat})
   hud = createHUD({root:element('hud'),clubs,seat})
-  replay = createReplay({send,seat})
+  replay = createReplay({send,seat,predictFlight})
   if (!local) sync = createSync({seat,send:transmit})
 }
 
@@ -484,18 +485,21 @@ function render(force = false) {
       return
     }
   }
-  const replayFrame = replay.sample(now,scene.advanceReplay)
+  const replayTiming = {}
+  const replayFrame = replay.sample(now,scene.advanceReplay,replayTiming)
   // A sync sample may display an earlier ball than its authoritative tick.
-  // Local and replay states already contain the confirmed endpoint.
+  // Only the visible replay ball may be ahead of its confirmed frame.
   const timing = {}
   const sampled = replayFrame ? null : sync?.sample(now,timing)
   const frame = replayFrame ?? sampled ?? latest
-  const ballTick = sampled ? timing.ballTick : frame.tick
+  const ballView = replayFrame && Number.isFinite(replayTiming.ballTick) &&
+    replayTiming.ballTick > frame.tick ? replayTiming.ballView : undefined
+  const ballTick = sampled ? timing.ballTick : ballView ? replayTiming.ballTick : frame.tick
   if (!replayFrame && document.activeElement === element('skip')) focusField()
   element('skip').hidden = !replayFrame
   if (liveLow && !replayFrame) lowBudget.submitted(performance.now())
   const direct = !local && !replayFrame && latest.phase !== 'fulltime' && lowBudget.direct
-  scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat,replayFrame !== null,ballTick,direct)
+  scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat,replayFrame !== null,ballTick,direct,sampled ? timing.playerTicks : undefined,ballView)
   lastFrame = now
   const summaryRoot = !local && latest.phase === 'fulltime'
     ? element('lobby').querySelector('[data-match-summary]') : undefined

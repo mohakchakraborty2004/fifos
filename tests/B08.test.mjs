@@ -777,6 +777,55 @@ test('slow B02 roll transfers little energy, wide miss leaves cloth untouched', 
   }
 })
 
+// From the crossing onward there are no player contacts. Resample B02 in
+// isolation to inspect fractional turf and sheet contacts between live frames.
+function checkGoalFlight(previous, s) {
+  const {ballRadius:r, gravity:g, net:{backX}} = pitch
+  const square = v => v.x*v.x + v.y*v.y + v.z*v.z
+  const energy = b => g*(b.pos.y-r) + square(b.vel)/2 + r*r*square(b.spin)/3
+  const free = {ball:structuredClone(previous), settings:s.settings}
+  const contacts = []
+  const ctx = {dt,contacts:[],emit(type,data) { contacts.push({type,...data}) }}
+  stepBall(free,ctx)
+  assert.deepEqual(free.ball,s.ball)
+  assert.ok(energy(s.ball) <= energy(previous) + 1e-10)
+  for (const {pos} of ctx.path) {
+    assert.ok(pos.y >= r && pos.x <= backX-r && Math.abs(pos.z) <= pitch.net.halfWidth-r)
+  }
+  // Two short hops before net impact. The ball remains airborne at 248,
+  // then lands at 249 and rolls to rest by 286.
+  const floor = ctx.path.find(p=>p.pos.y===r)
+  const landing = {241:.522298,246:.471653,249:.922251}[s.tick]
+  if (landing) {
+    assert.ok(floor && Math.abs(floor.t-landing)<1e-6)
+    assert.ok(previous.vel.y<0)
+    if (s.tick<249) assert.ok(s.ball.vel.y>0)
+  } else if (s.tick<249) assert.equal(floor,undefined)
+  if (s.tick>=249) {
+    assert.equal(s.ball.pos.y,r)
+    assert.equal(s.ball.vel.y,0)
+  }
+  if (s.tick===239) assert.ok(Math.abs(s.ball.pos.y-.125181316)<1e-6)
+  // The return crosses into the next tick with 3.10 µm still to travel.
+  if (s.tick===283) {
+    assert.ok(s.ball.vel.x>0)
+    assert.ok(Math.abs(backX-r-s.ball.pos.x-3.09666e-6)<1e-9)
+  }
+  if (s.tick>=286) assert.equal(energy(s.ball),0)
+  // Each encounter needs a fresh approach and separation, including
+  // the two contacts within 285. Compare swept samples in double precision.
+  const events = s.events.filter(e=>e.tick===s.tick && e.type==='net')
+  assert.equal(contacts.length,events.length)
+  for (const [j,e] of events.entries()) {
+    const i = ctx.path.findIndex(p=>p.t===e.t)
+    assert.ok(i>0 && i+1<ctx.path.length)
+    const x = ctx.path[i].pos.x
+    assert.ok(Math.abs(x-(backX-r))<1e-9)
+    assert.ok(ctx.path[i-1].pos.x<x && ctx.path[i+1].pos.x<x)
+    assert.equal(contacts[j].speed,e.speed)
+  }
+}
+
 test('seed 42 outside finish matches sparse C16 playback, seeks, repeated contacts and reset', async t => {
   const {playDuel} = await import('../sim-qa/duel-inputs.mjs')
   const {createReplay} = await import('../replay/index.mjs')
@@ -784,26 +833,56 @@ test('seed 42 outside finish matches sparse C16 playback, seeks, repeated contac
   t.after(replay.dispose)
   const {draw,net} = fixture(t,'high')
   const xyz = net('East'), rest = xyz.slice()
+  const withoutLast = fixture(t,'high')
   const live = new Map()
+  let previous, lastFrame, grazingDelta = 0
   const result = await playDuel(42,'outside',(_,s)=>{
+    if (s.tick>237) checkGoalFlight(previous,s)
+    if (s.tick>=237) previous = structuredClone(s.ball)
     draw(s)
+    if (s.tick>=237) {
+      assert.deepEqual(s.ball,previous)
+      assert.deepEqual(s.score,[1,0])
+    }
+    if (s.tick>=286) {
+      withoutLast.draw({...s,events:s.events.filter(e=>e.type!=='net' || e.tick!==286)})
+      grazingDelta = Math.max(grazingDelta,maxMotion(xyz,withoutLast.net('East')))
+    }
     if (s.tick<248) assert.deepEqual(xyz,rest)
     if (s.tick%3===0) {
       replay.record(s)
       if (s.tick>=237) live.set(s.tick,xyz.slice())
+      if (s.tick===330) lastFrame = structuredClone(s)
     }
   })
   const hits = result.events.filter(e=>e.type==='net')
   assert.equal(result.events.find(e=>e.type==='goal').tick,237)
-  assert.deepEqual(hits.map(e=>e.tick),[248,291,292,292])
-  assert.equal(new Set(hits.map(e=>e.id)).size,4)
+  // Raw B02 history. Spin and turf friction return the ball to the sheet.
+  // The final sub-nanometre return is a grazing contact in the numerical
+  // model. Its ID must survive replay without a visible new cloth impulse.
+  assert.deepEqual(hits.map(e=>e.tick),[248,284,285,285,286])
+  assert.equal(new Set(hits.map(e=>e.id)).size,5)
+  const times = [.079861794,.005751980,.575275330,.928890624,.233572575]
+  const speeds = [9.12971598,.032373087,.00059048329,.000010684198,1.01934043e-7]
+  for (const [i,e] of hits.entries()) {
+    assert.equal(e.part,'back')
+    assert.equal(e.pos.x,pitch.net.backX)
+    assert.equal(e.normal.x,-1)
+    assert.ok(Math.abs(e.t-times[i])<1e-6)
+    assert.ok(Math.abs(e.speed/speeds[i]-1)<.001)
+  }
+  assert.ok(Math.abs(hits[0].pos.y-.114537283)<1e-6)
+  assert.ok(grazingDelta<.00001)
+  assert.ok(maxMotion(live.get(285),rest)<.01)
+  assert.ok(maxMotion(live.get(321),rest)<.001)
   const peak = maxMotion(live.get(252),rest)
   assert.ok(peak>.11 && peak<.22)
   assert.ok(maxMotion(live.get(294),rest)<.012)
   assert.equal(replay.sample(0).tick,87)
-  for (const tick of [252,246,252,294,291,294,237,321]) {
+  for (const tick of [252,246,252,288,282,285,288,285,294,291,294,237,321]) {
     const frame = replay.sample((tick-87-60)*1000/60)
     assert.equal(frame.tick,tick)
+    assert.deepEqual(frame.events.filter(e=>e.type==='net'),hits.filter(e=>e.tick<=tick))
     const original = structuredClone(frame)
     draw(frame)
     assert.deepEqual(frame,original)
@@ -812,6 +891,10 @@ test('seed 42 outside finish matches sparse C16 playback, seeks, repeated contac
     assert.deepEqual(xyz,live.get(tick))
   }
   assert.equal(replay.sample(3000),null)
+  draw({...lastFrame,tick:376})
+  assert.deepEqual(xyz,rest)
+  draw(lastFrame)
+  assert.deepEqual(xyz,live.get(330))
   draw(state(500))
   assert.deepEqual(xyz,rest)
   t.diagnostic('Outside tick 252 peak '+peak.toFixed(3)+' m')

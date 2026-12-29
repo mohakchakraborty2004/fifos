@@ -134,7 +134,7 @@ export function createLeg(THREE, joints, side, sign) {
   // A low loose ball can run back into the recovering boot between
   // touches. Retract only an unloaded ankle. The sole and the accepted
   // contact take priority over this small visual clearance.
-  function clearBall(ball) {
+  function clearBall(ball, rolling) {
     if (target.y <= sole + .006 || target.distanceToSquared(ball) > .16) return
     const sx = sin(heading), sz = cos(heading)
     const dx = ball.x-target.x, dz = ball.z-target.z
@@ -142,6 +142,17 @@ export function createLeg(THREE, joints, side, sign) {
     const tip = toe.position.z
     const axis = clamp(along,0,tip)
     const x = dx-axis*sx, z = dz-axis*sz
+    if (rolling && !locked && ball.y<.2) {
+      // A turn can roll the ball underneath the recovering heel. Arc
+      // over the sphere before returning to the stance lane. Use the
+      // oriented outsole, including the small region behind the ankle.
+      const edge = clamp(along,-tip*.39,tip*1.29)
+      const width = Math.max(0,Math.abs(dx*sz-dz*sx)-tip*.36)
+      const range = hypot(along-edge,width)
+      const cross = 1-smooth((range-.025)/.14)
+      const rise = cross*smooth((target.y-sole)/.036)
+      target.y += rise*Math.max(0,ball.y+.115+sole+edge*sin(pitch)-target.y)
+    }
     const y = ball.y-target.y + axis*sin(pitch) - toe.position.y
     const distance = hypot(x,y,z)
     const overlap = .11 + tip*.345 - distance

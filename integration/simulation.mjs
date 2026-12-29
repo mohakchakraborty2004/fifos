@@ -63,6 +63,7 @@ export function create({matchId, seed, settings, clubs:ids, room, lineups}) {
 }
 
 function route(s, inputs, connected, carry, ctx) {
+  let shieldAim
   const previous = [...s.selected]
   const active = sides.map(i => connected[i] && inputs[i]?.matchId === s.matchId ? inputs[i] : null)
   selectPlayers(s, active, ctx)
@@ -81,13 +82,15 @@ function route(s, inputs, connected, carry, ctx) {
     }
     // C13 can change control in this very tick. Only bridge movement for
     // the same player, never selection, action edges or a restart charge.
-    const gap = s.phase === 'live' && inputs[team] == null && id === previous[team] &&
+    const gap = s.phase === 'live' && !s.restart && inputs[team] == null && id === previous[team] &&
       carry?.[team]?.playerId === id ? carry[team] : null
+    if (gap?.shield && gap.aim) (shieldAim ??= {})[id] = gap.aim
     ctx.commands[id] = {
       matchId:s.matchId,tick:s.tick,seq:0,move:gap?.move ?? {x:0,z:0},aim:{x:0,z:0},action:'none',
       edge:'hold',held:0,sprint:gap?.sprint ?? false,shield:false,assist:0.5
     }
   }
+  return shieldAim
 }
 
 function play(s, inputs, connected, carry, ctx) {
@@ -95,10 +98,18 @@ function play(s, inputs, connected, carry, ctx) {
   // A wind-up belongs to the human taker. A connected input gap keeps
   // it, but a handoff must leave the AI free to take its own restart.
   if (s.restart?.charge && !connected[s.restart.team]) delete s.restart.charge
-  route(s,inputs,connected,carry,ctx)
+  const shieldAim = route(s,inputs,connected,carry,ctx)
   planAI(s,ctx)
   planKeepers(s,ctx)
-  for (const p of s.players) if (!p.red) movePlayer(p,ctx.commands[p.id],ctx)
+  for (const p of s.players) if (!p.red) {
+    const command = ctx.commands[p.id]
+    // Only locomotion sees the held stance. Keep the neutral gap command for
+    // touches, contests and strikes, and respect any keeper override.
+    const aim = shieldAim?.[p.id]
+    const stance = aim && command?.seq === 0 && command.action === 'none' &&
+      p.position !== 'GK' && effectiveKeeper(s,p.team)?.id !== p.id
+    movePlayer(p,stance ? {...command,shield:true,aim} : command,ctx)
+  }
   executeRestart(s,ctx)
   keeperContacts(s,ctx)
   // C12 owns all dead-ball deliveries. A shootout never allows a second strike.
@@ -117,7 +128,7 @@ function play(s, inputs, connected, carry, ctx) {
  * @param {import('../contracts/index.mjs').State} s
  * @param {(import('../contracts/index.mjs').Command|null)[]} [inputs]
  * @param {boolean[]} [connected]
- * @param {({playerId:string,move:import('../contracts/index.mjs').V2,sprint:boolean}|null)[]} [carry] Host only.
+ * @param {({playerId:string,move:import('../contracts/index.mjs').V2,sprint:boolean,shield?:true,aim?:import('../contracts/index.mjs').V2}|null)[]} [carry] Host only.
  */
 export function step(s, inputs = [null,null], connected = [true,true], carry) {
   if (s.phase === 'fulltime') return

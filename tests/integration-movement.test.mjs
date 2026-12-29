@@ -1,3 +1,4 @@
+import {createInput} from '../input/index.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {create,step} from '../integration/simulation.mjs'
@@ -72,7 +73,9 @@ test('only an unchanged live selection can use a movement gap, without affecting
     assert.notDeepEqual(p(held).vel,p(run()).vel)
     assert.deepEqual(held.nextSelected,run().nextSelected)
     assert.deepEqual(held.events,[])
-    for (const input of [real({}),real({action:'switch',edge:'press'})]) {
+    carry[seat].shield = true
+    carry[seat].aim = xy(0,-1)
+    for (const input of [real({}),real({matchId:'previous'}),real({action:'switch',edge:'press'})]) {
       assert.deepEqual(run(input,connected,carry),run(input))
     }
     const offline = [...connected]
@@ -167,3 +170,105 @@ for (const team of [0,1]) {
     assert.equal(s.events.filter(e=>e.type==='kick').length,0)
   })
 }
+
+function keyboard(target,code,down=true) {
+  target.dispatchEvent(Object.assign(new Event(down?'keydown':'keyup',{cancelable:true}),{code}))
+}
+
+test('shield and directional aim keep their cadence through real host input gaps',async t=>{
+  const make = await matchFactory(42)
+  function run(every,moving) {
+    const {s,runner,marker} = make()
+    place(runner,4,0)
+    place(marker,-4,0)
+    const inputs = ['KeyD','KeyA'].map(key=>{
+      const target = new EventTarget()
+      const input = createInput({target})
+      for (const code of ['ControlLeft','ArrowUp',...(moving?[key]:[])]) keyboard(target,code)
+      return {input,target}
+    })
+    let loop
+    const ack = []
+    const host = createMatch({
+      config:{},monotonicNow:()=>s.tick*1000/60,simulation:{create:()=>s,step},codec:{encodeSnapshot},
+      seats:[{socket:1},{socket:2}],createLoop(options){return loop=createLoop(options)},
+      send(socket,packet) { ack[socket-1]=packet.ack },
+      changed:assert.fail,failed:assert.fail
+    })
+    const frames = []
+    const ticks = moving ? 60 : 12
+    for (let i=0;i<ticks+6;i++) {
+      if (i%every===0) inputs.forEach(({input,target},seat)=>{
+        if (i===ticks) keyboard(target,'ControlLeft',false)
+        const c = input.sample({tick:i+1,matchId:s.matchId,attacking:true,forward:xy(0,-1),dt:every/60})
+        assert.equal(c.shield,i<ticks)
+        assert.equal(c.action,'none')
+        assert.deepEqual(c.aim,xy(0,-1))
+        host.input(seat,c)
+      })
+      loop.advance(1/60)
+      assert.deepEqual(s.selected,[runner.id,marker.id])
+      if (s.tick%3===0) assert.deepEqual(ack,[1,1].map(()=>1+Math.floor(i/every)))
+      frames.push([runner,marker].map(p=>[p.facing.x,p.facing.z,p.pos.x,p.pos.z,p.stride]))
+    }
+    host.stop()
+    inputs.forEach(({input})=>input.dispose())
+    assert.deepEqual(s.events,[])
+    for (const [x,z] of frames[ticks-1]) assert.ok(Math.abs(x)<.01 && z<-.99)
+    if (moving) for (const [x] of frames.at(-1)) assert.ok(Math.abs(x)>.3)
+    return frames
+  }
+  for(const moving of [true,false]){
+    const full=run(1,moving), half=run(2,moving), third=run(3,moving)
+    assert.deepEqual(half,full)
+    assert.deepEqual(third,full)
+  }
+})
+
+test('a shield held before a keeper role change cannot steer the new keeper on a gap',async()=>{
+  const make = await matchFactory(42)
+  for (const team of [0,1]) for (const red of [false,true]) {
+    const {s,teams} = make()
+    const natural = teams[team].find(p=>p.position==='GK')
+    natural.red = red
+    const keeper = red ? teams[team].find(p=>!p.red) : natural
+    place(keeper,-49*s.attack[team],0)
+    s.selected[team]=keeper.id
+    s.ball.heldBy=keeper.id
+    s.ball.pos={...keeper.pos,y:1.1}
+    const run = shield=>{
+      const state=structuredClone(s)
+      const carry=[null,null]
+      carry[team]={playerId:keeper.id,move:xy(s.attack[team]),sprint:false,shield,aim:xy(0,-1)}
+      step(state,undefined,undefined,carry)
+      assert.equal(state.selected[team],keeper.id)
+      assert.ok(state.players.find(p=>p.id===keeper.id).keeper)
+      return state
+    }
+    assert.deepEqual(run(true),run(false))
+  }
+})
+
+test('old shield and movement do not cross a restart or steer a replacement',async()=>{
+  const make=await matchFactory(42)
+  for (const team of [0,1]) {
+    const {s,teams}=make()
+    const id=s.selected[team]
+    const carry=[null,null]
+    carry[team]={playerId:id,move:xy(1),shield:true,aim:xy(0,-1),sprint:false}
+    const check=()=>{
+      const clean=structuredClone(s),gap=structuredClone(s)
+      step(clean)
+      step(gap,undefined,undefined,carry)
+      assert.deepEqual(gap,clean)
+    }
+    const replacement=teams[team][5]
+    s.selected[team]=replacement.id
+    place(replacement,-3,0)
+    check()
+    s.selected[team]=id
+    s.phase='restart'
+    s.restart={kind:'direct',team,pos:xy(-20,0)}
+    check()
+  }
+})

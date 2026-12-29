@@ -7,6 +7,7 @@ const { abs, sin, cos, hypot, atan2, PI } = Math
 export function createCarry(THREE, legs) {
   const target = new THREE.Vector3()
   const plant = new THREE.Vector3()
+  const skidding = new THREE.Vector3()
   const transfer = new THREE.Vector3()
   const pivot = new THREE.Vector3()
   let pivotYaw
@@ -99,7 +100,7 @@ export function createCarry(THREE, legs) {
   // Cushion with the unweighted heel when shuffling backwards over
   // a slow, central ball. Let the landing take over before preparing
   // the other heel. Leave the shuffle in control of the support foot.
-  let free, catchWeight = 0
+  let free, catchWeight = 0, planted
   function backstep(p,ball,yaw,forward,lateral,ahead,across,age,reset,contact) {
     if (reset || age<=1/60 || p.impact || contact?.kind!=='dribble') {
       free = null
@@ -233,5 +234,218 @@ export function createCarry(THREE, legs) {
     leg.pose(target,yaw+angle*(1-heel),0,weight)
     return 0
   }
-  return {get crossing(){return sweep},circle,get crouch(){return smooth(crouch)},backstep,prepare,anchor,rear,ready,get loading(){return smooth(load)}}
+  // On a short rolling dribble, read the side the ball is moving into
+  // before the next possible touch. No command or cooldown is replicated.
+  // Lift around the near side and leave room for a brush or a return pass.
+  function roll(p,yaw,ahead,across,spin,age,kicking,ball,stretch,lateralSpeed) {
+    planted=null
+    if (age>.54 || ball.heldBy || ball.pos.y>.20 || ahead<.03) return stretch
+    const c=cos(yaw), z=sin(yaw)
+    const vx=ball.vel.x-p.vel.x,vz=ball.vel.z-p.vel.z
+    const speed=hypot(p.vel.x,p.vel.z)
+    const range=hypot(ahead,across)
+    // A sprinter can run across the ball faster than the stance changes.
+    // Keep each recovering ankle in its own lane, even when the previous
+    // contact heading still drives the first step of a turn.
+    const sprint=smooth((speed-6.25)/1.8)*smooth((.76-range)/.18)
+    if (sprint) {
+      for (const leg of legs) {
+        if (leg===kicking && age<.045) continue
+        const local=(leg.target.x-p.pos.x)*c-(leg.target.z-p.pos.z)*z
+        const lane=clamp(leg.sign*local,.106,.315)
+        const lift=leg.sign*local>.315 ? 1 : smooth((leg.target.y-leg.sole)/.065)
+        const shift=(leg.sign*lane-local)*sprint*lift
+        if (leg.sign*local>.315) {
+          const rise=.115*sprint*smooth((leg.sign*local-.315)/.25)
+          leg.target.y=Math.max(leg.target.y,leg.sole+rise)
+        }
+        leg.target.x+=shift*c
+        leg.target.z-=shift*z
+      }
+    }
+    // A long push should have a flight phase and an opposite support,
+    // even if the ball stays reachable throughout. Drive that foot along
+    // travel instead of along a heading captured before the turn.
+    const running=smooth((speed-7.15)/1.45)*(1-smooth((range-.68)/.25))*
+      (1-smooth((abs(spin)-.7)/1.2))
+    if (running) {
+      const other=legs[Number(kicking.sign>0)]
+      const weight=running*smooth((age-.065)/.088)*(1-smooth((age-.225)/.078))
+      const time=clamp(.19-age,-.05,.05)
+      target.set(p.pos.x+c*other.sign*.146+p.vel.x*time,other.sole,p.pos.z-z*other.sign*.146+p.vel.z*time)
+      other.pose(target,yaw,0,weight)
+      // Let the heel rise as the stance leg falls behind. Blend out
+      // before the next swing so a skipped frame cannot replant it.
+      const off=running*smooth((age-.228)/.044)*(1-smooth((age-.294)/.055))
+      other.target.y+=off*.116
+    }
+    const close=smooth((ahead-.23)/.12)*(1-smooth((ahead-.57)/.12))*
+      (1-smooth((speed-1.6)/1.2))*(1-smooth((abs(spin)-.7)/2))
+    if (close && age<.19) {
+      // Walk a close ball. Set the receiving boot down inside the ball,
+      // carry the other boot forward, then free the instep for a retouch.
+      const plant=close*smooth((age-.017)/.035)*(1-smooth((age-.09)/.048))
+      if (plant>.5) planted=kicking
+      const x=kicking.sign*.093, f=.052-speed*(age-.048)
+      target.set(p.pos.x+c*x+z*f,kicking.sole,p.pos.z-z*x+c*f)
+      kicking.pose(target,yaw,0,plant)
+      const other=legs[Number(kicking.sign>0)]
+      const advance=clamp((age-.043)/.101,0,1)
+      const lead=.14+(.147-age)*speed
+      const lift=.085*sin(PI*advance)**2
+      target.set(p.pos.x-c*x+z*lead,other.sole+lift,p.pos.z+z*x+c*lead)
+      other.pose(target,yaw,0,close*smooth(advance*1.35))
+    }
+    // Cutting across the roll can keep the ball-side leg busy through
+    // two short strokes. Plant the other foot along the actual travel
+    // direction, then let its world lock support the turn.
+    const curve=Math.max(abs(spin)*.31,abs(lateralSpeed))
+    const accept=smooth((curve-.65)/1.5)*smooth((speed-1.6)/1.6)*smooth((5.7-speed)/1.55)
+    if (accept && range<.74 && abs(across)>.095) {
+      const other=legs[Number(across>0)]
+      if (other!==kicking || age>.065) {
+        // Do not aim a drop step through the ball as the pelvis turns.
+        const x=other.sign*.146-clamp(lateralSpeed*.052,-.09,.09)*smooth((speed-3.5)/.9)
+        target.set(p.pos.x+c*x+p.vel.x*.052,other.sole,p.pos.z-z*x+p.vel.z*.052)
+        other.pose(target,yaw,0,accept)
+      }
+    }
+    if (age<.045) return stretch
+    // When a straight roll lasts longer than the first swing, land
+    // under the moving hip before starting the next reach. Constrain()
+    // captures the actual touchdown and keeps it fixed through stance.
+    const release=.335-.034*smooth((-(vx*z+vz*c)-.45)/.28)
+    const support=smooth((age-.212)/.065)*(1-smooth((age-release)/.032))*
+      (1-smooth((speed-6.3)/1.5))*smooth((speed-4.1)/1.28)*smooth((ahead-.37)/.09)*(1-smooth((ahead-.58)/.10))*
+      (1-smooth((abs(across)-.25)/.1))*(1-smooth(abs(spin)/2))
+    if (support>.5) planted=kicking
+    if (support>0) {
+      const along=.184-(age-.27)*speed
+      const x=kicking.sign*.093
+      target.set(p.pos.x+c*x+z*along,kicking.sole,p.pos.z-z*x+c*along)
+      kicking.pose(target,yaw,0,support)
+    }
+    // When cutting across a sprint roll, take the next load on the
+    // opposite foot. Aim ahead of travel and brake into a short plant.
+    const cutting=smooth((abs(spin)-1.9)/1.4)*smooth((abs(lateralSpeed)-1.7)/1.5)
+    const overtaking=smooth((.33-ahead)/.12)*(1-smooth(abs(spin)/2))
+    const bracing=Math.max(cutting,overtaking)*smooth((speed-6.2)/1.0)*smooth((age-.205)/.065)*
+      smooth((abs(across)-.04)/.065)*(1-smooth((range-.70)/.13))
+    if (bracing) {
+      const other=legs[Number(across>0)]
+      const x=other.sign*.146
+      const t=clamp(.325-age,-.034,.036)
+      target.set(p.pos.x+c*x+p.vel.x*t,other.sole,p.pos.z-z*x+p.vel.z*t)
+      other.pose(target,yaw,0,bracing)
+    }
+    const landing=smooth((age-.353)/.068)*smooth((speed-4.1)/1.28)*
+      smooth((ahead-.37)/.09)*(1-smooth((ahead-.55)/.12))*(1-smooth(abs(spin)/2))
+    if (landing>0 && abs(across)>.095) {
+      const other=legs[Number(across>0)]
+      const x=other.sign*.146
+      target.set(p.pos.x+c*x+p.vel.x*.04,other.sole,p.pos.z-z*x+p.vel.z*.04)
+      other.pose(target,yaw,0,landing)
+    }
+    if (age>.25 && abs(across)<.06 && speed>3 && ahead>.3 && ahead<.78) {
+      const side=cos(2*PI*(p.stride+speed*(.04-.023*sprint)/(1.2+.34*speed)))>0 ? -1 : 1
+      const leg=legs[Number(side<0)]
+      target.set(p.pos.x+c*side*.088+z*(ahead-.33),leg.sole+.132,p.pos.z-z*side*.088+c*(ahead-.33))
+      leg.pose(target,yaw,0,smooth((age-.25)/.057))
+    }
+    // Where the hips are already pivoting but the runner is still
+    // sliding laterally, cushion from beside the ball. A direct plant
+    // would leave the recovering foot behind the centre of mass.
+    const skid=smooth((abs(lateralSpeed)-2.7)/1.6)*smooth((abs(across)-.07)/.12)*
+      smooth((age-.21)/.05)*smooth((speed-6)/.9)*(1-smooth((range-.68)/.12))
+    const weight=Math.max(skid,(1-support)*(1-close*(1-smooth((age-.094)/.06)))*smooth((age-.075)/.093)*(1-smooth((age-.238)/.095))*
+      (1-smooth((range-.66)/.09))*(1-smooth((hypot(vx,vz)-2.4)/1.8)))
+    if (!weight) return stretch
+    const time=clamp(.19-age,.050*sprint*smooth(abs(spin)/3),.082)
+    const lane=across+time*(vx*c-vz*z-ahead*spin)
+    const side=abs(lane)>.05 ? Math.sign(lane) : abs(spin)>2 ? (sprint>.5 ? -1 : 1)*Math.sign(spin) :
+      cos(2*PI*(p.stride+speed*time/(1.2+.34*speed)))>0 ? -1 : 1
+    const leg=legs[Number(side<0)]
+    const turn=smooth((abs(spin)-1.4)/2.6)
+    const trap=turn*(1-smooth((abs(across)-.314)/.087))*smooth((speed-.65)/1.2)*(1-smooth((ahead-.36)/.23))
+    const angle=clamp(atan2(across-side*.095,Math.max(ahead,.19)),-.92,.92)
+    const lateral=side*Math.max(.095,side*across-.21*side*sin(angle))+.13*side*trap
+    const open=smooth((ahead-.49)/.12)*smooth((speed-4)/1.42)*(1-smooth((abs(ball.vel.x*c-ball.vel.z*z)-.6)/1.8))
+    const x=lateral + open*(side*.079-lateral)
+    const f=ahead-.23+(.21+.08*smooth((ahead-.32)/.1))*trap+.16*open
+    target.set(p.pos.x+c*x+z*f,leg.sole+.162-.01*open+.058*trap,p.pos.z-z*x+c*f)
+    if (skid) {
+      const along=ahead-.22
+      const wide=side*Math.max(.132,side*across*.72)
+      skidding.set(p.pos.x+c*wide+z*along,leg.sole+.162,p.pos.z-z*wide+c*along)
+      target.lerp(skidding,skid)
+    }
+    if (running && leg===kicking) {
+      const fold=running*(1-smooth((abs(lateralSpeed)-2.4)/1.4))*smooth((age-.10)/.05)*(1-smooth((age-.186)/.104))
+      target.x-=z*.32*fold
+      target.z-=c*.32*fold
+      target.y+=.078*fold
+    }
+    leg.pose(target,yaw+angle*(1-open)-side*.14*open,0,weight)
+    return Math.max(stretch,weight*.94*smooth((speed-3)/2)*smooth((ahead-.35)/.2))
+  }
+  // Under hard braking the pelvis turns ahead of travel. Roll over
+  // a close ball with the outside foot ready to block its forward path.
+  function brake(p,yaw,ahead,across,lateral,age,contact) {
+    if (!contact.running) return
+    const c=cos(yaw),z=sin(yaw)
+    const forward=p.vel.x*z+p.vel.z*c
+    // Reversing past the ball, recover the heel inside its path.
+    if (ahead<0 && across*lateral<0 && forward<0 && abs(across)>.12) {
+      const side=Math.sign(across)
+      const leg=legs[Number(side<0)]
+      const carry=smooth((age-.075)/.075)*(1-smooth((age-.18)/.06))*
+        smooth(-forward/.9)*smooth((abs(across)-.12)/.08)*(1-smooth((hypot(ahead,across)-.3)/.1))
+      const x=side*.09, f=ahead-.18
+      target.set(p.pos.x+c*x+z*f,leg.sole+.162,p.pos.z-z*x+c*f)
+      leg.pose(target,yaw,0,carry)
+    }
+    if (forward<0 && ahead>.15 && abs(across)<.16 && age>.04 && age<.24) {
+      // As travel reverses, unthread the outside ankle before stepping
+      // back into the new lane, keeping the instep on its own side.
+      const leg=legs[Number(lateral<0)]
+      const weight=smooth((-forward)/.72)*smooth((age-.04)/.07)*(1-smooth((age-.17)/.07))*
+        (1-smooth((ahead-.31)/.13))*(1-smooth((abs(across)-.095)/.065))
+      const x=leg.sign*.175, f=ahead-.22
+      target.set(p.pos.x+c*x+z*f,leg.sole+.162,p.pos.z-z*x+c*f)
+      leg.pose(target,yaw,0,weight)
+    }
+    if (Math.max(contact.cycle,contact.previousCycle||0)<=1.8) return
+    const speed=hypot(p.vel.x,p.vel.z)
+    const pressure=smooth((abs(lateral)-.74*speed)/(.11*speed+.01))*smooth((abs(lateral)-3)/.6)*
+      smooth((age-.06)/.077)*(1-smooth((age-.2)/.06))*(1-smooth((hypot(ahead,across)-.38)/.09))
+    if (ahead>.11 && across*lateral<0 && abs(across)<.115 && abs(lateral)>.8*speed && age>1/60) {
+      const transfer=smooth((.115-abs(across))/.048)*smooth((age-.056)/.08)*(1-smooth((age-.204)/.066))*
+        smooth((abs(lateral)-.8*speed)/(.11*speed+.01))*(1-smooth((ahead-.28)/.1))
+      if (transfer) {
+        for (const leg of legs) {
+          const inside=leg.sign*lateral<0
+          const x=leg.sign*(inside ? .055 : .142)
+          const f=inside ? ahead-.02 : ahead-.205
+          target.set(p.pos.x+c*x+z*f,leg.sole+(inside ? .196 : .01),p.pos.z-z*x+c*f)
+          leg.pose(target,yaw,0,transfer)
+        }
+        return
+      }
+    }
+    if (!pressure) return
+    const side=abs(across)>.05 ? Math.sign(across) : Math.sign(lateral)
+    const other=legs[Number(side>0)]
+    const accept=pressure*smooth((age-.05)/.05)
+    if (accept>0 && side*lateral>0) {
+      const offset=side*.178
+      target.set(p.pos.x-c*offset+z*.037,other.sole,p.pos.z+z*offset+c*.037)
+      other.pose(target,yaw,0,accept)
+    }
+    const leg=legs[Number(side<0)]
+    const x=side*Math.max(.108,side*across*.67)+side*.08*smooth((4.9-speed)/.8)
+    const f=ahead+.14-.4*smooth((.12-ahead)/.18)-.066*smooth((4.8-speed)/.8)
+    target.set(p.pos.x+c*x+z*f,leg.sole+.162,p.pos.z-z*x+c*f)
+    leg.pose(target,yaw,0,pressure)
+  }
+  return {brake,roll,get planted(){return planted},get crossing(){return sweep},circle,get crouch(){return smooth(crouch)},backstep,prepare,anchor,rear,ready,get loading(){return smooth(load)}}
 }

@@ -57,6 +57,29 @@ function turn(facing, target, limit) {
 }
 
 /**
+ * Lead a running turn with the hips, opening up the pivot as momentum falls.
+ * The current facing resolves which shoulder leads a near-180 degree cut.
+ * @param {import('../contracts/index.mjs').V2} facing
+ * @param {import('../contracts/index.mjs').V2} velocity
+ * @param {import('../contracts/index.mjs').V2} move
+ * @param {number} speed
+ */
+function runningHeading(facing, velocity, move, speed) {
+  const lead = 0.8 + 0.75 * smooth(clamp01((7.5 - speed) / 4.5)) +
+    1.6 * smooth(clamp01(1 - speed / 4.2))
+  const cross = velocity.x * move.z - velocity.z * move.x
+  const dot = velocity.x * move.x + velocity.z * move.z
+  const error = Math.atan2(cross || 0, dot)
+  if (Math.abs(error) <= lead) return move
+
+  const side = velocity.x * facing.z - velocity.z * facing.x
+  const sign = Math.abs(error) > 2.8 && Math.abs(side) > 0.02 * speed
+    ? Math.sign(side) : Math.sign(error)
+  const heading = Math.atan2(velocity.z, velocity.x) + sign * lead
+  return { x: Math.cos(heading), z: Math.sin(heading) }
+}
+
+/**
  * Advance only this player's ground motion by one simulation tick.
  * Missing input means coast under braking. Distances are metres, times seconds.
  * @param {import('../contracts/index.mjs').Player & {impact?:Impact}} p
@@ -96,7 +119,8 @@ export function movePlayer(p, c, ctx) {
   const footing = (0.55 + 0.45 * p.balance) * fitness * grip
 
   // A planted stance decouples torso and travel. No aim holds the current facing.
-  const look = shuffle ? c?.aim : move
+  const look = shuffle ? c?.aim : move && magnitude && speed
+    ? runningHeading(p.facing, incoming, move, speed) : move
   if (!recovering && look) {
     const turnRate = 10 / (1 + 0.18 * speed)
     p.facing = turn(p.facing, look, turnRate * footing * support * dt)
@@ -114,19 +138,52 @@ export function movePlayer(p, c, ctx) {
   const vx = incoming.x * retained
   const vz = incoming.z * retained
 
-  // A hard cut back (>120 degrees) spends the entire step braking to a plant.
-  // For gentler cuts one acceleration budget covers both braking and steering,
-  // so higher speeds naturally require a wider turning circle.
+  // Blend steering into a braking plant around 120° (cosine -0.5). Widen
+  // the transition with stopping distance, up to a full sprint stop (~4 m).
+  // The width is in cosine units. A direct reversal still targets zero.
   const along = incoming.x * x + incoming.z * z
-  const plant = along < -0.5 * speed
-  const targetX = plant ? 0 : x * targetSpeed
-  const targetZ = plant ? 0 : z * targetSpeed
+  const brake = 9 + 2 * strength
+  let drive = 1
+  if (along < 0) {
+    const stopDistance = speed * speed / (2 * brake * footing)
+    const width = Math.max(0.01, Math.min(0.5, stopDistance / 8))
+    drive = smooth(clamp01(0.5 + (along / speed + 0.5) / width))
+  }
+
+  // At running pace, plant harder as the cut opens from ~30° to ~70°.
+  // A change of gait already budgets traction for the change of speed.
+  // A sprint stop and an about-face share the same initial brake.
+  const running = !shuffle && !recovering && !response ? smooth(clamp01(speed - 5)) : 0
+  let plant = 0
+  if (running) {
+    const matched = smooth(clamp01(2 - Math.abs(speed - targetSpeed)))
+    const fast = smooth(clamp01(speed - 6))
+    const effort = Math.max(running * matched, fast * smooth(clamp01(targetSpeed - 6)))
+    const cut = smooth(clamp01((0.86 - along / speed) / 0.5))
+    plant = Math.max(effort * cut, fast * smooth(clamp01(1 - targetSpeed)))
+    drive *= 1 - 0.15 * plant
+  }
+  const targetX = x * targetSpeed * drive
+  const targetZ = z * targetSpeed * drive
   const dx = targetX - vx
   const dz = targetZ - vz
   const change = Math.hypot(dx, dz)
   const braking = along * targetSpeed < speed * speed * retained
-  const acceleration = braking ? 9 + 2 * strength : 5 + 3 * rating(attributes.acceleration)
-  const step = acceleration * footing * support * dt
+
+  // Once hips lead travel by 20–33°, use the outside foot to redirect
+  // momentum. Only the lateral fraction can use this support on exit.
+  if (running && change && targetSpeed > speed - 1) {
+    const alignment = (p.facing.x * incoming.x + p.facing.z * incoming.z) / speed
+    const lean = smooth(clamp01((0.94 - alignment) / 0.1))
+    const lateral = (incoming.x * dz - incoming.z * dx) / (speed * change)
+    const exit = smooth(clamp01(1 + targetSpeed - speed))
+    plant = Math.max(plant, running * exit * lean * lateral * lateral)
+  }
+  // One acceleration budget, bounded even when braking and steering together.
+  const agility = rating(attributes.acceleration)
+  const traction = (braking ? brake : 5 + 3 * agility) * footing
+  const planted = traction + (11 * fitness - traction) * plant * p.balance * agility
+  const step = planted * support * dt
   if (along < 0 && speed * retained <= step) {
     // Even a small residual velocity must not flip sign in one tick.
     p.vel = { x: 0, z: 0 }

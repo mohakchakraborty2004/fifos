@@ -661,3 +661,197 @@ by 47.54 / 49.12 mm close / broadcast. In outside-late, the R shot at
 157 misses by 203.59 / 203.61 mm at 60 Hz. In the original outside
 route the 117 impact is within 5.04 mm on both meshes, while the ball
 at tick end overlaps by 68.28 / 67.31 mm.
+
+### Ordinary locomotion control
+
+Use the integrated game with its lockfile dependencies. Run from the repository root.
+The default seed is 42. Every route starts in a fresh 22-player practice session.
+The input module has no rendering dependency.
+
+```sh
+node sim-qa/locomotion-report.mjs stride jockey near far --hz 60
+node sim-qa/locomotion-report.mjs idle pass jockey --impacts
+node sim-qa/locomotion-report.mjs stride --hz 30 --phase both --player CBA-ban --player CBA-rim
+node sim-qa/locomotion-report.mjs cutback --hz 60 --player CBA-sar --frames
+node sim-qa/locomotion-report.mjs --json --impacts
+D02_STRICT=1 node --test tests/D02.test.mjs tests/C06.test.mjs
+```
+
+```js
+import {playLocomotion,inspectLocomotion} from './sim-qa/index.mjs'
+const frames = []
+await playLocomotion(42,'stride',(command,state)=>{
+  frames.push(structuredClone({command,state}))
+})
+const report = await inspectLocomotion(42,'stride',{
+  rates:[30,60,120],phase:'both',frames:true,measureImpacts:true
+})
+```
+
+The observer sees the mutable state immediately after each command. Copy it before
+returning. Commands use world axes. +X attacks, +Z goes toward the camera. Tick
+ranges below are inclusive. No forced positioning or AI overrides are involved.
+
+| Route | Representative ticks |
+|---|---|
+| idle | No stick input through 150. Sarlo receives at 32, settles at 60–80, then takes pressure. |
+| jockey | Sarlo aims +X with contain from 39. Watch the stationary turn through 59, backpedal 60–115, lateral shuffle 116–180. |
+| pass | Sarlo receives 33, releases a right-foot ground pass 38. |
+| stride | Sarlo receives 33 and 44, left through ball 45. Orlen selected 79, jog input 111–170, reception 116, sprint 171–205, brake 206–270. |
+| near / far | Same approach through 164. Change from +X to (−0.6, ±0.8) at 165 through 230 without sprint. |
+| cutback | Existing gamepad sequence. Orlen left cutback 305, Sarlo right shot 379, goal 415. Continue idle through 501 for C16. |
+
+**Comparing takes.** Preserve the route, seed, camera, rates, lighting and settings.
+Control measurements use the default dry Harbour drill. The broadcast perspective
+starts at 20° vertical FOV, 16:9, near 0.2 m, far 300 m, seat 0. Use the actual
+camera controller from tick 1. Replay uses the production Pitchside lens. Each
+rate gets a fresh history. At 30 Hz draw odd or even ticks. At 60 draw each tick.
+At 120 start at 1 and repeat each complete tick until the final tick, checking
+the duplicate skeleton. Draw the confirmed ball at the tick endpoint and pass
+`tickFraction:1` only to the same-tick last toucher with valid time. C16 receives
+every third tick, samples its own clock and advances skipped snapshots through
+its callback. Replay only exists on the goal route. The C16 recording skips
+379 and presents the snapshots at 378 and 381. No interpolation fills the gap.
+
+**Reading results.** `--json` emits one JSON object per route per line.
+`--frames` adds commands, camera poses per draw and distinct-tick observations
+including world-space sole vertices. Limit large dumps by rate and player.
+Repeated `--player` arguments override the actor list. The stride and cutback
+defaults include Sarlo, Orlen and three AI runners, Bando, Rimel and Ventel.
+`drawn` includes repeated ticks. `warmed` holds invisible C16 advances.
+Segment names refer to the seat's input timeline. Check actor selection, speed
+and direction to identify the actual movement during that interval.
+
+- Duty counts distinct draws where the lowest boot vertex is at most 5 mm
+  above ground, separately per foot. `at6` repeats the measurement at 6 mm.
+  A loaded stance requires both heel and forefoot within the selected height
+  for at least two consecutive samples and yaw within 12° of its start.
+  Drift measures the greatest horizontal displacement of a fixed vertex from
+  that anchor. Each stance contributes once. Span uses elapsed simulation time.
+- `common` compares identical heel or forefoot vertices within 5 mm at both
+  draws, including toe roll, pivots, strikes and state changes. `flat` also
+  requires both patches low at both draws. `boundary` and `transitions` cover
+  command, phase, impact, action and selection changes. Inspect the yaw and
+  intervening 60 Hz samples before calling a large step skating. `air` records
+  consecutive draws with both boots above 20 mm. These are geometry proxies
+  for load and flight. They do not measure pressure.
+- Contact cadence counts alternating turf entries per simulation minute
+  between the first and last observed entry. Simultaneous landings are excluded.
+  `anklePasses` separately counts changes in the leading ankle in root space.
+  Fewer than three observations yields null. Brief windows, toe taps and
+  direction changes can produce extreme rates. Check raw `plants` and span.
+- Heights and lateral offsets are millimetres. Joint steps are radians between
+  consecutive visible local quaternions. Excursions are degrees. Hip and
+  shoulder yaw come from the lines between paired sockets relative to root.
+  Arm swing uses the upper arm in the sagittal plane. Head yaw is a scanning
+  proxy. `overFoot` measures lateral pelvis offset from the single supporting
+  ankle, positive toward anatomical left.
+- Correlations use simultaneous observed poses. `hipShoulderR` below zero
+  indicates opposing rotation. Each off-ball pair must be unselected, moving
+  above 1 m/s, over 1 m from the ball and without a confirmed touch. Compare
+  signed ankle lead and left-minus-right arm swing over all eligible draws and
+  in the 60-tick window with the highest leg correlation. An isolated peak
+  does not establish synchronized animation.
+- `contacts` and `overlaps` use the displayed endpoint. Negative gaps indicate
+  penetration. `--impacts` separately rebuilds a fresh 60 Hz pose history
+  from the same authoritative frames for each timed last touch with a
+  contact point. It samples the touch fraction against the real hit centre
+  and reports both boots and meshes. The text view labels inferred feet.
+  This diagnostic never writes back into play. All scans are headless
+  geometry measurements. Camera visibility and human readability still
+  require watching the matched takes.
+
+**Control evidence on 3654c3d, seed 42, 60 Hz.** In stride Orlen reaches
+9.37 m/s, then stops by 270. Left/right ground duty across the trace is
+29% / 25%, hip-to-shoulder correlation −0.68. Sprint has four alternating
+entries spanning 26 ticks and four ankle passes spanning 27 ticks. Bando and
+Rimel correlate at 0.82 legs and 0.83 arms during 144–203, versus 0.23 and
+0.28 across 218 eligible samples. Check Bando's right forefoot at 176–177
+(123 mm low-vertex travel) and Orlen's right forefoot on far at 213–214
+(124 mm). Sarlo's jockey has both boots above 20 mm at 83–93, peaking at
+57 mm. At 74 and 94 the nearer boot misses the dribble by 68 and 250 mm
+at impact. The named right pass at 38 penetrates by 88 mm at impact and
+92 mm at the endpoint. Stride at 127 has about 54 mm impact penetration
+and 12 mm endpoint penetration on broadcast. Tests check the traces and measurement
+method. The measured defects can improve without invalidating the tests.
+
+### Optional B10 cloth comparisons
+
+Use the athlete revision with `updateKit` and `resetKit` (29ccdda or later).
+Default locomotion runs keep secondary garment motion off. For a paired
+comparison, run each command on the same assembly and seed.
+
+```sh
+node sim-qa/locomotion-report.mjs --json --impacts
+node sim-qa/locomotion-report.mjs --json --impacts --kit
+node sim-qa/kit-report.mjs seeks
+node sim-qa/kit-report.mjs slide inside outside loss fall loss-late outside-late
+node sim-qa/kit-report.mjs slide inside fall --hz 30 --odd
+D02_KIT=1 D02_STRICT=1 node --test tests/D02.test.mjs tests/B10.test.mjs tests/C06.test.mjs
+```
+
+`inspectLocomotion(seed,route,{kitMotion:true})` and
+`inspectGloves(seed,z,{kitMotion:true})` in `gloves.mjs` use the same
+motion-then-kit order on every draw. Locomotion includes hidden C16 steps.
+`kit.mjs` exports `inspectKitSeeks(seed)` and
+`inspectKit(seed,route,{hz:60,odd:false})`. The latter runs full triangle
+scans. Use 30 without `--odd` for the even draw phase. Every route emits
+one JSON line. Replay seeks compare both skinned XYZ and local normal
+buffers for Sarlo and Ventel on both levels. After an explicit kit reset
+the test supplies a new C16 callback so history is replayed from the start.
+
+For slide 92–154 and duels 105–167, `control` and `kit` count inter-player
+crossings. Each player's `hands` isolates hand versus same-side thigh,
+including shorts. Labels use the largest bone weight. `deepest` requires
+a vertex with six outward exits, so open surfaces can cross without a depth
+estimate. `added` and `removed` count self-intersecting face pairs involving
+at least one displaced vertex. This includes intentional overlaps at seams,
+hems and trims. Shared vertices, coplanar faces and endpoint-only touches
+are excluded. `floorMm` is the minimum Y of displaced vertices only.
+Visibility requires a separate camera review.
+
+On 3654c3d with B10 29ccdda and seed 42, seven locomotion traces reproduced
+the motion-only results. No opposing mesh crossings occurred in slide or
+the five standing duels at 60 Hz and both 30 Hz phases. Fall already had
+crossings. Broadcast at 152 changed from 29 to 46 face pairs, mostly
+forearm against sleeve, with unchanged deepest sampled penetration.
+Inside at 141 added seven broadcast face pairs between Ventel's left hand
+and shorts at 60 Hz. Loss-late at 163 had pre-existing left hand contact
+on Orlen, with close depth changing from 17.18 to 17.61 mm.
+
+### Sarlo pass timing and foot change
+
+Seed 42, production practice, home seat, field axes. Press pass at tick 3,
+aim (0.8, 0.6), assist 0.5. Move (0.25, 0.4) from tick 19 through release
+inclusive. Release at R with held = (R − 3)/60, then idle for six ticks.
+Use `playPassTransfer(42,R,record,aim)` for the live command and state
+callback. Clone inside the callback to retain a frame. Use
+`inspectPassTransfer(42,R,{kitMotion:true,aim:{x:.8,z:.6}})` from
+`sim-qa/index.mjs` for both 30 Hz phases, 60 and 120 Hz.
+
+```sh
+node sim-qa/pass-report.mjs --kit 40 41 42 43
+node sim-qa/pass-report.mjs --kit --aim=0.6,-0.8 --json 38
+D02_KIT=1 D02_TRANSFER=1 D02_STRICT=1 node --test --test-name-pattern='carrier pass|diagonal pass' tests/D02.test.mjs
+```
+
+Omit `--kit` and `D02_KIT` on a motion-only control. The ordinary trace test
+checks commands and the R→L change. `D02_TRANSFER=1` runs the separate
+geometry regressions. These remain red on the carrier candidate. Each
+release uses one simulation, independent motion histories for impact
+and visible endpoints, both boots and both skinned levels. Skipped
+contacts at 30 Hz have null impact. Check named surface gap and point
+error within 10 mm, the other boot clear, both endpoint gaps nonnegative
+through follow-through (0.001 mm numerical allowance), and each visible
+ankle displacement within 260 mm per elapsed tick. The report lists raw
+displacement per draw. Negative gaps mean penetration. A lifted ankle
+can jump without a flat-foot slip.
+
+On 3eb8c12 with C06 ccf186d and B10 29ccdda, the six failing variants are
+releases 40–42 and three alternative aims. At 60 Hz release 42 has a right
+impact gap of −106.33 mm, left ankle travel of 840.26 mm from tick 41,
+and left endpoint gap of −68.7 mm at 44. The left boot starts 46 mm above
+ground, lands at 42 and remains planted. Release 43 strikes with the left
+foot and clears. Release 38 at (1, 0) clears at impact but catches the left
+boot at 39. Release 38 at (0.6, −0.8) and 40 at (0.6, 0.8) penetrate on
+the right at impact. These observations describe the candidate only.

@@ -25,7 +25,7 @@ function input(p, s, fraction) {
     {matchId, tick, phase, possession, lastTouch, players,
       restart:s.restart?.keeperId===id ? {keeperId:id,dive:s.restart.dive} : undefined,
       ball:{pos:ball.pos,vel:ball.vel,heldBy:ball.heldBy},
-      events:s.events.filter(e => e.playerId === id || (position==='GK' && e.type==='goal'))},fraction
+      events:s.events.filter(e => e.playerId === id || ((position==='GK' || keeper || s.restart?.keeperId===id) && e.type==='goal'))},fraction
   ])
 }
 
@@ -70,13 +70,15 @@ export function createPlayback({root,joints}, createSolver) {
 
   /** @param {{replay?:boolean, tickFraction?:number}} [options]
    * tickFraction describes s.ball.pos in [0,1] of s.tick. Use 1 for a
-   * confirmed endpoint. Unknown time retains the accepted impact pose. */
+   * confirmed endpoint. Unknown time retains the accepted impact pose.
+   * Live sync may supply poseTick, the fractional simulation tick of
+   * this particular player's displayed movement. Replay ignores it. */
   function update(p,s,dt,options) {
     if (disposed) return
     const fraction = options?.tickFraction
     if (!options?.replay) {
       if (replay) leave()
-      live.update(p,s,dt,fraction)
+      live.update(p,s,dt,fraction,options?.poseTick)
       return
     }
 

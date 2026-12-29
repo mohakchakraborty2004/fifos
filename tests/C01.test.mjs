@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { samples } from '../contracts/samples.mjs'
+import { predictFlight, stepBall } from '../ball/index.mjs'
 import { createInput } from '../input/index.mjs'
 import { createDirectory } from '../rooms/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
@@ -670,6 +671,7 @@ for (const seat of [0, 1]) {
     for (let frame = 0; frame < 3; frame++) {
       const shown = client.sample(now + frame * 1000 / 60, timing)
       assert.equal(timing.ballTick, prepared.tick)
+      assert.ok(shown.players.every(p => timing.playerTicks[p.id] === prepared.tick))
       assert.deepEqual(shown.ball, prepared.ball)
       assert.deepEqual(shown.players, prepared.players)
       assert.deepEqual(shown.events, prepared.events)
@@ -727,6 +729,241 @@ for (const seat of [0, 1]) {
     client.dispose()
   })
 }
+
+test('remote heading and stride cross their seams on the same timeline as translation', () => {
+  for (const seat of [0, 1]) for (const fps of [30, 60, 120]) for (const paired of [false, true]) {
+    const { live } = samples()
+    let now = 0, prior = null
+    const client = createSync({ seat, now: () => now, send: assert.fail })
+    const packets = []
+    const angle = t => (seat ? -1 : 1) * (170 + t * 3) * Math.PI / 180
+    for (let t = 0; t <= 30; t += 3) {
+      const state = advance(live, t)
+      const p = local(state, 1 - seat)
+      p.pos.x = t / 10
+      p.facing = { x: Math.sin(angle(t)), z: Math.cos(angle(t)) }
+      p.stride = (0.94 + t / 30) % 1
+      const delay = t && paired ? (t % 6 ? 4.5 : 1.5) : 0
+      packets.push({ at: t + delay, msg: encodeSnapshot(state, prior, 0, epoch + t * 1000 / 60) })
+      prior = state
+    }
+    const timing = {}
+    let last = 0
+    for (let half = 0; half <= 90; half++) {
+      now = half * 1000 / 120
+      while (packets[0]?.at <= half / 2) assert.ok(client.receive(packets.shift().msg))
+      if (half % (120 / fps)) continue
+      const shown = client.sample(now, timing)
+      const p = local(shown, 1 - seat)
+      const t = timing.playerTicks[p.id] - live.tick
+      assert.ok(t >= last && t <= 30)
+      last = t
+      assert.ok(Math.abs(p.pos.x - t / 10) < 1e-8)
+      assert.ok(Math.hypot(p.facing.x - Math.sin(angle(t)), p.facing.z - Math.cos(angle(t))) < 1e-8)
+      assert.ok(Math.abs(p.stride - (0.94 + t / 30) % 1) < 1e-8)
+      assert.equal(timing.playerTicks[shown.selected[seat]], shown.tick)
+      assert.deepEqual(client.sample(now), shown)
+    }
+    assert.equal(last, 30)
+    client.dispose()
+  }
+})
+
+test('one draw distinguishes prediction, held cuts, fresh roles and delayed opponents', () => {
+  const { live, command, load } = samples()
+  let now = 0
+  const client = createSync({ seat: 0, send() {}, now: () => now })
+  const timing = {}
+  assert.ok(client.receive(full(live, 3)))
+  const former = live.selected[0], remote = live.selected[1]
+  const swap = advance(live)
+  swap.selected[0] = live.nextSelected[0]
+  const selected = swap.selected[0]
+  const player = s => s.players.find(p => p.id === former)
+  player(swap).pos.x += 0.3
+  now = 50
+  assert.ok(client.receive(encodeSnapshot(swap, live, 3, epoch + now)))
+  assert.ok(client.input(command))
+  assert.ok(client.input({ ...command, seq: 5 }))
+  assert.ok(!client.input(command))
+  assert.deepEqual(player(client.sample(now, timing)), player(swap))
+  const first = timing.playerTicks
+  assert.deepEqual([first[selected], first[former], first[remote]], [605, 603, 600])
+  const next = advance(swap)
+  player(next).pos.x += 0.3
+  next.players[0].role = 'changed'
+  next.players[0].pos.x += 0.2
+  next.players[1].id = 'replacement'
+  now = 60 // arrive early enough to keep the pre-switch interval in view
+  assert.ok(client.receive(encodeSnapshot(next, swap, 4, epoch + 100)))
+  const shown = client.sample(now, timing)
+  assert.deepEqual(player(shown), player(swap))
+  assert.deepEqual(shown.players[0], next.players[0])
+  assert.equal(first[selected], 605)
+  const ticks = timing.playerTicks
+  assert.equal(ticks[selected], 607)
+  assert.equal(ticks[former], 603)
+  assert.ok(ticks[remote] < 603)
+  assert.equal(ticks[next.players[0].id], 606)
+  assert.equal(ticks.replacement, 606)
+  assert.equal(ticks[live.players[1].id], undefined)
+  assert.equal(Object.keys(ticks).length, shown.players.length)
+  assert.deepEqual(client.sample(now, timing), shown)
+  assert.deepEqual(timing.playerTicks, ticks)
+  client.sample(now + 500, timing)
+  assert.equal(timing.playerTicks[former], 606)
+  assert.ok(client.receive({ ...load, matchId: 'again' }))
+  assert.equal(client.sample(now, timing), null)
+  assert.equal(timing.playerTicks, undefined)
+  client.dispose()
+})
+
+// Feed actual B02 tick results through the same full and delta paths as B05.
+function flightPair(ticks = 3, weather = 'dry', rolling = false) {
+  const { live } = samples()
+  live.settings.weather = weather
+  live.ball = {
+    pos: { x: 0, y: rolling ? 0.11 : ticks === 6 ? 0.39 : 0.21, z: 0 },
+    vel: { x: 17, y: rolling ? 0 : -4, z: 0 },
+    spin: { x: 0, y: 0, z: 40 }, heldBy: null
+  }
+  const end = advance(live, 0)
+  for (let i = 0; i < ticks; i++) {
+    end.tick++
+    stepBall(end, { dt: 1 / 60, contacts: [], touches: [], emit: assert.fail })
+  }
+  return [live, end]
+}
+
+function flightClient(a, b, seat) {
+  let now = 0
+  const client = createSync({ seat, now: () => now, send: assert.fail })
+  assert.ok(client.receive(published(full(a), 1)))
+  now = (b.tick - a.tick) * 1000 / 60
+  const envelope = encodeSnapshot(b, now > 50 ? null : a, 0, epoch + now)
+  assert.ok(client.receive(published(envelope, 2)))
+  return client
+}
+
+function assertMotion(ball, expected) {
+  for (const key of ['pos', 'vel', 'spin']) {
+    for (const axis of ['x', 'y', 'z']) {
+      assert.ok(Math.abs(ball[key][axis] - expected[key][axis]) < 1e-8, key + '.' + axis)
+    }
+  }
+}
+
+for (const seat of [0, 1]) {
+  test(`seat ${seat} follows confirmed turf impacts at the displayed tick without changing replay`, () => {
+    for (const weather of ['dry', 'rain']) for (const ticks of [3, 6]) {
+      const [a, b] = flightPair(ticks, weather)
+      const before = structuredClone([a, b])
+      const replay = createReplay({ seat, send: assert.fail })
+      replay.record(a)
+      replay.record(b)
+      for (const fps of [30, 60, 120]) {
+        const client = flightClient(a, b, seat)
+        const timing = {}
+        const signs = new Set()
+        for (let i = 0; i <= fps / 20 + 1; i++) {
+          const ms = ticks * 1000 / 60 + i * 1000 / fps
+          const shown = client.sample(ms, timing)
+          assert.equal(shown.tick, b.tick)
+          assert.deepEqual(shown.events, [])
+          assert.equal(shown.lastTouch, null)
+          const t = Math.min(ticks, ticks - 3 + i * 60 / fps)
+          assert.ok(Math.abs(timing.ballTick - a.tick - t) < 1e-8)
+          const expected = predictFlight(a.ball, t / 60, weather)
+          assertMotion(shown.ball, expected)
+          signs.add(Math.sign(shown.ball.vel.y))
+          shown.ball.spin.z = 999
+          assertMotion(client.sample(ms).ball, expected)
+        }
+        assert.deepEqual([...signs], [-1, 1])
+        client.dispose()
+      }
+      replay.record({ ...advance(b), phase: 'goal', score: [1, 0] })
+      for (const ms of [0, ticks * 1000 / 60, 25]) {
+        assert.deepEqual(replay.sample(ms).ball, ms < ticks * 1000 / 60 ? a.ball : b.ball)
+      }
+      replay.dispose()
+      assert.deepEqual([a, b], before)
+    }
+  })
+
+  test(`seat ${seat} rejects conflicting flight evidence and retains contact and cut timing`, () => {
+    function fallback(a, b) {
+      const client = flightClient(a, b, seat)
+      const timing = {}
+      const shown = client.sample((b.tick - a.tick) * 1000 / 60 + 25, timing)
+      const weight = (timing.ballTick - a.tick) / (b.tick - a.tick)
+      assert.ok(weight > 0 && weight < 1)
+      for (const key of ['pos', 'vel']) {
+        const expected = a.ball[key].y + weight * (b.ball[key].y - a.ball[key].y)
+        assert.ok(Math.abs(shown.ball[key].y - expected) < 1e-8)
+      }
+      assert.deepEqual(shown.ball.spin, b.ball.spin)
+      client.dispose()
+    }
+    fallback(...flightPair(7))
+    fallback(...flightPair(3, 'dry', true))
+    fallback(...flightPair(3, 'unknown'))
+    for (const change of [
+      (a, b) => { b.ball.pos.z += 1e-6 },
+      (a, b) => { b.ball.vel.y += 1e-6 },
+      (a, b) => { b.ball.spin.x += 1e-6 },
+      (a, b) => { b.settings.weather = 'rain' },
+      (a, b) => { a.ball.heldBy = b.ball.heldBy = a.players[0].id },
+      (a, b) => { a.restart = b.restart = { kind: 'direct', team: 0, pos: { x: 0, z: 0 } } },
+      (a, b) => { b.events.push({ id: b.matchId + ':post', tick: a.tick + 1, type: 'post' }) }
+    ]) {
+      const [a, b] = flightPair()
+      change(a, b)
+      fallback(a, b)
+    }
+    for (const kind of ['body', 'save', 'held', 'restart']) {
+      const [a, b] = flightPair()
+      if (kind === 'held') b.ball.heldBy = a.players[0].id
+      else if (kind === 'restart') b.phase = 'restart'
+      else b.lastTouch = { playerId: a.players[0].id, tick: a.tick + 1, kind, save: kind === 'save' }
+      const client = flightClient(a, b, seat)
+      const timing = {}
+      assert.deepEqual(client.sample(75, timing).ball, b.ball)
+      assert.equal(timing.ballTick, b.tick)
+      client.dispose()
+    }
+  })
+}
+
+test('retries preserve flight, late evidence cancels it, replacements and new sessions start fresh', () => {
+  const [a, b] = flightPair()
+  const client = flightClient(a, b, 0)
+  const expected = predictFlight(a.ball, 1.5 / 60, 'dry')
+  assertMotion(client.sample(75).ball, expected)
+  assert.equal(client.receive(published(full(a), 3)), false)
+  assert.equal(client.receive(published(full(b), 2)), false)
+  assertMotion(client.sample(75).ball, expected)
+  const net = event({ id: a.matchId + ':net', tick: a.tick + 2, type: 'net' })
+  assert.ok(client.receive(net))
+  assert.equal(client.receive(net), false)
+  const shown = client.sample(75)
+  assert.deepEqual(shown.events, [net.event])
+  assert.ok(Math.abs(shown.ball.pos.y - (a.ball.pos.y + b.ball.pos.y) / 2) < 1e-8)
+
+  const replacement = structuredClone(b)
+  replacement.ball.pos.x += 0.2
+  assert.ok(client.receive(published(full(replacement), 3)))
+  assert.deepEqual(client.sample(75).ball, replacement.ball)
+  const matchId = 'another-match'
+  assert.ok(client.receive({ v: 1, type: 'load', matchId }))
+  assert.equal(client.sample(75), null)
+  for (const [i, frame] of [a, b].entries()) {
+    assert.ok(client.receive(published(full({ ...frame, matchId }), i + 1)))
+  }
+  assertMotion(client.sample(75).ball, expected)
+  assert.deepEqual(client.sample(75).events, [])
+  client.dispose()
+})
 
 test('ballTick tracks the displayed ball at 60 Hz across 20 Hz updates, early arrival and contact holds', () => {
   const { live } = samples()

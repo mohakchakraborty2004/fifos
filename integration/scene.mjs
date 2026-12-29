@@ -84,9 +84,9 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
   function resetHistory() {
     for (const {athlete} of models.values()) athlete.resetKit?.()
   }
-  function updateModels(s,dt,options,ballTick) {
+  function updateModels(s,dt,options,ballTick,playerTicks,ballView) {
     const touch = s.lastTouch
-    const fraction = ballTick - (s.tick - 1)
+    const fraction = options?.replay ? 1 : ballTick - (s.tick - 1)
     const timed = touch?.tick === s.tick && Number.isFinite(touch.t) &&
       touch.t >= 0 && touch.t <= 1 && Number.isFinite(ballTick) &&
       fraction >= touch.t && fraction <= 1
@@ -98,11 +98,16 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
       if (p.red) continue
       if (!models.has(p.id)) add(p)
       const {motion,athlete} = models.get(p.id)
-      const sampleOptions = p.id===touch?.playerId ? contactOptions : options
+      const contact = p.id===touch?.playerId ? contactOptions : options
+      const poseTick = playerTicks?.[p.id]
+      const sampleOptions = Number.isFinite(poseTick) ? {...contact,poseTick} : contact
       motion.update(p,s,dt,sampleOptions)
       athlete.updateKit?.(p,s,dt,sampleOptions)
     }
-    ball.update(s,dt,options)
+    // Keep confirmed player contacts and the ball cache independent of the
+    // transient mesh shown between two recorded free-flight endpoints.
+    const ballOptions = Number.isFinite(ballTick) ? {...options,ballTick} : options
+    ball.update(s,dt,ballView ? {...ballOptions,ballView} : ballOptions)
   }
 
   // C16 keys its confirmed-frame cursor by this closure. Replacement scenes
@@ -111,8 +116,9 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     if (!disposed) updateModels(s,dt,replayOptions,s.tick)
   }
 
-  function draw(s,dt,seat,replayActive = false,ballTick = replayActive ? s.tick : undefined,directLow = false) {
-    updateModels(s,dt,replayActive ? replayOptions : undefined,ballTick)
+  function draw(s,dt,seat,replayActive = false,ballTick = replayActive ? s.tick : undefined,directLow = false,playerTicks,replayBall) {
+    const ballView = replayActive && Number.isFinite(ballTick) && ballTick > s.tick ? replayBall : undefined
+    updateModels(s,dt,replayActive ? replayOptions : undefined,ballTick,replayActive ? undefined : playerTicks,ballView)
     broadcast.update(s,dt,seat)
     const close = replayActive && replayAngle === 'pitchside' && !reducedMotion
     if (close) {
@@ -124,7 +130,7 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
       camera = liveCamera
     }
     scene.userData.weather = s.settings?.weather === 'rain' ? 'rain' : 'dry'
-    lights.update(s,dt,camera)
+    lights.update(ballView ? {...s,ball:{...s.ball,...ballView}} : s,dt,camera)
     stadium.update(s,dt,camera)
     if (softwareLow && directLow && !replayActive) renderer.render(scene,camera)
     else film.render(scene,camera,dt)

@@ -10,6 +10,9 @@ import { clubs } from '../roster/index.mjs'
 import { prepareRestart, executeRestart, confirmRestart } from '../restarts/index.mjs'
 import { planStrikes } from '../strike/index.mjs'
 import { planKeepers, keeperContacts } from '../keeper/index.mjs'
+import { step } from '../integration/simulation.mjs'
+import { matchFactory } from '../sim-qa/match.mjs'
+import { command, launch, place, xy, xyz } from '../sim-qa/support.mjs'
 
 const feet = () => ({x:0,z:0})
 
@@ -215,6 +218,106 @@ test('in-flight snapshot reproduces a dive and its exact tick fraction', () => {
   assert.deepEqual(flight(replay),c)
 })
 
+const separation = (a,b) => Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z)
+const carryTarget = p => xyz(p.pos.x+0.36*p.facing.x,1.1,p.pos.z+0.36*p.facing.z)
+
+function checkHeld(s,p) {
+  assert.equal(s.ball.heldBy,p.id)
+  assert.deepEqual(s.ball.vel,xyz())
+  assert.deepEqual(s.ball.spin,xyz())
+}
+
+function checkGather(s,p,previous) {
+  checkHeld(s,p)
+  const {pos} = s.ball
+  const start = p.keeper.feet
+  const translated = xyz(previous.x+(p.pos.x-start.x),previous.y,previous.z+(p.pos.z-start.z))
+  const target = carryTarget(p)
+  const gap = separation(translated,target)
+  assert.ok(separation(previous,pos) <= 0.20+1e-9, `world travel at tick ${s.tick}`)
+  assert.ok(separation(translated,pos) <= 7.5*dt+1e-9, `glove travel at tick ${s.tick}`)
+  if (gap <= 7.5*dt && separation(previous,target) <= 0.20) {
+    assert.deepEqual(pos,target)
+  } else if (separation(previous,translated)+7.5*dt <= 0.20) {
+    // When the world limit cannot bind, close the full relative step.
+    assert.ok(Math.abs(gap-separation(pos,target)-7.5*dt) < 1e-9)
+  }
+}
+
+for (const [action,weather,x,z,held,onset,height] of [
+  ['shot','dry',25,0.30,0.30,91,0.110],
+  ['chip','rain',35,0.85,0.30,113,0.616],
+  ['chip','dry',35,1.50,0.45,97,2.294],
+  ['placed','dry',35,2.70,0.45,49,0.176],
+  ['loft','dry',40,2.70,0.15,61,2.178]
+]) {
+  test(`${weather} ${action} gathers from impact and can be thrown while turning`, async () => {
+    const make = await matchFactory(20260064)
+    const {s,tick,teams} = make({weather})
+    const keeper = place(teams[1].find(p=>p.position==='GK'),51,0)
+    const striker = place(teams[0].find(p=>p.position==='FW'),x,0)
+    s.selected[0] = striker.id
+    launch(s,xyz(x+0.55,pitch.ballRadius,0.13))
+    tick({action,edge:'release',held,aim:xy(1,z/(51-x))})
+    assert.equal(s.lastTouch.kind,action)
+    while (s.tick<onset && !s.ball.heldBy) tick()
+    const caught = structuredClone(s.lastTouch)
+    assert.equal(caught.kind,'catch')
+    assert.equal(caught.playerId,keeper.id)
+    assert.equal(caught.tick,onset)
+    assert.ok(caught.t>0 && caught.t<1)
+    assert.ok(Math.abs(caught.pos.y-height)<0.001)
+    if (action==='placed' || action==='loft') {
+      assert.equal(keeper.keeper.mode,'dive')
+      assert.ok(keeper.vel.z>2.5)
+    }
+    assert.deepEqual(s.ball.pos,caught.pos)
+    checkHeld(s,keeper)
+
+    const steps = Math.ceil(separation(caught.pos,carryTarget(keeper))/(7.5*dt))
+    for (const turning of [false,true]) {
+      const state = structuredClone(s)
+      const p = state.players.find(q=>q.id===keeper.id)
+      const run = turning ? {move:xy(0,1),sprint:true} : {}
+      for (let age=1; age<=16; age++) {
+        const previous = {...state.ball.pos}
+        const feetBeforeMove = {...p.pos}
+        step(state,[command(state,0),command(state,1,run)],[true,true])
+        assert.deepEqual(p.keeper.feet,feetBeforeMove)
+        assert.deepEqual(state.lastTouch,caught)
+        checkGather(state,p,previous)
+        if (!turning) assert.equal(state.ball.pos.y===1.1,age>=steps)
+        if (turning && age===2) {
+          // Fork a release during the gather. The original continues carrying.
+          const fork = JSON.parse(JSON.stringify(state))
+          assert.ok((fork.ball.pos.y-caught.pos.y)*(1.1-fork.ball.pos.y)>0)
+          const pass = command(fork,1,{...run,action:'pass',edge:'release'})
+          step(fork,[command(fork,0),pass],[true,true])
+          assert.equal(fork.ball.heldBy,null)
+          assert.equal(fork.lastTouch.kind,'throw')
+          assert.equal(fork.lastTouch.playerId,p.id)
+          assert.equal(fork.lastTouch.t,0)
+          assert.deepEqual(fork.lastTouch.pos,state.ball.pos)
+        }
+      }
+      if (turning) assert.ok(p.facing.z>0.9 && p.pos.z>keeper.pos.z+0.1)
+      assert.deepEqual(state.ball.pos,carryTarget(p))
+    }
+  })
+}
+
+test('held balls without a matching catch retain immediate carry', () => {
+  for (const lastTouch of [null,{kind:'catch',playerId:'other'},{kind:'parry',playerId:'GK0'}]) {
+    const s = fixture({x:-51,y:pitch.ballRadius})
+    const p = s.players[0]
+    s.ball.heldBy = p.id
+    if (lastTouch) s.lastTouch = {...lastTouch,tick:0,t:0.5,pos:{...s.ball.pos},team:0,save:true,deliberate:false}
+    stepBall(s,tick(s))
+    checkHeld(s,p)
+    assert.deepEqual(s.ball.pos,carryTarget(p))
+  }
+})
+
 // Integrated cases start with a stationary ball. Only B04 input initiates the
 // strike, and only B02 advances the ball and confirms touches.
 function starter(team, index, x, z, facing) {
@@ -334,12 +437,7 @@ function playShot(team, {
     assert.deepEqual(ctx.touches.map(t => t.kind),ctx.contacts.map(c => c.kind),
       `Unexpected solver outcome on tick ${tick} for ${keeper.id}`)
     if (previousHolder && s.ball.heldBy) {
-      assert.equal(s.ball.heldBy,keeper.id)
-      assert.equal(speed(),0)
-      assert.equal(s.ball.pos.y,1.1)
-      for (const axis of ['x','z']) {
-        assert.ok(Math.abs(s.ball.pos[axis]-keeper.pos[axis]-0.36*keeper.facing[axis]) < 1e-8)
-      }
+      checkGather(s,keeper,ctx.prevBall)
       heldTicks++
     }
     for (const touch of ctx.touches) {
@@ -354,6 +452,10 @@ function playShot(team, {
         saved = tick
         assert.equal(touch.playerId,keeper.id)
         assert.ok(contact.radius <= 0.14)
+      }
+      if (touch.kind === 'catch') {
+        checkHeld(s,keeper)
+        assert.deepEqual(s.ball.pos,touch.pos)
       }
       if (touch.kind === 'throw') {
         released = tick

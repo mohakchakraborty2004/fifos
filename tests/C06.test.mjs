@@ -1988,3 +1988,518 @@ test('shootout push-off and mirrored retake release the set foot without crossin
     for (const i of [151,32,28,40,70,90,152,164]) assert.deepEqual(draw(held[i]),poses[i])
   }
 })
+
+test('live player clocks turn prediction and fractional interpolation independently of packet cadence',t=>{
+  const s=samples().live
+  const tracks=s.players.slice(7,10).map(p=>{
+    const m=modelFor(p)
+    t.after(()=>m.dispose())
+    return {p,m}
+  })
+  s.selected[0]=tracks[0].p.id
+  const matrices=m=>JOINTS.map(k=>m.joints[k].matrixWorld.toArray())
+  const draw=(track,time)=>{
+    const {p,m}=track
+    m.draw(s,120,{poseTick:time})
+    close(Math.sin(m.root.rotation.y),p.facing.x)
+    close(Math.cos(m.root.rotation.y),p.facing.z)
+    const pose=matrices(m)
+    m.draw(s,60,{poseTick:time})
+    assert.deepEqual(matrices(m),pose)
+  }
+  for (let i=0;i<80;i++) {
+    s.tick=600+Math.floor(i/6)*3
+    for (const [j,track] of tracks.entries()) {
+      const cursor=j===0 ? Math.floor(i/2) : j===1 ? i*.5 : 0
+      const {p}=track
+      const yaw=Math.PI/2+.074*cursor
+      p.facing={x:Math.sin(yaw),z:Math.cos(yaw)}
+      p.stride=(.036*cursor)%1
+      p.pos={x:cursor*.055,z:j*5}
+      p.vel={x:j===2?0:3.3,z:0}
+      draw(track,600+cursor-j*3)
+    }
+  }
+  const track=tracks[0]
+  for (const [cursor,seat] of [[636,0],[634,1],[671,1]]) {
+    s.selected[0]=tracks[seat].p.id
+    track.p.facing={x:seat?1:-1,z:0}
+    draw(track,cursor)
+    const fresh=modelFor(track.p)
+    fresh.draw(s,60,{poseTick:cursor})
+    assert.deepEqual(matrices(track.m),matrices(fresh))
+    fresh.dispose()
+  }
+  const a=modelFor(track.p),b=modelFor(track.p)
+  for (let i=0;i<5;i++){
+    s.tick++
+    a.draw(s,60,{replay:true,poseTick:100-i})
+    b.draw(s,60,{replay:true})
+    assert.deepEqual(matrices(a),matrices(b))
+  }
+  a.dispose()
+  b.dispose()
+})
+
+test('a closing shuffle keeps distinct lanes, alternates support and tracks hip heading',async t=>{
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  for (const z of [-1,1]) for (const [hz,phase] of [[30,0],[30,1],[60,0],[120,0]]) {
+    const s=samples().live
+    const p=s.players.find(q=>q.id==='CBA-ban')
+    Object.assign(p,{pos:{x:0,z:0},vel:{x:0,z:0},facing:{x:1,z:0}})
+    Object.assign(s,{players:[p],possession:null,lastTouch:null,selected:[p.id,null]})
+    s.ball.pos={x:20,y:.11,z:25}
+    const m=modelFor(p)
+    const boots=surfaces(m.root).map(mesh=>['left','right'].map(name=>bootGeometry(mesh,name)))
+    const at=k=>m.joints[k].getWorldPosition(vector())
+    const step=hz===30 ? 2 : 1
+    let gap=0,flight=0,span=Infinity,slip=0,last
+    const support=[0,0]
+    for(s.tick=79;s.tick<=290;s.tick++) {
+      if(s.tick>79) {
+        const move=s.tick<201 ? {x:1,z:0} : {x:0,z}
+        movePlayer(p,{move,shield:true,sprint:false,aim:{x:1,z:0}},{dt:DT})
+      }
+      if(s.tick%step!==phase) continue
+      m.draw(s,hz)
+      if(s.tick<201) continue
+      close(m.root.rotation.y,Math.PI/2)
+      const feet=[at('leftFoot'),at('rightFoot')]
+      span=Math.min(span,feet[1].z-feet[0].z)
+      const heights=boots.map(pair=>pair.map(boot=>{boot.draw();return boot.clearanceMm()}))
+      gap=heights.some(pair=>Math.min(...pair)>20) ? gap+step : 0
+      flight=Math.max(flight,gap)
+      for(let i=0;i<2;i++) {
+        if(heights.every(pair=>pair[i]<1) && last?.heights.every(pair=>pair[i]<1)) {
+          support[i]+=step
+          slip=Math.max(slip,feet[i].distanceTo(last.feet[i]))
+        }
+      }
+      last={heights,feet}
+    }
+    m.dispose()
+    t.diagnostic(JSON.stringify({z,hz,phase,flight,span,slip,support}))
+    assert.ok(flight<=5 && span>.07 && slip<.02 && Math.min(...support)>10)
+  }
+})
+
+test('named carrier cuts reach the accepted foot on both meshes and clear the displayed endpoint',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {inspectTurnContacts}=await import('../sim-qa/turn-display.mjs')
+  if (!inspectTurnContacts) return t.skip('requires skinned contact probe')
+  let count=0, peak=0, overlap=0
+  for(const [angle,rate] of [[-45,{fps:60}],[90,{fps:30,odd:true}],[-90,{fps:30,odd:true}],
+      [-135,{fps:30}],[180,{fps:120}]]) {
+    const hits=inspectTurnContacts({mode:'practice',gear:'jog',angle,from:199,to:255},rate)
+    for (const hit of hits) {
+      if (!hit.drawn || !hit.foot) continue
+      count++
+      for(const [i,pair] of hit.impact.entries()) {
+        const error=Math.abs(pair[Number(hit.foot==='R')])
+        const inside=-Math.min(...hit.endpoint[i])
+        peak=Math.max(peak,error)
+        overlap=Math.max(overlap,inside)
+        assert.ok(error<=10 && inside<=10,JSON.stringify({angle,tick:hit.tick,rate,error,inside}))
+      }
+    }
+  }
+  if (!count) return t.skip('legacy dribbles have no anatomical foot')
+  t.diagnostic(JSON.stringify({count,peak,overlap}))
+})
+
+test('the heel clears a reversing roll through the two frames after impact',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {inspectTurnContacts}=await import('../sim-qa/turn-display.mjs')
+  if (!inspectTurnContacts) return t.skip('requires skinned contact probe')
+  let count=0
+  for(const angle of [-135,180]) {
+    const trace={mode:'practice',gear:'jog',angle,from:210,to:210}
+    for(const fps of [30,60]) {
+      const [hit]=inspectTurnContacts(trace,{fps})
+      if (!hit?.foot) continue
+      assert.ok(hit.drawn)
+      const after=hit.adjacent.filter(([tick])=>tick>hit.tick)
+      assert.equal(after.length,fps/30)
+      for (const [tick,levels] of after) for (const pair of levels) {
+        count++
+        assert.ok(Math.min(...pair)>=-10,JSON.stringify({angle,fps,tick,pair}))
+      }
+    }
+  }
+  if (!count) return t.skip('requires the named short roll')
+})
+
+test('sprint cuts keep both boots clear through the transfer and the outside foot ready',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {inspectTurnContacts}=await import('../sim-qa/turn-display.mjs')
+  if (!inspectTurnContacts) return t.skip('requires skinned contact probe')
+  let samples=0
+  for (const [cut,angle,from,to,rate] of [
+    [199,45,252,252,{fps:60}],
+    [201,-180,212,245,{fps:60}],
+    [201,180,212,245,{fps:120}],
+    [202,135,212,245,{fps:30}],
+    [201,-135,212,245,{fps:30,odd:true}]
+  ]) {
+    const trace={mode:'practice',gear:'sprint',cut,angle,from,to}
+    const hits=inspectTurnContacts(trace,rate)
+    for (const hit of hits) {
+      if (!hit.drawn || !hit.foot) continue
+      samples++
+      for (const [i,pair] of hit.impact.entries()) {
+        const error=Math.abs(pair[Number(hit.foot==='R')])
+        const inside=-Math.min(...hit.endpoint[i])
+        assert.ok(error<=10 && inside<=10,JSON.stringify({angle,cut,tick:hit.tick,rate,error,inside}))
+      }
+    }
+  }
+  if (!samples) return t.skip('requires sprint retouches')
+  t.diagnostic(`${samples} sprint contacts at the displayed cadence`)
+})
+
+test('the outside support holds through a stumbling turn at half cadence',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {playTurn}=await import('../sim-qa/turn-inputs.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  let m,boots,start,count=0
+  playTurn({angle:135,gear:'jog'},s=>{
+    if (!(s.tick%2) || s.tick>263) return
+    const p=s.players.find(q=>q.id==='CBA-orl')
+    if (!m) {
+      m=modelFor(p)
+      boots=surfaces(m.root).map(mesh=>bootGeometry(mesh,'right'))
+      t.after(()=>m.dispose())
+    }
+    m.draw(s,30,{tickFraction:1},p)
+    if (s.tick<259 || p.impact?.kind!=='stumble') return
+    const foot=m.joints.rightFoot.getWorldPosition(vector())
+    start??=foot
+    for (const boot of boots) {
+      boot.draw()
+      assert.ok(boot.clearanceMm()<1)
+    }
+    assert.ok(foot.distanceTo(start)<.02)
+    count++
+  })
+  if (!count) return t.skip('requires a paired stumble')
+  assert.equal(count,3)
+})
+
+test('the trailing boot loads under the sprinting carrier between mirrored pushes',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {playTurn}=await import('../sim-qa/turn-inputs.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  for (const angle of [-45,45]) {
+    let m,boots,count=0,minHip=Infinity,maxSpan=0,flight=0,maxFlight=0,plant
+    playTurn({angle,gear:'sprint'},s=>{
+      if (s.tick>252) return
+      const p=s.players.find(q=>q.id==='CBA-orl')
+      if (!m) {
+        m=modelFor(p)
+        boots=surfaces(m.root).map(mesh=>['left','right'].map(side=>bootGeometry(mesh,side)))
+        t.after(()=>m.dispose())
+      }
+      m.draw(s,60,{tickFraction:1},p)
+      if (s.tick<218 || s.tick>232 || s.lastTouch?.playerId!==p.id || !s.lastTouch.foot) return
+      const [l,r]=['left','right'].map(side=>m.joints[side+'Foot'].getWorldPosition(vector()))
+      minHip=Math.min(minHip,m.joints.hips.getWorldPosition(vector()).y)
+      maxSpan=Math.max(maxSpan,Math.hypot(l.x-r.x,l.z-r.z))
+      const soles=boots.map(pair=>pair.map(boot=>{boot.draw();return boot.clearanceMm()}))
+      flight=soles.some(pair=>Math.min(...pair)>20) ? flight+1 : 0
+      maxFlight=Math.max(flight,maxFlight)
+      if (soles.every(pair=>pair[Number(angle>0)]<1)) {
+        const foot=angle>0?r:l
+        plant??=foot
+        assert.ok(foot.distanceTo(plant)<.02)
+        count++
+      }
+    })
+    if (!maxSpan) return t.skip('requires the named sprint roll')
+    t.diagnostic(JSON.stringify({angle,minHip,maxSpan,maxFlight,count}))
+    assert.ok(minHip>.74 && maxSpan<.75 && maxFlight<9 && count>=3)
+  }
+})
+
+test('after a foul the recovering foot clears the frozen ball until actual placement',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {playTurn}=await import('../sim-qa/turn-inputs.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  for (const [hz,odd] of [[60,false],[30,false],[30,true],[120,false]]) {
+    let m,boots,stopped=0,ground=0,clearance=Infinity
+    playTurn({angle:-135,gear:'jog'},s=>{
+      if (s.tick>271 || (hz===30 && !!(s.tick%2)!==odd)) return
+      const p=s.players.find(q=>q.id==='CBA-orl')
+      if (!m) {
+        m=modelFor(p)
+        boots=surfaces(m.root).map(mesh=>['left','right'].map(side=>bootGeometry(mesh,side)))
+        t.after(()=>m.dispose())
+      }
+      m.draw(s,hz,{tickFraction:1,replay:hz===120},p)
+      if (s.tick<240 || s.tick>270 || !['stoppage','restart'].includes(s.phase)) return
+      stopped++
+      for (const pair of boots) {
+        for (const boot of pair) {
+          boot.draw()
+          clearance=Math.min(clearance,boot.distanceTo(s.ball.pos)-.11)
+        }
+        if (pair.some(boot=>boot.clearanceMm()<1)) ground++
+      }
+    })
+    if (!stopped) return t.skip('requires the foul and award')
+    t.diagnostic(JSON.stringify({hz,odd,stopped,ground,clearance}))
+    assert.ok(clearance>=0 && ground>=2*(stopped-4))
+  }
+})
+
+test('releasing sprint early lets a cushioning boot become the next support',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {playTurn}=await import('../sim-qa/turn-inputs.mjs')
+  const {createPractice}=await import('../integration/practice.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  const game=createPractice({seed:42})
+  const s=game.getState()
+  const p=s.players.find(q=>q.id==='CBA-orl')
+  const m=modelFor(p)
+  t.after(()=>m.dispose())
+  const boots=surfaces(m.root).map(mesh=>bootGeometry(mesh,'left'))
+  let anchor,loaded=0,slip=0
+  playTurn({angle:-135,gear:'sprint',cut:201},(_,c)=>{
+    if (s.tick>=221) return
+    if (c) game.step({...c,sprint:c.sprint && c.tick<189})
+    m.draw(s,60,{tickFraction:1})
+    if (s.tick<213 || s.tick>220) return
+    if (boots.every(boot=>{boot.draw();return boot.clearanceMm()<1})) {
+      const foot=m.joints.leftFoot.getWorldPosition(vector())
+      anchor??=foot
+      loaded++
+      slip=Math.max(slip,anchor.distanceTo(foot))
+    } else anchor=undefined
+  })
+  t.diagnostic(JSON.stringify({loaded,slip}))
+  assert.ok(loaded>=4 && slip<.02)
+})
+
+test('the opposite heel clears a short roll through a sprint reversal',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {inspectTurnContacts}=await import('../sim-qa/turn-display.mjs')
+  if (!inspectTurnContacts) return t.skip('requires skinned contact probe')
+  let samples=0
+  for (const [cut,angle,rate] of [[201,-180,{fps:60}],[201,-180,{fps:120}],
+      [201,180,{fps:30}],[202,180,{fps:60}],
+      [203,180,{fps:120}],[201,135,{fps:60}]]) {
+    const [hit]=inspectTurnContacts({mode:'practice',gear:'sprint',cut,angle,from:234,to:234},rate)
+    if (!hit?.foot) continue
+    for (const levels of [hit.impact,hit.endpoint,
+      ...hit.adjacent.filter(([tick])=>tick>hit.tick).map(row=>row[1])]) {
+      for (const pair of levels) {
+        assert.ok(Math.min(...pair)>=-10,JSON.stringify({cut,angle,rate,pair}))
+        samples++
+      }
+    }
+  }
+  if (!samples) return t.skip('requires sprint retouches')
+})
+
+test('a late sprint cushion and a full reversal both load the opposite foot',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {playTurn}=await import('../sim-qa/turn-inputs.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  for (const [cut,angle,from,to,side] of [[199,45,250,253,'left'],[199,-45,250,253,'right'],
+      [201,180,208,212,'right']]) {
+    let m,boots,start,hits=0,slip=0,loaded=0
+    playTurn({gear:'sprint',cut,angle},s=>{
+      if (s.tick>to) return
+      const p=s.players.find(q=>q.id==='CBA-orl')
+      if (!m) {
+        m=modelFor(p)
+        boots=surfaces(m.root).map(mesh=>bootGeometry(mesh,side))
+        t.after(()=>m.dispose())
+      }
+      m.draw(s,60,{tickFraction:1},p)
+      if (s.tick<from) return
+      if (s.lastTouch?.playerId===p.id && s.lastTouch.foot && s.tick===s.lastTouch.tick) hits++
+      if (boots.every(boot=>{boot.draw();return boot.clearanceMm()<1})) {
+        const foot=m.joints[side+'Foot'].getWorldPosition(vector())
+        start??=foot
+        slip=Math.max(slip,start.distanceTo(foot))
+        loaded++
+      }
+    })
+    if (!hits) return t.skip('requires long sprint push')
+    t.diagnostic(JSON.stringify({angle,loaded,slip}))
+    assert.ok(loaded>=3 && slip<.02)
+  }
+})
+
+test('a defender assigned keeper duty braces and settles in live play and replay',()=>{
+  for (const team of [0,1]) {
+    const s=samples().live
+    const p=s.players.find(q=>q.team===team && q.position==='DF')
+    const sign=team ? -1 : 1
+    Object.assign(p,{pos:{x:-sign*52,z:0},vel:{x:0,z:0},facing:{x:sign,z:0}})
+    const acting=modelFor(p),reference=modelFor(p)
+    const matrices=m=>JOINTS.map(key=>m.joints[key].matrixWorld.toArray())
+    const frames=[]
+    try {
+      s.players=[p]
+      s.lastTouch=null
+      s.ball.pos={x:p.pos.x+sign*2,y:.6,z:1}
+      for(let i=0;i<60;i++) {
+        s.tick=i
+        s.phase=i<8?'shootout':i<22?'live':'goal'
+        s.restart=i<8?{kind:'penalty',team:1-team,keeperId:p.id,dive:sign}:null
+        s.events=i<22?[]:[{type:'goal',tick:22,team:1-team}]
+        p.keeper={mode:i<8?'set':'dive',sign,hand:{x:sign*.42,y:.8,z:sign*.8},
+          committed:{z:sign*1.72},dive:.48-Math.min(14,i-8)/60,penaltySide:sign}
+        acting.draw(s,60)
+        reference.draw(s,60,{}, {...p,position:'GK'})
+        assert.deepEqual(matrices(acting),matrices(reference))
+        frames.push({s:structuredClone(s),expected:matrices(acting)})
+      }
+      for(const row of [...frames,frames[22],frames[59]]) {
+        acting.draw(row.s,60,{replay:true},row.s.players[0])
+        assert.deepEqual(matrices(acting),row.expected)
+      }
+      delete p.keeper
+      s.tick+=15
+      s.phase='live'
+      s.events=[]
+      acting.draw(s,60)
+      reference.draw(s,60)
+      assert.deepEqual(matrices(acting),matrices(reference))
+      assert.equal(p.position,'DF')
+    } finally { acting.dispose(); reference.dispose() }
+  }
+})
+
+// A glove can meet the ball between the coarser LOD's vertices.
+function gloveSurface(mesh) {
+  const {index,attributes:{skinIndex}}=mesh.geometry
+  const vertices=new Map(), faces=[], nearest=vector()
+  for (let i=0;i<skinIndex.count;i++) {
+    if (mesh.skeleton.bones[skinIndex.getX(i)].name.endsWith('Hand')) vertices.set(i,vector())
+  }
+  for (let i=0;i<index.count;i+=3) {
+    const points=[0,1,2].map(j=>vertices.get(index.getX(i+j)))
+    if (points.every(Boolean)) faces.push(new THREE.Triangle(...points))
+  }
+  assert.ok(faces.length)
+  return centre=>{
+    for (const [i,v] of vertices) mesh.getVertexPosition(i,v).applyMatrix4(mesh.matrixWorld)
+    let gap=Infinity
+    for (const face of faces)
+      gap=Math.min(gap,face.closestPointToPoint(centre,nearest).distanceTo(centre))
+    return gap-.11
+  }
+}
+
+// These shot trajectories require the gameplay build with the B02 gather.
+test('scoop, overhead catch, moving gather and low parry use the swept and held ball centres', {
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+}, async t=>{
+  const {matchFactory}=await import('../sim-qa/match.mjs')
+  const {place,launch,xyz,xy}=await import('../sim-qa/support.mjs')
+  const make=await matchFactory(20260064)
+  let impact=0, follow=0, step=0, rebound=0
+  for (const [weather,action,x,z,held,save] of [
+    ['dry','shot',25,.3,.3,91], ['rain','chip',35,.85,.3,113],
+    ['dry','chip',35,1.5,.45,97], ['dry','placed',35,2.7,.45,49],
+    ['dry','loft',40,2.7,.15,61], ['rain',null,35,1.45,0,44], ['rain',null,35,-1.45,0,44]
+  ]) for (const turn of action?[false,true]:[false]) {
+    const {s,teams,tick}=make({weather})
+    const p=place(teams[1].find(q=>q.position==='GK'),51,0)
+    const shooter=place(teams[0].find(q=>q.id==='CBA-orl'),x,0)
+    if (action) {
+      s.selected[0]=shooter.id
+      launch(s,xyz(x+.55,.11,.13))
+    } else {
+      place(shooter,12,-21)
+      s.selected[1]=p.id
+      launch(s,xyz(x,1.3,z),xyz(26,-4.5,0),xyz(0,0,19))
+    }
+    const views=[[30,0],[30,1],[60],[120]].map(([hz,phase])=>{
+      const m=modelFor(p), meshes=surfaces(m.root)
+      return {hz,phase,m,gaps:meshes.map(gloveSurface),motions:meshes.map(gloveProbe)}
+    })
+    try {
+      for (let i=1;i<=save+12;i++) {
+        tick(i===1 && action ? {action,edge:'release',held,aim:xy(1,z/(51-x))} : undefined,
+          turn && i>save ? {move:xy(0,1)} : undefined)
+        for (const {hz,phase,m,gaps,motions} of views) {
+          if (hz===30 && i%2!==phase) continue
+          m.draw(s,hz,{tickFraction:1,replay:hz===120})
+          if (i<save-6) continue
+          for (const measure of motions) step=Math.max(step,measure(i))
+          if (i<save) continue
+          const centre=vector().copy(s.ball.pos)
+          if (i===save) {
+            assert.equal(s.lastTouch.tick,i)
+            assert.equal(s.lastTouch.playerId,p.id)
+            assert.equal(s.lastTouch.kind,action?'catch':'parry')
+            // The ball can travel a radius before the next
+            // displayed frame. Compare the two poses at their own times.
+            const collision=vector().copy(s.lastTouch.pos)
+            const contact={...s,ball:{...s.ball,pos:{...s.lastTouch.pos}}}
+            const pose=()=>JOINTS.map(key=>m.joints[key].matrixWorld.toArray())
+            const endpoint=pose()
+            if (!action) for (const gap of gaps) rebound=Math.max(rebound,Math.abs(gap(centre)))
+            m.draw(contact,hz,{tickFraction:s.lastTouch.t,replay:hz===120})
+            for (const gap of gaps) impact=Math.max(impact,Math.abs(gap(collision)))
+            const hit=pose()
+            m.draw(contact,hz,{replay:hz===120})
+            assert.deepEqual(pose(),hit)
+            m.draw(s,hz,{tickFraction:1,replay:hz===120})
+            assert.deepEqual(pose(),endpoint)
+          }
+          if (action) {
+            assert.equal(s.ball.heldBy,p.id)
+            for (const gap of gaps) follow=Math.max(follow,Math.abs(gap(centre)))
+          } else if (i>save) for (const gap of gaps) assert.ok(gap(centre)>-.01)
+        }
+      }
+    } finally { for (const {m} of views) m.dispose() }
+  }
+  t.diagnostic('Peak mm for contact, gather, glove travel/tick and separate parry endpoint '+
+    [impact,follow,step,rebound].map(v=>(v*1000).toFixed(2)))
+  assert.ok(impact<.025 && follow<.025 && step<.26)
+  assert.ok(rebound<.01,'inside parry endpoint '+rebound)
+})
+
+test('a low central parry lets the rebound-side palm open on an outfield rig',()=>{
+  for (const team of [0,1]) for (const side of [-1,1]) {
+    const s=samples().live, sign=team ? -1 : 1
+    const p=s.players.find(q=>q.team===team && q.position==='DF')
+    const m=modelFor(p), gaps=surfaces(m.root).map(gloveSurface)
+    s.players=[p]
+    s.lastTouch=null
+    s.events=[]
+    s.phase='shootout'
+    s.restart=null
+    p.facing={x:sign,z:0}
+    p.pos={x:-52.5*sign,z:0}
+    p.vel={x:0,z:0}
+    const centre={x:p.pos.x+sign*.627,y:.11,z:0}
+    p.keeper={mode:'reach',sign,hand:{x:sign*.42,y:.125,z:0},
+      target:{x:p.pos.x+sign*.42,y:.11,z:0,t:.016}}
+    try {
+      s.ball.pos=centre
+      for (s.tick=1;s.tick<18;s.tick++) m.draw(s,60)
+      const t=.055
+      s.lastTouch={kind:'parry',playerId:p.id,team,tick:s.tick,t,pos:centre,save:true}
+      m.draw(s,60,{tickFraction:t})
+      for (const gap of gaps) assert.ok(Math.abs(gap(vector().copy(centre)))<.025)
+      s.ball.pos={x:centre.x+sign*.054,y:.129,z:side*.073}
+      m.draw(s,60,{tickFraction:1})
+      for (const gap of gaps) assert.ok(Math.abs(gap(vector().copy(s.ball.pos)))<.015)
+    } finally {m.dispose()}
+  }
+})

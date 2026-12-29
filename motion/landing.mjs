@@ -4,7 +4,7 @@ import { clamp, smooth, wrap } from './legs.mjs'
  * Complete the landing first, then recover the ordinary idle stance one
  * boot at a time. C16 and live may have arrived with different plants. */
 export function createLanding(THREE, legs) {
-  let steps, restart
+  let steps, restart, elapsed, compression=0
   const swing = new THREE.Vector3()
   function plan(root) {
     const queue = []
@@ -21,11 +21,17 @@ export function createLanding(THREE, legs) {
     return queue.sort((a,b)=>b.span-a.span)
   }
   function regroup(p,root,age,reset,s) {
+    compression=0
     // At kickoff the original launch is still in the gait history.
     // Bound the re-planted leg's first release back into locomotion.
     if (!reset && steps?.length && s.phase==='live') {
       restart ??= s.tick
-      if (s.tick-restart<12) return 0
+      // Both knees absorb the first landing, including the leg that
+      // stayed on its mark through the keeper's recovery. The ankle
+      // sockets can then settle without straightening the knee abruptly.
+      elapsed=s.tick-restart
+      compression=smooth(elapsed/8)*(1-smooth((elapsed-12)/12))
+      if (elapsed<24) return 0
     }
     restart = undefined
     if (reset || age<.5 || p.keeper?.penaltySide ||
@@ -54,7 +60,7 @@ export function createLanding(THREE, legs) {
     return shift
   }
   function releasing(leg) {
-    return restart!==undefined && steps.some(step=>step.leg===leg)
+    return restart!==undefined && elapsed<12 && steps.some(step=>step.leg===leg)
   }
-  return {regroup,releasing}
+  return {regroup,releasing,get compression(){return compression}}
 }

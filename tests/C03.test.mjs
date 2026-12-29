@@ -247,3 +247,286 @@ test('only handling or a reachable confirmed touch gives possession in play', ()
   updatePossession(s, ctx)
   assert.equal(s.possession, 1)
 })
+
+test('only an active keeper dive rules out an otherwise playable dribble',()=>{
+  for (const mode of ['dive','recover','set']) {
+    const {p,s,ctx} = setup()
+    p.position = 'GK'
+    p.keeper = {mode,side:1}
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts.map(c=>c.kind),mode==='dive'?[]:['dribble'])
+    ctx.contacts = [{playerId:p.id,kind:'block'}]
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts,[{playerId:p.id,kind:'block'}])
+  }
+})
+
+test('only the current stand-in loses a deliberate touch during a dive',()=>{
+  for (const team of [0,1]) {
+    const {p,s,ctx} = setup()
+    Object.assign(p,{team,position:'DF',keeper:{mode:'dive'}})
+    const starter = {...player('starter',team),position:'GK',pos:v(10)}
+    s.players = [starter,p]
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts.map(c=>c.playerId),[p.id])
+
+    starter.red = true
+    ctx.contacts = []
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts,[])
+
+    const block = {playerId:p.id,kind:'block'}
+    ctx.contacts = [block]
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts,[block])
+
+    ctx.contacts = []
+    p.keeper.mode = 'recover'
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts.map(c=>c.playerId),[p.id])
+
+    // A replacement keeper takes priority even if the DF retains stale dive data.
+    ctx.contacts = []
+    p.keeper.mode = 'dive'
+    s.players.push({...player('reserve',team),position:'GK',pos:v(10)})
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts.map(c=>c.playerId),[p.id])
+  }
+})
+
+test('rain dip leaves a diving keeper to collision and save planners',{
+  skip:!existsSync(new URL('../sim-qa/match.mjs',import.meta.url)) && 'requires the integrated simulation'
+},async()=>{
+  const {matchFactory} = await import('../sim-qa/match.mjs')
+  const {launch,place,xyz} = await import('../sim-qa/support.mjs')
+  const {s,tick,teams} = (await matchFactory(20260064))({weather:'rain'})
+  const p = place(teams[1].find(q=>q.position==='GK'),51,0)
+  s.selected[1] = p.id
+  launch(s,xyz(35,1.3,1.45),xyz(26,-4.5,0),xyz(0,0,19))
+  while (s.tick<42) {
+    tick()
+    if (p.keeper.mode==='dive') {
+      assert.ok(!s.events.some(e=>e.tick===s.tick && e.playerId===p.id && e.kind==='dribble'))
+    }
+  }
+  assert.equal(p.keeper.mode,'dive')
+  assert.equal(p.recovery,0)
+  assert.ok(p.keeper.dive>0)
+})
+
+// Real B04 pad, C04/C05 contact ordering and B02 sweeps. Integrated tests
+// have no fallback solver. The session branch contains only C03.
+const integrated = existsSync(new URL('../integration/practice.mjs', import.meta.url))
+const live = {skip: !integrated && 'requires the integrated simulation'}
+async function laneRunner() {
+  const {createInput} = await import('../input/index.mjs')
+  const {planStrikes} = await import('../strike/index.mjs')
+  const {planDuels} = await import('../duels/index.mjs')
+  const {clubs} = await import('../roster/index.mjs')
+  const {samples} = await import('../contracts/samples.mjs')
+  return function run(angle, {pre=100, team=0, sprint=false, shield=false, control, defender} = {}) {
+    const s = samples().live
+    const p = s.players.find(q => q.id === 'CBA-orl')
+    const sign = team ? -1 : 1
+    Object.assign(p,{team, pos:v(), facing:v(sign)})
+    if (control) p.attributes = {...p.attributes,control}
+    Object.assign(s,{seed:42, tick:0, players:[p], possession:team, selected:team?[null,p.id]:[p.id,null]})
+    Object.assign(s.ball,{pos:{x:0.5*sign,y:0.11,z:0}, vel:{x:0,y:0,z:0}, spin:{x:0,y:0,z:0}})
+    if (defender) {
+      const marker = player('back',1)
+      marker.pos = defender
+      s.players.push(marker)
+    }
+    const pad = {buttons:[]}
+    const input = createInput({target:Object.assign(new EventTarget(),{navigator:{getGamepads:()=>[pad]}})})
+    const hits = []
+    let lost = 0, peak = 0
+    try {
+      for (let age=-pre;age<120;age++) {
+        const a = age<0 ? 0 : typeof angle==='function' ? angle(age) : angle
+        const rad = a*Math.PI/180
+        pad.axes = a===null ? [0,0,sign,0] : [sign*Math.cos(rad),sign*Math.sin(rad),sign,0]
+        pad.buttons[7] = {pressed:typeof sprint==='function' ? sprint(age) : sprint}
+        pad.buttons[6] = {pressed:shield}
+        const c = input.sample({tick:++s.tick,matchId:s.matchId,attacking:true})
+        const ctx = {commands:{[p.id]:c,back:command(v())},dt,clubs,contacts:[],touches:[],
+          evidence:[],prevBall:{...s.ball.pos},path:[],emit:()=>{},rng:()=>0.5}
+        for (const q of s.players) movePlayer(q,ctx.commands[q.id],ctx)
+        planStrikes(s,ctx)
+        planDuels(s,ctx)
+        planTouches(s,ctx)
+        stepBall(s,ctx)
+        updatePossession(s,ctx)
+        if (age<0) continue
+        if (s.possession!==team) lost++
+        peak = Math.max(peak,Math.hypot(s.ball.pos.x-p.pos.x,s.ball.pos.z-p.pos.z))
+        for (const h of ctx.touches) {
+          const {x,z} = s.ball.vel
+          const gap = Math.hypot(h.pos.x-p.pos.x+p.vel.x*(1-h.t)*dt,h.pos.z-p.pos.z+p.vel.z*(1-h.t)*dt)
+          if (h.playerId===p.id && h.kind==='dribble') {
+            const boot = ctx.contacts.find(k=>k.kind==='dribble')
+            const radius = 0.46 + 0.1*p.balance + 0.09*Math.abs(Math.cos(2*Math.PI*p.stride))
+              + 0.07*Math.min(1,Math.hypot(p.vel.x,p.vel.z)/8)
+            const axis = k=>h.pos[k]-p.pos[k]+p.vel[k]*(1-h.t)*dt-0.1*p.facing[k]
+            assert.ok(Math.hypot(axis('x'),axis('z'),2.5*(h.pos.y-0.11)) <= radius+0.002)
+            assert.equal(boot.foot,h.foot)
+            assert.ok(['L','R'].includes(h.foot))
+            assert.ok(Math.abs(Math.hypot(...['x','y','z'].map(k=>h.pos[k]-h.contactPoint[k]))-0.11)<1e-8)
+          }
+          hits.push({age,gap,foot:h.foot,kind:h.kind,id:h.playerId,
+            heading:Math.atan2(z*sign,x*sign)*180/Math.PI,speed:Math.hypot(x,z)})
+        }
+      }
+    } finally { input.dispose() }
+    return {hits,lost,peak}
+  }
+}
+
+test('pad cuts renew at real boot contacts across starting strides and leave sprint windows',live,async t=>{
+  const run = await laneRunner()
+  for (const angle of [90,135,180]) {
+    const first = []
+    let escaped = 0
+    for (let pre=65;pre<=125;pre++) {
+      const {hits,lost} = run(angle,{pre})
+      assert.equal(lost,0)
+      assert.ok(hits.length>=3 && hits.every(h=>h.kind==='dribble'))
+      assert.ok(hits[0].age<=11)
+      assert.ok(hits.some(h=>Math.cos((h.heading-angle)*Math.PI/180)>0.98 && h.speed>2))
+      first.push(hits[0])
+      const sprint = run(angle,{pre,sprint:true})
+      if (!sprint.hits.length && sprint.lost>0) escaped++
+    }
+    const range = key => [Math.min(...first.map(h=>h[key])),Math.max(...first.map(h=>h[key]))]
+    assert.ok(escaped>0 && escaped<61)
+    t.diagnostic(JSON.stringify({angle,firstTick:range('age'),gap:range('gap'),sprintMisses:escaped}))
+  }
+})
+
+test('repeated cuts, loaded shield, stop and pivot, mirrored feet and live opposition',live,async()=>{
+  const run = await laneRunner()
+  const route = age=>age<55 ? 90 : 0
+  const home = run(route)
+  const away = run(route,{team:1})
+  assert.deepEqual(home,away)
+  assert.equal(home.lost,0)
+  assert.ok(home.hits.some(h=>h.age<55 && h.heading>75))
+  assert.ok(home.hits.some(h=>h.age>80 && Math.abs(h.heading)<12))
+  assert.deepEqual(new Set(home.hits.map(h=>h.foot)),new Set(['L','R']))
+  const shield = run(-90,{shield:true})
+  assert.equal(shield.lost,0)
+  assert.ok(shield.peak<home.peak)
+  const pivot = run(age=>age<60 ? null : 180)
+  assert.equal(pivot.lost,0)
+  assert.ok(pivot.hits.some(h=>h.age>=60 && Math.abs(h.heading)>155 && h.speed>2))
+  assert.notEqual(run(90,{control:50}).hits[0].heading,run(90,{control:95}).hits[0].heading)
+  const duel = run(90,{defender:v(9.4,0.3)})
+  assert.ok(duel.hits.some(h=>h.id==='back'))
+  assert.ok(duel.lost>0)
+})
+
+test('rolling, descending and over-height passes meet the same reachable boot',live,async t=>{
+  function receive(height,vertical,marked,control=85) {
+    const {p,s,ctx} = setup()
+    p.facing = v(-0.6,0.8)
+    p.attributes.control = control
+    ctx.commands.mid = command(v(0,1))
+    if (marked) {
+      const marker = player('back',1)
+      marker.pos = v(1.05,0.82)
+      s.players.push(marker)
+      ctx.commands.back = command(v())
+    }
+    Object.assign(s.ball,{pos:{x:-0.48,y:height,z:0.22},vel:{x:12,y:vertical,z:0}})
+    for (const q of s.players) movePlayer(q,ctx.commands[q.id],ctx)
+    planTouches(s,ctx)
+    stepBall(s,ctx)
+    updatePossession(s,ctx)
+    if (!ctx.touches.length) return null
+    assert.equal(s.lastTouch.playerId,p.id)
+    const {x,y,z} = s.ball.vel
+    return {angle:Math.atan2(z,x)*180/Math.PI,x,y,possession:s.possession}
+  }
+  const roll = receive(0.11,0,false)
+  const bounce = receive(0.24,-1.5,false)
+  const pressed = receive(0.24,-1.5,true)
+  const novice = receive(0.24,-1.5,true,40)
+  t.diagnostic(JSON.stringify({roll,bounce,pressed,novice}))
+  assert.equal(roll.possession,0)
+  assert.ok(roll.angle>bounce.angle && bounce.angle>pressed.angle && pressed.angle>novice.angle)
+  assert.ok(Math.abs(pressed.y)<1.5)
+  assert.equal(receive(0.55,-1.5,false),null)
+})
+
+test('11v11 outside carry coasts straight or brakes after the input, with both seats seeing the same contact',live,async()=>{
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {createSync,encodeSnapshot} = await import('../sync/index.mjs')
+  const wire = obj=>JSON.parse(JSON.stringify(obj))
+  const packet = (s,base=null)=>wire(encodeSnapshot(s,base,-1,1000+s.tick*1000*dt))
+  const seen = new Set()
+  function verify(s,before) {
+    const h = s.lastTouch
+    const event = s.events.find(e=>e.tick===h.tick && e.playerId===h.playerId && e.kind===h.kind)
+    assert.equal(event.foot,h.foot)
+    assert.deepEqual(event.contactPoint,h.contactPoint)
+    assert.ok(h.contactPoint && ['L','R'].includes(h.foot))
+    for (const seat of [0,1]) {
+      const client = createSync({seat,send:assert.fail})
+      try {
+        assert.ok(client.receive(packet(before)))
+        assert.ok(client.receive(packet(s,before)))
+        const out = client.sample()
+        assert.deepEqual(out.lastTouch,wire(h))
+        assert.deepEqual(out.events,wire(s.events))
+      } finally { client.dispose() }
+    }
+    seen.add(h.foot)
+  }
+  const straight = []
+  let straightNext
+  for (const angle of [0,90,-90,180]) {
+    for (const cut of angle ? [198,199,200] : [199]) {
+      const game = createPractice({seed:42})
+      const s = game.getState()
+      const contacts = []
+      for (let tick=1;tick<=254;tick++) {
+        const a = (tick<cut ? 0 : tick===cut && angle===180 ? 135 : angle)*Math.PI/180
+        const move = tick>=19 && tick<=45 ? v(0.25,0.4) :
+          tick<112 ? v() : v(Math.cos(a),Math.sin(a))
+        const c = {...command(move),matchId:s.matchId,tick,seq:tick,aim:v(0.5,Math.sqrt(0.75)),assist:0.5}
+        if (tick>=3 && tick<=45) Object.assign(c,{action:'through',
+          edge:tick===3?'press':tick===45?'release':'hold',held:Math.min(tick-2,42)*dt})
+        const before = !angle && seen.size<2 ? structuredClone(s) : null
+        game.step(c)
+        const h = s.lastTouch
+        if (!angle) straight[tick] = structuredClone(s.ball)
+        else if (tick<cut) assert.deepEqual(s.ball,straight[tick])
+        if (h?.tick!==tick || h.kind!=='dribble') continue
+        if (before && !seen.has(h.foot)) verify(s,before)
+        if (tick>=cut && h.playerId==='CBA-orl') contacts.push(tick)
+      }
+      assert.ok(contacts.length>=2)
+      if (angle) assert.ok(contacts[0]<straightNext)
+      else straightNext = contacts[0]
+    }
+  }
+  assert.deepEqual(seen,new Set(['L','R']))
+})
+
+test('sprint push leaves time to challenge and rewards slowing down before the cut',live,async()=>{
+  const run = await laneRunner()
+  const held = run(45,{sprint:true})
+  const late = run(45,{sprint:age=>age<0})
+  assert.ok(!held.hits.length && !late.hits.length)
+  for (const ticks of [6,12]) {
+    const brake = run(45,{sprint:age=>age < -ticks})
+    assert.equal(brake.lost,0)
+    assert.ok(brake.hits.some(h=>Math.abs(h.heading-45)<5))
+  }
+  const straight = run(0,{sprint:true})
+  assert.equal(straight.lost,0)
+  assert.ok(straight.hits.every(h=>h.speed>9))
+  const duel = run(45,{sprint:true,defender:v(11.9,0.25)})
+  assert.equal(duel.hits[0].id,'back')
+  assert.ok(duel.lost>0)
+})

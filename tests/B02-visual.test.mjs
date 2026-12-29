@@ -284,3 +284,217 @@ test('replay history evicts old poses independently and resets across periods an
     sameOrientation(q, live)
   }
 })
+
+test('C01 fractional time advances once and waits for the displayed strike', t => {
+  const visual = createBallVisual(T, { quality: 'low' })
+  t.after(visual.dispose)
+  const q = visual.root.quaternion
+  visual.update(frame(10, vec(0, 0, -12)), DT)
+  const newer = frame(15, vec(20))
+  newer.lastTouch = { tick: 12, t: 0.5 }
+  const expected = new T.Quaternion()
+  const z = new T.Vector3(0, 0, 1)
+  const x = new T.Vector3(1, 0, 0)
+  for (const ballTick of [10.25, 10.25, 11.25, 11.5, 11.75, 12, 12]) {
+    visual.update(newer, 0.1, { ballTick })
+    expected.setFromAxisAngle(z, -12 * DT * (Math.min(11.5, ballTick) - 10))
+    expected.premultiply(new T.Quaternion().setFromAxisAngle(x, 20 * DT * Math.max(0, ballTick - 11.5)))
+    sameOrientation(q, expected)
+  }
+  // Even the integer 12 above is a delayed sample, not a confirmed C16 frame.
+  visual.update(frame(12, vec(0, 3)), DT, { replay: true, ballTick: 12 })
+  sameOrientation(q, new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), 6 * DT))
+  visual.update(newer, 0.2, { ballTick: 12 })
+  sameOrientation(q, expected)
+  visual.update(newer, 0, { ballTick: 15 })
+  expected.premultiply(new T.Quaternion().setFromAxisAngle(x, 60 * DT))
+  sameOrientation(q, expected)
+})
+
+test('C16 panels ignore the live render cadence when a missing packet lets C01 catch up', async () => {
+  const { samples } = await import('../contracts/samples.mjs')
+  const { stepBall } = await import('../ball/index.mjs')
+  const { createSync, encodeSnapshot } = await import('../sync/index.mjs')
+  const { createReplay } = await import('../replay/index.mjs')
+
+  function play(frames, fps) {
+    let now = 0
+    const options = { seat: 0, send: assert.fail, now: () => now }
+    const sync = createSync(options)
+    const replay = createReplay(options)
+    const visual = createBallVisual(T, { quality: 'low' })
+    try {
+      let render = 0, shown
+      const timing = {}
+      for (const s of frames) {
+        const arrival = (s.tick - 600) * 1000 / 60
+        while (fps && render * 1000 / fps < arrival && render * 60 / fps <= 9) {
+          now = render++ * 1000 / fps
+          shown = sync.sample(now, timing)
+          visual.update(shown, 1 / fps, timing)
+        }
+        now = arrival
+        replay.record(s)
+        if (s.phase === 'live') assert.ok(sync.receive(encodeSnapshot(s, null, 0, now)))
+      }
+      const live = visual.root.quaternion.clone()
+      const poses = [0, 50, 150, 50].map(ms => {
+        const s = replay.sample(ms)
+        visual.update(s, DT, { replay: true, ballTick: s.tick })
+        return visual.root.quaternion.clone()
+      })
+      assert.deepEqual(poses[1], poses[3])
+      if (shown) {
+        visual.update(shown, 0, timing)
+        assert.ok(visual.root.quaternion.equals(live))
+      }
+      return poses
+    } finally {
+      visual.dispose()
+      replay.dispose()
+      sync.dispose()
+    }
+  }
+
+  for (const [pos, vel] of [[vec(0, 0.21), vec(17, -4)], [vec(0, 1.3), vec(24, -1)],
+    [vec(51.53, 1, 3.72), vec(20, 1)], [vec(53.6, 1), vec(20, 1)]]) {
+    const { live: s } = samples()
+    s.ball = { pos, vel, spin: vec(0, 0, 40), heldBy: null }
+    const frames = [structuredClone(s)]
+    while (s.tick < 612) {
+      s.tick++
+      stepBall(s, { dt: DT, contacts: [], touches: [], emit(type, data) {
+        s.events.push({ id: s.matchId + ':' + s.tick, tick: s.tick, type, ...data })
+      } })
+      // No 606 packet. Live samples reach 603 before 609 arrives.
+      if (s.tick === 603 || s.tick === 609) frames.push(structuredClone(s))
+    }
+    frames.push({ ...s, phase: 'goal', score: [1, 0] })
+    const expected = play(frames, 0) // Confirmed C16 snapshots only.
+    for (const fps of [30, 60, 120]) {
+      play(frames, fps).forEach((q, i) => sameOrientation(q, expected[i]))
+    }
+  }
+})
+
+test('a first C16 draw at 604.5 keeps 603, 606, seeks and live resumption exact', async t => {
+  const { predictFlight } = await import('../ball/index.mjs')
+  const visual = createBallVisual(T, { quality: 'low' })
+  const control = createBallVisual(T, { quality: 'low' })
+  t.after(visual.dispose)
+  t.after(control.dispose)
+  const start = frame(600, vec(0, 0, 40), vec(0, 0.21))
+  start.ball.vel = vec(17, -4)
+  const at = tick => ({ ...start, tick, ball: predictFlight(start.ball, (tick - 600) * DT) })
+  const replay = { replay: true }
+  const confirmed = new Map()
+  for (const v of [visual, control]) v.update(start, DT)
+  for (const tick of [600, 603, 606]) {
+    control.update(at(tick), DT, replay)
+    confirmed.set(tick, control.root.quaternion.clone())
+  }
+  visual.update(start, DT, replay)
+  const a = at(603)
+  const options = { ...replay, ballTick: 604.5, ballView: predictFlight(a.ball, 1.5 * DT) }
+  const before = structuredClone([a, options])
+  const { position, quaternion } = visual.root
+  for (const dt of [0.1, 0, DT]) {
+    visual.update(a, dt, options)
+    assert.ok(position.equals(options.ballView.pos))
+    const turn = new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 0, 1), options.ballView.spin.z * 1.5 * DT)
+    sameOrientation(quaternion, turn.multiply(confirmed.get(603)))
+  }
+  assert.deepEqual([a, options], before)
+  for (const tick of [603, 606, 600, 606, 603]) {
+    const s = at(tick)
+    visual.update(s, DT, { ...replay, ballTick: tick })
+    assert.ok(position.equals(s.ball.pos))
+    assert.ok(quaternion.equals(confirmed.get(tick)))
+  }
+  for (const ballTick of [undefined, NaN, Infinity, 602, 603]) {
+    visual.update(a, DT, { ...options, ballTick })
+    assert.ok(position.equals(a.ball.pos))
+    assert.ok(quaternion.equals(confirmed.get(603)))
+  }
+  visual.update(a, DT, options)
+  visual.update(a, DT, { ...replay, ballTick: 604.5 })
+  assert.ok(position.equals(a.ball.pos))
+  assert.ok(quaternion.equals(confirmed.get(603)))
+  visual.update(a, DT, options)
+  visual.update(at(609), DT, { ...options, replay: false, ballTick: 609 })
+  control.update(at(609), DT)
+  assert.ok(quaternion.equals(control.root.quaternion))
+  assert.ok(position.equals(control.root.position))
+})
+
+test('detached C16 poses follow high spin and turf reversal up to the confirmed endpoint', async t => {
+  const { predictFlight, stepBall } = await import('../ball/index.mjs')
+  const visual = createBallVisual(T, { quality: 'low' })
+  t.after(visual.dispose)
+  const { position, quaternion } = visual.root
+  for (const bounce of [false, true]) {
+    const s = frame(600, bounce ? vec(0, 0, 20) : vec(30, 120, -60), vec(0, bounce ? 0.21 : 2))
+    s.matchId = bounce ? 'bounce' : 'spin'
+    s.ball.vel = vec(12, -4)
+    const end = structuredClone(s)
+    let impact
+    for (let i = 0; i < 3; i++) {
+      const ctx = { dt: DT, contacts: [] }
+      end.tick++
+      stepBall(end, ctx)
+      const hit = ctx.path.find(p => p.pos.y === pitch.ballRadius)
+      if (hit) impact = (i + hit.t) * DT
+    }
+    if (bounce) assert.ok(impact > DT && impact < 2 * DT && end.ball.spin.z < 0)
+    const axis = new T.Vector3().copy(s.ball.spin).normalize()
+    for (const offset of [2.5, 0.5, 1, 2, 0.5, 3 - 1e-8]) {
+      const seconds = offset * DT
+      const ballView = predictFlight(s.ball, seconds)
+      visual.update(s, DT, { replay: true, ballView, ballTick: s.tick + offset })
+      assert.ok(position.equals(ballView.pos))
+      const angle = bounce && seconds > impact
+        ? s.ball.spin.z * impact + ballView.spin.z * (seconds - impact)
+        : new T.Vector3().copy(ballView.spin).length() * seconds
+      const expected = new T.Quaternion().setFromAxisAngle(axis, angle)
+      assert.ok(quaternion.angleTo(expected) < 0.005)
+    }
+    const prior = quaternion.clone()
+    visual.update(end, DT, { replay: true, ballTick: end.tick })
+    sameOrientation(prior, quaternion)
+    assert.ok(position.equals(end.ball.pos))
+  }
+})
+
+test('panels switch from incoming backspin to forward rotation at the swept turf impact', async t => {
+  const { stepBall, predictFlight } = await import('../ball/index.mjs')
+  const s = frame(0, vec(0, 0, 20), vec(0, 0.21))
+  s.ball.vel = vec(12, -4)
+  const initial = structuredClone(s.ball)
+  const visual = createBallVisual(T, { quality: 'low' })
+  t.after(visual.dispose)
+  visual.update(s, DT)
+  const axis = new T.Vector3(0, 0, 1)
+  let impact
+  for (let tick = 1; tick <= 3; tick++) {
+    const ctx = { dt: DT, contacts: [] }
+    s.tick = tick
+    stepBall(s, ctx)
+    const hit = ctx.path.find(p => p.pos.y === pitch.ballRadius)
+    if (hit) impact = (tick - 1 + hit.t) * DT
+  }
+  assert.ok(impact > DT && impact < 2 * DT && s.ball.spin.z < 0)
+  const angle = 20 * impact + s.ball.spin.z * (3 * DT - impact)
+  const expected = new T.Quaternion().setFromAxisAngle(axis, angle)
+  visual.update(s, 0.1, { ballTick: 3 })
+  assert.ok(visual.root.quaternion.angleTo(expected) < 0.005)
+  for (const fps of [30, 60, 120]) {
+    visual.update({ ...frame(0), ball: initial }, 0)
+    for (let tick = 60 / fps; tick < 3; tick += 60 / fps) {
+      const ball = predictFlight(initial, tick * DT)
+      visual.update({ ...s, ball }, 1 / fps, { ballTick: tick })
+      assert.equal(visual.root.position.y, ball.pos.y)
+    }
+    visual.update(s, 1 / fps, { ballTick: 3 })
+    assert.ok(visual.root.quaternion.angleTo(expected) < 0.005)
+  }
+})

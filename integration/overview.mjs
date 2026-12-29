@@ -32,7 +32,7 @@ export function createOverview(canvas) {
     ctx.lineWidth = .14
     ctx.stroke()
   }
-  function draw(s) {
+  function draw(s,_dt,_seat,replay,ballTick,_direct,_players,ballView) {
     const kits = chooseKits(...s.clubs.map(id => clubs.find(c => c.id === id)))
     ctx.fillStyle = '#0c2524'
     ctx.fillRect(-innerWidth/scale,-innerHeight/scale,2*innerWidth/scale,2*innerHeight/scale)
@@ -55,7 +55,7 @@ export function createOverview(canvas) {
       ctx.fillStyle = kit.secondary
       ctx.fillText(p.number,p.pos.x,p.pos.z+.4)
     }
-    const {x,y,z} = s.ball.pos
+    const {x,y,z} = replay && ballView && Number.isFinite(ballTick) && ballTick>s.tick ? ballView.pos : s.ball.pos
     dot(x,z,.44,'#12251c','#17361e')
     dot(x,z-y*.55,.51,'#ffffff','#17232f')
   }

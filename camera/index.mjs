@@ -83,7 +83,7 @@ function composition(s, seat, x, z, vx, vz, steady) {
 export function createCamera(THREE, camera, options = {}) {
   const point = new THREE.Vector3()
   const pan = spring(), tilt = spring(), lift = spring()
-  const rail = spring(), lens = spring(), truck = spring()
+  const rail = spring(), lens = spring(), truck = spring(), farSide = spring()
   let height = 25, zoom = 1, speed = 1, steady = false
   let matchId, tick, anchorX, anchorZ, lastX, lastZ
   let vx = 0, vz = 0, disposed = false
@@ -165,11 +165,27 @@ export function createCamera(THREE, camera, options = {}) {
     const posts = Math.max(extent(goal, 2.44, -3.66), extent(goal, 0, 3.66), extent(goal, 2.44, 3.66))
     const goalWidth = steady ? shot.box / 0.84 : ramp(24, 33, distance) / 0.86
     const width = 1 + Math.max(0, z - 5) / 135
-    let target = Math.max(base * width,
+    // Establish the wide shot on cuts, then compensate for distance during
+    // sustained far-side buildup. Give switches and the penalty area priority.
+    const depth = farSide(cut ? 0 : ramp(1, 12, -anchorZ) * (1 - wide), 3, dt, cut)
+    const buildup = steady ? 0 : ramp(0.85, 1, zoom) * (1 - shot.box)
+    const tighten = 0.16 * depth * buildup * (1 - shot.switchPlay)
+    let target = Math.max(base * width * Math.max(1 - tighten, zoom / 1.35),
       goalWidth * posts, ahead / 0.72, ball / 0.75)
-    // Allow room beneath the boots of a possible switch outlet on the near flank.
     for (const p of s.players) {
-      if (p.red || p.pos.z < 15) continue
+      if (p.red) continue
+      // Frame short options from boots to head. Fade the margin outside
+      // passing range so crossing its boundary does not jerk the lens.
+      if (buildup && p.team === team) {
+        const d = Math.hypot(p.pos.x - b.x, p.pos.z - b.z)
+        if (d < 20) {
+          const weight = buildup * (1 - ramp(15, 20, d)) / 0.9
+          target = Math.max(target, weight * extent(p.pos.x, 0, p.pos.z),
+            weight * extent(p.pos.x, 1.8, p.pos.z))
+        }
+      }
+      // Allow room beneath the boots of a possible switch outlet on the near flank.
+      if (p.pos.z < 15) continue
       point.set(p.pos.x, 0, p.pos.z).applyMatrix4(camera.matrixWorldInverse)
       const lane = 1 - ramp(16, 24, Math.abs(p.pos.x - (x + offset)))
       target = Math.max(target, (1 - shot.box) * lane * point.y / point.z / 0.86)

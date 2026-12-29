@@ -265,3 +265,63 @@ test('only the current contact uses displayed ball time, including hidden replay
   assert.deepEqual(samples,[[1,22,end],[2,22,[[hit.playerId,.5]]],[3,22,[]],
     [4,22,[]],[5,22,[]],[5,22,end],[6,22,end]])
 })
+
+test('replay shows the bounce between confirmed frames without changing player poses or the live ball',{
+  skip:!url && 'Requires the loopback FIFOS_QA_URL',timeout:60000
+},async t=>{
+  const {page,errors}=await openScene(t)
+  const frames=await recordMatch()
+  const result=await page.evaluate(async frames=>{
+    const {createScene}=await import('/integration/scene.mjs')
+    const {createReplay}=await import('/replay/index.mjs')
+    const {predictFlight}=await import('/ball/index.mjs')
+    const {Vector3}=await import('three')
+    const replay=createReplay({seat:0,send(m){if(m.type!=='skip')throw Error('unexpected message')},predictFlight})
+    for(const frame of frames) replay.record(frame)
+    const timing={}
+    let draw
+    const view=createScene(document.createElement('canvas'),{quality:'low',onFrame({scene,models,ball}){
+      const shadow=scene.getObjectByName('Ball contact shadow')
+      const key=scene.getObjectByName('Harbour key').position
+      const lift=Math.max(0,ball.position.y-.11)
+      const error=Math.hypot(...['x','z'].map(k=>shadow.position[k]-ball.position[k]+key[k]/key.y*lift))
+      const points=[]
+      for(const {athlete} of models.values())for(const bone of Object.values(athlete.joints))
+        points.push(...bone.getWorldPosition(new Vector3()).toArray())
+      draw={points,error,pos:ball.position.toArray(),quaternion:ball.quaternion.toArray()}
+    }})
+    const live=frames.at(-1)
+    view.draw(live,1/60,0,false,live.tick)
+    const original=draw
+    const advance=view.advanceReplay
+    const time=t=>(t-33-Math.min(t-33,118)/2)*1000/60
+    function show(t){
+      const s=replay.sample(time(t),advance,timing)
+      const confirmed=JSON.stringify(s)
+      view.draw(s,1/60,0,true,timing.ballTick,false,undefined,timing.ballView)
+      if(JSON.stringify(s)!==confirmed)throw Error('modified confirmed frame')
+      const reference=predictFlight(s.ball,(t-s.tick)/60,s.settings.weather)
+      return {...draw,tick:s.tick,when:timing.ballTick,detached:!!timing.ballView,
+        gap:Math.hypot(...['x','y','z'].map((k,i)=>draw.pos[i]-reference.pos[k]))}
+    }
+    show(33)
+    const a=show(171),middle=show(172.5),repeat=show(172.5),b=show(174),seek=show(172.5),back=show(171),again=show(174)
+    const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+    replay.skip()
+    const exited=replay.sample(time(175),advance,timing)
+    view.draw(live,1/60,0,false,live.tick)
+    const answer={ticks:[a,middle,b].map(x=>[x.tick,x.when,x.detached]),poses:same(a.points,middle.points),
+      repeat:same(middle,repeat),seek:same(middle,seek)&&same(a,back)&&same(b,again),
+      spun:!same(middle.quaternion,a.quaternion),gap:middle.gap,shadow:middle.error,
+      clean:exited===null&&!timing.ballView&&timing.ballTick===undefined,
+      live:same(draw.pos,original.pos)&&same(draw.quaternion,original.quaternion)}
+    replay.dispose()
+    view.dispose()
+    return answer
+  },[...frames.values()].filter(s=>s.tick<=264))
+  assert.deepEqual(errors,[])
+  t.diagnostic(JSON.stringify(result))
+  assert.deepEqual(result.ticks,[[171,171,false],[171,172.5,true],[174,174,false]])
+  assert.ok(result.poses && result.repeat && result.seek && result.spun && result.clean && result.live)
+  assert.ok(result.gap<1e-8 && result.shadow<1e-8)
+})

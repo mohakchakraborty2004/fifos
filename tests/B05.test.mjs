@@ -3,11 +3,13 @@ import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import { WebSocket, WebSocketServer } from 'ws'
 import { createInput } from '../input/index.mjs'
+import { movePlayer } from '../movement/index.mjs'
 import { createHost } from '../host/index.mjs'
 import { createDirectory } from '../rooms/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
 import { clubs, rosterVersion } from '../roster/index.mjs'
 import { samples } from '../contracts/samples.mjs'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { createSync, encodeSnapshot } from '../sync/index.mjs'
 import { createMatch } from '../match/index.mjs'
 import * as integrated from '../integration/simulation.mjs'
@@ -1747,7 +1749,141 @@ test('seed 42: paired and steady delivery produce the same 120-tick away sprint'
   assert.equal(paired, steady)
 })
 
-test('carry has only movement and sprint, expires at six gaps or 100 ms and never acknowledges an action', t => {
+test('Ctrl+D+Up gives B03 identical movement and facing at 60, 30 and 20 Hz', t => {
+  let elapsed = 0
+  const { pair, loops, steps } = setup(t, { monotonicNow: () => elapsed })
+  function run(interval) {
+    const { a, load } = pair()
+    const matchId = load()
+    const initial = a.last('snapshot').state
+    const p = initial.players.find(player => player.id === initial.selected[0])
+    const target = new EventTarget()
+    const device = createInput({ target })
+    t.after(() => device.dispose())
+    for (const code of ['ControlLeft', 'KeyD', 'ArrowUp']) {
+      target.dispatchEvent(Object.assign(new Event('keydown'), { code }))
+    }
+    for (let tick = 1; tick <= 60; tick++) {
+      if ((tick - 1) % interval === 0) {
+        a.post('input', { command: device.sample({ matchId, tick, attacking: true }) })
+      }
+      loops.at(-1).advance(1 / 60)
+      const { inputs, carry } = steps.at(-1)
+      if (!inputs[0]) assert.equal(carry[0]?.playerId, p.id)
+      // Exercise the host's movement data without routing it to action planners.
+      movePlayer(p, inputs[0] ?? carry[0], { tick, dt: 1 / 60 })
+      elapsed += 1000 / 60
+    }
+    assert.equal(a.last('error'), undefined)
+    assert.equal(a.last('snapshot').ack, 60 / interval)
+    t.diagnostic(`${60 / interval} Hz yaw ${(Math.atan2(p.facing.z, p.facing.x) * 180 / Math.PI).toFixed(2)}°`)
+    return p
+  }
+  const steady = run(1)
+  assert.deepEqual(steady.facing, { x: 0, z: -1 })
+  assert.deepEqual(run(2), steady)
+  assert.deepEqual(run(3), steady)
+})
+
+test('only a held outfield shield carries aim, including a stationary turn', t => {
+  const { pair, loops, steps } = setup(t, { monotonicNow: () => 0 })
+  const { a, b, load } = pair()
+  const matchId = load()
+  const cmd = controls(matchId)
+  const aim = { x: 0, z: -1 }, move = { x: 1, z: 0 }
+  const game = a.last('snapshot').state
+  const playerId = game.selected[0]
+  function gap(msg) {
+    a.post('input', msg)
+    loops[0].advance(2 / 60)
+    assert.deepEqual(steps.at(-1).inputs, [null, null])
+    return steps.at(-1).carry[0]
+  }
+  const still = gap(cmd('none', 'hold', 0, { shield: true, aim }))
+  assert.deepEqual(still, { playerId, move: { x: 0, z: 0 }, sprint: false, shield: true, aim })
+  still.aim.z = 1
+  loops[0].advance(1 / 60)
+  assert.deepEqual(steps.at(-1).carry[0].aim, aim)
+  assert.equal(gap(cmd('none', 'hold', 0, { aim, shield: false })), null)
+  assert.equal(gap(cmd('none', 'hold', 0, { aim: { x: 0, z: 0 }, shield: true })), null)
+  for (const [action, edge] of [['none', 'release'], ['pass', 'hold'], ['shot', 'release'], ['tackle', 'press']]) {
+    assert.deepEqual(gap(cmd(action, edge, 0, { shield: true, move, aim })), { playerId, move, sprint: false })
+  }
+  const keeper = game.players.find(p => p.team === 0 && p.position === 'GK')
+  steps.at(-1).state.selected[0] = keeper.id
+  assert.deepEqual(gap(cmd('none', 'hold', 0, { shield: true, aim, move })),
+    { playerId: keeper.id, move, sprint: false })
+  assert.ok(!a.last('error') && !b.last('error'))
+})
+
+for (const team of [0, 1]) {
+  test(`a stand-in keeper on team ${team} receives fresh controls but no shield or aim in gaps`, t => {
+    let elapsed = 0
+    const { pair, loops, steps, simulation } = setup(t, { monotonicNow: () => elapsed })
+    simulation.create = config => {
+      const s = integrated.create({ ...config, seed: 42 })
+      Object.assign(s, { phase: 'live', restart: null, possession: team })
+      const keeper = effectiveKeeper(s, team)
+      keeper.red = true
+      s.personnel[team].dismissed.push(keeper.id)
+      const standIn = effectiveKeeper(s, team)
+      standIn.pos = { x: -45 * s.attack[team], z: 0 }
+      s.selected[team] = s.ball.heldBy = standIn.id
+      s.ball.pos = { ...standIn.pos, y: 1.1 }
+      return s
+    }
+    simulation.step = (state, inputs, connected, carry) => {
+      steps.push({ inputs, carry })
+      integrated.step(state, inputs, connected, carry)
+    }
+    const { a, b, load } = pair()
+    const matchId = load()
+    const peer = [a, b][team]
+    const playerId = team ? 'VGR-blu' : 'CBA-dem'
+    const target = new EventTarget()
+    const device = createInput({ target })
+    t.after(() => device.dispose())
+    for (const code of ['ControlLeft', team ? 'KeyA' : 'KeyD', 'ArrowUp']) {
+      target.dispatchEvent(Object.assign(new Event('keydown'), { code }))
+    }
+    for (let tick = 1; tick <= 6; tick += 2) {
+      const command = device.sample({ matchId, tick, attacking: true })
+      assert.equal(command.shield, true)
+      peer.post('input', { command })
+      loops[0].advance(2 / 60)
+      elapsed += 2000 / 60
+      assert.deepEqual(steps.at(-2).inputs[team], command)
+      assert.equal(steps.at(-1).inputs[team], null)
+      assert.deepEqual(steps.at(-1).carry[team], { playerId, move: command.move, sprint: false })
+    }
+    assert.equal(peer.last('delta').ack, 3)
+  })
+}
+
+test('becoming keeper retires cached stance even if the same player returns to the outfield', t => {
+  const { pair, loops, steps } = setup(t, { monotonicNow: () => 0 })
+  const { a, b, load } = pair()
+  const matchId = load()
+  const advance = () => loops[0].advance(1 / 60)
+  advance()
+  const s = steps[0].state
+  const keepers = [effectiveKeeper(s, 0), effectiveKeeper(s, 1)]
+  s.selected = [0, 1].map(side => s.players.find(p => p.team === side && p.position === 'DF').id)
+  const move = { x: 1, z: 0 }
+  const stance = { shield: true, aim: { x: 0, z: -1 } }
+  a.post('input', controls(matchId)('none', 'hold', 0, { ...stance, move, sprint: true }))
+  b.post('input', controls(matchId)('none', 'hold', 0, stance))
+  advance()
+  advance()
+  assert.ok(steps.at(-1).carry.every(c => c?.shield))
+  for (const red of [true, false]) {
+    for (const keeper of keepers) keeper.red = red
+    advance()
+    assert.deepEqual(steps.at(-1).carry, [{ playerId: s.selected[0], move, sprint: true }, null])
+  }
+})
+
+test('carry expires at six gaps or 100 ms and never acknowledges an action', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
   const { pair, loops, steps } = setup(t, { monotonicNow: Date.now })
   const { a, b, load } = pair()
@@ -1776,14 +1912,15 @@ test('carry has only movement and sprint, expires at six gaps or 100 ms and neve
 
   // A delayed but legal sample starts its window at consumption. Rejected
   // retries and gap ticks cannot extend the window.
-  const delayed = input(matchId, { seq: 6, tick: 2, action: 'none', edge: 'hold', held: 0, move, sprint: true })
+  const aim = { x: 0, z: 1 }
+  const delayed = input(matchId, { seq: 6, tick: 2, action: 'none', edge: 'hold', held: 0, move, sprint: true, shield: true, aim })
   a.post('input', delayed)
   t.mock.timers.tick(150)
   advance(1)
   t.mock.timers.tick(99)
   assert.equal(a.post('input', delayed).code, 'STALE_SEQ')
   advance(1)
-  assert.deepEqual(steps.at(-1).carry[0], { playerId: home, move, sprint: true })
+  assert.deepEqual(steps.at(-1).carry[0], { playerId: home, move, sprint: true, shield: true, aim })
   t.mock.timers.tick(1)
   advance(2)
   assert.deepEqual(steps.at(-1).carry, [null, null])
@@ -1809,7 +1946,7 @@ test('a change of player, possession, holder, last-touch team, restart or period
       previous = Object.fromEntries(Object.keys(change).map(key => [key, s[key]]))
       Object.assign(s, change)
     }
-    a.post('input', cmd('none', 'hold', 0, { move: { x: 1, z: 0 } }))
+    a.post('input', cmd('none', 'hold', 0, { move: { x: 1, z: 0 }, shield: true }))
     tick()
     simulation.step = step
     tick()
@@ -1824,7 +1961,7 @@ test('neutral, pause and immediate reconnect each retire movement before another
   const { pair, loops, steps, connect } = setup(t)
   const { a, b, load } = pair()
   const cmd = controls(load())
-  const run = () => a.post('input', cmd('none', 'hold', 0, { move: { x: 1, z: 0 }, sprint: true }))
+  const run = () => a.post('input', cmd('none', 'hold', 0, { move: { x: 1, z: 0 }, sprint: true, shield: true }))
   const tick = () => loops[0].advance(1 / 60)
   run()
   tick()

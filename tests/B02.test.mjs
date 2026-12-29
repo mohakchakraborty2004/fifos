@@ -595,3 +595,350 @@ test('C12 restarts keep their planned velocity and spin, with measurable in- and
   assert.ok(straight.x - inside.x > 1 && outside.x - straight.x > 1)
   t.diagnostic(`corner x at 1 s = ${[inside, straight, outside].map(p => p.x.toFixed(3)).join(', ')} m`)
 })
+
+// Sample at the solver's actual path points, including fractional impacts.
+// Heights are measured under the ball. Roll includes the zero-speed limit.
+function measure(s, contacts = []) {
+  const start = { ...s.ball.pos }
+  const peaks = [], hits = []
+  let peak = 0, roll, range, firstSpin
+  for (let i = 0; i < 360; i++) {
+    const { path } = tick(s, i ? [] : contacts)
+    const { pos, vel, spin } = s.ball
+    for (const point of path.slice(1)) {
+      if (point.pos.y === r && peak > 0) {
+        hits.push((i + point.t) * dt)
+        peaks.push(peak)
+        peak = 0
+        firstSpin ??= spin.z
+      }
+      peak = Math.max(peak, point.pos.y - r)
+    }
+    if (pos.y === r && vel.y === 0 && Math.hypot(vel.x + r * spin.z, vel.z - r * spin.x) < 1e-8) {
+      roll ??= (i + 1) * dt
+    }
+    if (i === 179) range = Math.hypot(pos.x - start.x, pos.z - start.z)
+  }
+  return { hits, peaks: peaks.slice(1), roll, range, firstSpin }
+}
+
+test('two metre drop rebounds in the pitch reference range, decays and settles without chatter', t => {
+  for (const weather of ['dry', 'wet']) {
+    const s = state(v(0, 2 + r), v(), v(), weather)
+    const { hits, peaks, roll } = measure(s)
+    near(hits[0], 0.6428, 0.0001)
+    assert.ok(peaks[0] >= 0.60 && peaks[0] <= 1)
+    near(peaks[0], weather === 'dry' ? 0.77 : 0.61, 0.02)
+    near(peaks[1], weather === 'dry' ? 0.33 : 0.23, 0.02)
+    for (let i = 1; i < peaks.length; i++) {
+      assert.ok(peaks[i] < peaks[i - 1] / 2)
+      assert.ok(hits[i + 1] - hits[i] < hits[i] - hits[i - 1])
+    }
+    assert.ok(roll < 3 && roll >= hits.at(-1) && roll - hits.at(-1) < dt)
+    assert.deepEqual(s.ball.pos, v(0, r))
+    assert.equal(norm(s.ball.vel) + norm(s.ball.spin), 0)
+    assert.deepEqual(s.events, [])
+    t.diagnostic(JSON.stringify({ weather, peaks, hits, roll }))
+  }
+})
+
+test('C01 20 Hz endpoints and fractional samples preserve the impact and remaining flight', () => {
+  for (const weather of ['dry', 'rain']) for (const sign of [-1, 1]) {
+    for (const [y, vx, vy, wz, impact] of [[0.21, 17, -4, 40, 1.469657], [0.125, 22, -0.7, -15, 1.126073]]) {
+      const s = state(v(0, y), v(sign * vx, vy), v(0, 0, sign * wz), weather)
+      const initial = structuredClone(s.ball)
+      tick(s)
+      const path = tick(s).path
+      const floor = path.filter(q => q.pos.y === r)
+      assert.equal(floor.length, 1)
+      near(1 + floor[0].t, impact, 1e-6)
+      const at = predictFlight(initial, (1 + floor[0].t) * dt, weather)
+      near(at.pos.y, r, 1e-7)
+      near(at.pos.x, floor[0].pos.x, 1e-6)
+      assert.ok(s.ball.pos.y > r && s.ball.vel.y > 0)
+      tick(s)
+      const predicted = predictFlight(initial, 3 * dt, weather)
+      for (const key of ['pos', 'vel', 'spin']) assert.deepEqual(predicted[key], s.ball[key])
+    }
+  }
+})
+
+test('turf responds to normal loading and contact slip, including overspin and backspin', () => {
+  for (const weather of ['dry', 'wet']) {
+    const impact = (vx, down, spin) => predictFlight(
+      state(v(0, r), v(vx, -down), v(0, 0, spin), weather).ball, 1e-6, weather)
+    const soft = impact(0, 3, 0), hard = impact(0, 12, 0)
+    assert.ok(hard.vel.y > soft.vel.y && hard.vel.y / 12 < soft.vel.y / 3)
+    const roll = impact(10, 4, -10 / r)
+    const top = impact(10, 4, -15 / r)
+    const back = impact(10, 4, 5 / r)
+    assert.ok(top.vel.x > roll.vel.x && roll.vel.x > back.vel.x)
+    assert.ok(roll.vel.y > top.vel.y && top.vel.y > back.vel.y)
+    assert.ok(top.spin.z > -15 / r && back.spin.z < 5 / r)
+    near(roll.vel.x + r * roll.spin.z, 0, 1e-5)
+    assert.equal(impact(8, 0.25, 0).vel.y, 0)
+  }
+})
+
+test('C04 deliveries separate grounded passes, grazing skids, dipping drives and lofts', t => {
+  for (const action of ['pass', 'driven', 'power', 'loft']) {
+    const flights = ['dry', 'wet'].map(weather => {
+      const { live: s, command } = samples()
+      const p = s.players.find(q => q.id === 'CBA-sar')
+      p.pos = { x: -0.55, z: 0 }
+      p.facing = { x: 1, z: 0 }
+      s.players = [p]
+      s.settings.weather = weather
+      s.ball = state().ball
+      const commands = { [p.id]: { ...command, action, aim: p.facing, held: 0.7, assist: 0 } }
+      const contacts = []
+      planStrikes(s, { dt, clubs, commands, contacts })
+      const flight = measure(s, contacts)
+      assert.equal(s.events.filter(e => e.type === 'kick').length, 1)
+      assert.ok(flight.roll <= 6)
+      t.diagnostic(JSON.stringify({ action, weather, ...flight }))
+      return flight
+    })
+    const [dry, wet] = flights
+    assert.ok(wet.range > dry.range)
+    if (action === 'pass') {
+      assert.ok(flights.every(f => !f.hits.length))
+      continue
+    }
+    near(dry.hits[0], wet.hits[0])
+    assert.ok(dry.peaks[0] > wet.peaks[0] && wet.peaks[0] > 0)
+    assert.ok(dry.firstSpin < 0 && wet.firstSpin < 0)
+    if (action === 'driven') assert.ok(dry.peaks[0] < 0.02 && dry.roll < wet.roll)
+    if (action === 'power') assert.ok(dry.peaks[0] > 0.08 && dry.peaks[0] < 0.3)
+    if (action === 'loft') assert.ok(dry.peaks[0] > 1 && wet.peaks[0] > 0.7)
+  }
+})
+
+test('oblique post and crossbar impacts exchange spin without adding energy at either end', t => {
+  for (const part of ['post', 'bar']) for (const sign of [-1, 1]) {
+    const rebound = spin => {
+      const s = state(v(52 * sign, part === 'post' ? 1 : barY, part === 'post' ? postZ : 0),
+        v(25 * sign, -1, 3), v(0, 20 * sign, spin * sign))
+      const energy = b => norm(b.vel) ** 2 / 2 + r ** 2 * norm(b.spin) ** 2 / 3 + 9.81 * b.pos.y
+      const initial = energy(s.ball)
+      tick(s)
+      const [hit] = s.events
+      assert.equal(s.events.length, 1)
+      assert.equal(hit.part, part)
+      assert.ok(hit.t > 0.6 && hit.t < 0.7 && s.ball.vel.x * sign < 0)
+      assert.ok(energy(s.ball) < initial)
+      return s.ball
+    }
+    const back = rebound(25), top = rebound(-25)
+    assert.ok(top.vel.y > back.vel.y)
+    t.diagnostic(JSON.stringify({ part, sign, vel: back.vel, spin: back.spin }))
+  }
+})
+
+test('a live C08 parry remains loose and bounces on its subsequent turf contact', async t => {
+  const { playCurvedShot } = await import('../sim-qa/opening.mjs')
+  let loose
+  await playCurvedShot(42, (_, s) => {
+    if (s.lastTouch?.kind === 'parry' && s.lastTouch.tick === s.tick) {
+      loose = structuredClone(s.ball)
+    }
+  })
+  assert.equal(loose.heldBy, null)
+  assert.ok(loose.vel.y > 0)
+  for (const weather of ['dry', 'wet']) {
+    const s = state(undefined, undefined, undefined, weather)
+    s.ball = structuredClone(loose)
+    const flight = measure(s)
+    assert.ok(flight.hits[0] > 0.2 && flight.hits[0] < 0.6)
+    assert.ok(flight.peaks[0] > 0.05 && flight.peaks[0] < 0.25)
+    assert.ok(flight.firstSpin > 0 && flight.range > 5)
+    assert.deepEqual(s.events, [])
+    t.diagnostic(JSON.stringify({ weather, ...flight }))
+  }
+})
+
+const separation = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+const chest = p => v(p.pos.x + 0.36 * p.facing.x, 1.1, p.pos.z + 0.36 * p.facing.z)
+
+test('live low, high and diving catches gather from the confirmed centre and survive a replay', async t => {
+  const { matchFactory } = await import('../sim-qa/match.mjs')
+  const { place, launch, xy } = await import('../sim-qa/support.mjs')
+  const { step } = await import('../integration/simulation.mjs')
+  const make = await matchFactory(20260064)
+  for (const [weather, action, x, z, held] of [
+    ['dry', 'shot', 25, 0.3, 0.3], ['rain', 'chip', 35, 0.85, 0.3],
+    ['dry', 'chip', 35, 1.5, 0.45], ['dry', 'placed', 35, 2.7, 0.45],
+    ['dry', 'loft', 40, 2.7, 0.15]
+  ]) {
+    const { s, tick: advance } = make({ weather })
+    const keeper = place(s.players.find(p => p.id === 'VGR-ave'), 51, 0)
+    const shooter = place(s.players.find(p => p.id === 'CBA-orl'), x, 0)
+    s.selected[0] = shooter.id
+    launch(s, v(x + 0.55, r, 0.13))
+    advance({ action, edge: 'release', held, aim: xy(1, z / (51 - x)) })
+    while (!s.ball.heldBy && s.tick < 150 && s.phase === 'live') advance()
+    assert.equal(s.ball.heldBy, keeper.id)
+    const caught = structuredClone(s.lastTouch)
+    assert.equal(caught.kind, 'catch')
+    assert.deepEqual(s.ball.pos, caught.pos)
+    const start = caught.tick - 1 + caught.t
+    near(s.discipline.control.start, start)
+    const high = action === 'loft' || action === 'chip' && weather === 'dry'
+    assert.ok(high ? caught.pos.y > 1.7 : caught.pos.y < 0.9)
+    if (action === 'placed' || action === 'loft') {
+      assert.equal(keeper.keeper.mode, 'dive')
+      assert.ok(Math.abs(keeper.vel.z) > 1)
+    }
+
+    const initialGap = separation(caught.pos, chest(keeper))
+    let settled, peak = 0, replay
+    for (let i = 1; i <= 25; i++) {
+      const prev = { ...s.ball.pos }
+      const feet = { ...keeper.pos }
+      advance()
+      assert.deepEqual(keeper.keeper.feet, feet)
+      const carried = v(prev.x + keeper.pos.x - feet.x, prev.y, prev.z + keeper.pos.z - feet.z)
+      assert.ok(separation(s.ball.pos, carried) <= 7.5 * dt + 1e-9)
+      if (i === 2) {
+        // Release from the current hand position, even before full retraction.
+        replay = JSON.parse(JSON.stringify(s))
+        const early = structuredClone(s)
+        step(early, [null, { ...samples().command, matchId: early.matchId,
+          action: 'pass', edge: 'release', aim: xy(-1) }])
+        assert.equal(early.ball.heldBy, null)
+        assert.equal(early.lastTouch.kind, 'throw')
+        assert.deepEqual(early.lastTouch.pos, s.ball.pos)
+        assert.equal(early.lastTouch.t, 0)
+        assert.equal(early.discipline.control, null)
+      } else if (replay) {
+        step(replay)
+        assert.deepEqual(replay.ball, s.ball)
+      }
+      peak = Math.max(peak, separation(s.ball.pos, prev))
+      const target = chest(keeper)
+      const gap = separation(s.ball.pos, target)
+      if (gap === 0) settled ??= i
+      if (settled) assert.deepEqual(s.ball.pos, target)
+      assert.equal(s.ball.heldBy, keeper.id)
+      assert.equal(norm(s.ball.vel) + norm(s.ball.spin), 0)
+      assert.deepEqual(s.lastTouch, caught)
+      near(keeper.keeper.held, i * dt)
+      near(s.discipline.control.start, start)
+    }
+    assert.ok(peak <= 12 * dt + 1e-9)
+    assert.ok(settled > 1 && settled < 25)
+    assert.equal(s.events.filter(e => e.type === 'save').length, 1)
+    t.diagnostic(JSON.stringify({ weather, action, tick: caught.tick, initialGap, peak, settled }))
+  }
+})
+
+function heldState(sign, pos) {
+  const s = state(pos)
+  const keeper = { id: 'gk', team: sign > 0 ? 1 : 0, position: 'GK',
+    pos: { x: 51 * sign, z: 0 }, facing: { x: -sign, z: 0 } }
+  s.phase = 'live'
+  s.players = [keeper]
+  s.ball.heldBy = keeper.id
+  s.lastTouch = { playerId: keeper.id, team: keeper.team, kind: 'catch',
+    pos: { ...pos }, tick: 0, t: 0.7, deliberate: false, save: true }
+  return s
+}
+
+test('held steps are bounded during cuts, preserve pauses and resume exact carry', () => {
+  for (const sign of [-1, 1]) {
+    const s = heldState(sign, v(50.4 * sign, r))
+    const [keeper] = s.players
+    const saved = structuredClone(s.ball)
+    s.tick++
+    stepBall(s, { dt: 0, contacts: [] })
+    assert.deepEqual(s.ball, saved)
+    for (let i = 0; i < 10; i++) {
+      const prev = s.ball.pos
+      const gap = separation(prev, chest(keeper))
+      const ctx = tick(s)
+      near(separation(s.ball.pos, prev), Math.min(7.5 * dt, gap))
+      assert.equal(ctx.touches.length, 0)
+    }
+    assert.deepEqual(s.ball.pos, chest(keeper))
+    keeper.facing.x *= -1
+    keeper.keeper = { feet: { ...keeper.pos } }
+    keeper.pos.x += 0.15 * sign
+    const before = s.ball.pos
+    tick(s)
+    near(separation(s.ball.pos, before), 12 * dt)
+    for (let i = 0; i < 14; i++) {
+      keeper.keeper.feet = { ...keeper.pos }
+      keeper.pos.z += 0.15
+      tick(s)
+    }
+    assert.deepEqual(s.ball.pos, chest(keeper))
+    assert.deepEqual(s.events, [])
+    // Legacy holds lacking a matching confirmed touch use ordinary carry.
+    s.lastTouch = null
+    keeper.facing.x *= -1
+    tick(s)
+    assert.deepEqual(s.ball.pos, chest(keeper))
+  }
+})
+
+test('secure gather respects the posts and bar and exposes actual whole-ball exits to C11', async () => {
+  const { decide } = await import('../referee/index.mjs')
+  for (const sign of [-1, 1]) {
+    for (const [y, z] of [[0.35, postZ], [0.35, -postZ], [barY, 0]]) {
+      const s = heldState(sign, v(52.26 * sign, y, z))
+      const [keeper] = s.players
+      keeper.pos = { x: 52.4 * sign, z }
+      keeper.facing.x = sign
+      const ctx = tick(s)
+      assert.ok(ctx.path.some(q => q.t > 0 && q.t < 1))
+      for (const q of ctx.path) {
+        const d = Math.hypot(q.pos.x - frameX * sign, z ? q.pos.z - z : q.pos.y - barY)
+        assert.ok(d >= 0.17 - 1e-9)
+      }
+      assert.equal(s.ball.heldBy, keeper.id)
+      assert.deepEqual(s.events, [])
+      assert.equal(decide(s, ctx), null)
+    }
+    const s = heldState(sign, v(52.40 * sign, 1.1))
+    s.players[0].pos.x = 52.4 * sign
+    s.players[0].facing.x = sign
+    assert.equal(decide(s, tick(s)), null)
+    const ctx = tick(s)
+    const decision = decide(s, ctx)
+    assert.equal(decision.type, 'goal')
+    near(decision.pos.x, sign * 52.61)
+    assert.ok(decision.t > 0 && decision.t < 1)
+    assert.deepEqual(s.score, [0, 0])
+  }
+})
+
+test('C10 measures control from the fractional catch through the gather', async () => {
+  const { evaluateFouls } = await import('../discipline/index.mjs')
+  const s = heldState(1, v(50.4, r))
+  s.ball.heldBy = s.lastTouch = null
+  const glove = contact({ kind: 'catch', playerId: 'gk', team: 1, pos: { ...s.ball.pos },
+    impulse: undefined, t: 0.25, save: true })
+  const advance = contacts => evaluateFouls(s, { ...tick(s, contacts), evidence: [] })
+  assert.equal(advance([glove]), null)
+  for (let i = 1; i < 480; i++) {
+    assert.equal(advance([]), null)
+    near(s.discipline.control.start, 0.25)
+    if (i === 180) assert.equal(s.discipline.countdown.seconds, 5)
+  }
+  const ruling = advance([])
+  assert.equal(ruling.reason, 'keeper delay')
+  near(ruling.t, 0.25)
+  assert.equal(s.events.length, 1)
+})
+
+test('gather distance uses elapsed simulation seconds across step sizes', () => {
+  for (const hz of [30, 60, 120]) {
+    const s = heldState(-1, v(-50.4, r))
+    const initial = { ...s.ball.pos }
+    for (let i = 0; i < hz / 10; i++) {
+      s.tick++
+      stepBall(s, { dt: 1 / hz, contacts: [] })
+    }
+    near(separation(initial, s.ball.pos), 0.75)
+  }
+})

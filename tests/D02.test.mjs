@@ -5,6 +5,201 @@ import {listCases,runCase} from '../sim-qa/index.mjs'
 
 const simulation = new URL('../integration/simulation.mjs',import.meta.url)
 const pending = !existsSync(simulation) && process.env.D02_STRICT !== '1'
+
+for (const weather of ['dry','rain']) {
+  test(`D02 rebound stationary drop, grazing and spin ${weather}`,{skip:pending},async t=>{
+    const {reboundTrace,reboundDisplay} = await import('../sim-qa/rebounds.mjs')
+    for (const route of ['drop','skim','backspin']) {
+      const trace = reboundTrace({route,weather})
+      const {hits,forecastError,settledSeconds,rollTick} = trace.summary
+      assert.ok(hits.length && forecastError<1e-8)
+      assert.ok(settledSeconds>0 && rollTick>=60*settledSeconds)
+      assert.ok(trace.path.every(p=>p.h>=-1e-8))
+      if (route==='drop') {
+        assert.ok(hits[0].peak<2 && hits[0].peak>hits[1].peak && hits[1].peak>0)
+        assert.ok(hits.every(h=>h.horizontal.every(v=>v===0)))
+        assert.ok(Math.abs(hits[0].tick/60-Math.sqrt(4/9.81))<1/60)
+      }
+      const views = reboundDisplay(trace)
+      assert.ok(views.every(v=>v.impacts[0].min>=-1e-8 && v.samples>0))
+      assert.ok(views.filter(v=>!v.wire).every(v=>v.maxHeightErrorMm<1e-5))
+      t.diagnostic(JSON.stringify({route,peaks:hits.slice(0,2).map(h=>h.peak),settledSeconds,rollTick,
+        wirePeakErrorMm:views.filter(v=>v.wire).map(v=>v.maxHeightErrorMm)}))
+    }
+  })
+
+  test(`D02 rebound uncontested reception both ends ${weather}`,{skip:pending},async t=>{
+    const {playReception} = await import('../sim-qa/turn-inputs.mjs')
+    for (const seat of [0,1]) {
+      let rebound,receiver,first
+      await playReception({weather,seat},s=>{
+        receiver ??= s.selected[seat]
+        if (s.ball.vel.y>0 && !s.lastTouch) rebound ??= s.tick
+        if (!first && s.lastTouch) {
+          first = s.lastTouch
+          assert.ok(rebound && rebound<first.tick)
+          assert.deepEqual([first.kind,first.playerId,s.possession],['dribble',receiver,seat])
+        }
+      })
+      assert.ok(first)
+      t.diagnostic(JSON.stringify({seat,receiver,rebound,tick:first.tick,t:first.t}))
+    }
+  })
+
+  test(`D02 rebound 11v11 actual loft, grazing strike and spinning shot ${weather}`,{skip:pending},async t=>{
+    const {reboundTrace} = await import('../sim-qa/rebounds.mjs')
+    for (const route of ['loft','grazing','spin']) {
+      const {summary:s} = reboundTrace({weather,route})
+      assert.equal(s.launchKind,{loft:'loft',grazing:'power',spin:'placed'}[route])
+      assert.ok(s.hits.length && s.forecastError<1e-8)
+      assert.ok(s.hits[0].vy[0]<0 && s.hits[0].peak>0)
+      if (route==='loft') {
+        assert.equal(s.touches[0]?.id,'CBA-orl')
+        assert.equal(s.end+1,s.touches[0].tick)
+      }
+      t.diagnostic(JSON.stringify({route,impact:s.hits[0],next:s.touches.slice(0,2)}))
+    }
+  })
+}
+
+test('D02 turning actual pad both arcs, release, brake and accelerate',{skip:pending},async()=>{
+  const {measureTurn} = await import('../sim-qa/turns.mjs')
+  for (const gear of ['walk','jog','sprint']) for (const carrier of [false,true]) {
+    const run = options=>measureTurn({mode:'lane',gear,carrier,...options})
+    for (const angle of [45,90,135,180]) {
+      const a=run({angle,cue:true}), b=run({angle:-angle,cue:true})
+      for (const {summary:s,rows} of [a,b]) {
+        assert.equal(s.samples,120)
+        assert.equal(s.response,0)
+        assert.equal(s.side,Math.sign(s.angle))
+        assert.ok(s.travelTicks!=null && s.hipTicks!=null)
+        assert.ok(rows[1].vx>0,'instant velocity reversal')
+        assert.ok(rows.every(r=>Number.isFinite(r.speed) && Number.isFinite(r.hip)))
+      }
+      assert.ok(Math.abs(a.summary.gap24+b.summary.gap24)<1e-6)
+    }
+    const stop=run({stop:true,angle:180}).summary
+    assert.ok(stop.stopTick>=stop.cut && stop.stopTick<stop.exit)
+    assert.equal(stop.response,0)
+  }
+})
+
+test('D02 turning both ends walking into a cut with and without the ball',{skip:pending},async()=>{
+  const {playWalk} = await import('../sim-qa/turn-inputs.mjs')
+  for (const seat of [0,1]) for (const carrier of [true,false]) {
+    let owner
+    await playWalk({seat,carrier,angle:seat?-90:90},(s,c)=>{
+      if (s.tick===100) {
+        owner=s.selected[seat]
+        const p=s.players.find(q=>q.id===owner)
+        assert.equal(s.players.length,22)
+        assert.equal(s.possession,carrier?seat:null)
+        if (carrier) assert.equal(s.lastTouch.playerId,owner)
+        assert.ok(p.vel.x*s.attack[seat]>0)
+      }
+      if (s.tick===101) {
+        assert.equal(s.selected[seat],owner)
+        assert.ok(c.move.z>0)
+      }
+    })
+  }
+})
+
+for (const seed of [42,20260054]) test(`D02 turning 11v11 cut versus straight seed=${seed}`,{skip:pending},async t=>{
+  const {measureTurn} = await import('../sim-qa/turns.mjs')
+  const straight = measureTurn({seed,angle:0})
+  assert.equal(straight.summary.initialPossession,0)
+  for (const angle of [-90,90,180]) {
+    const run=measureTurn({seed,angle})
+    assert.deepEqual(run.rows[0],straight.rows[0])
+    assert.equal(run.summary.response,0)
+    assert.equal(run.summary.id,'CBA-orl')
+    assert.ok(run.rows[1].vx>0)
+    t.diagnostic(JSON.stringify(run.summary))
+  }
+})
+
+test('D02 turning jockey support and 20Hz encoded reversal',{skip:pending},async t=>{
+  const {inspectTurn} = await import('../sim-qa/turn-display.mjs')
+  for (const angle of [-90,90]) {
+    const [turn] = await inspectTurn({angle,jockey:true},[{fps:60}])
+    assert.equal(turn.levels.length,2)
+    for (const level of turn.levels) {
+      assert.ok(level.loadedSamples.every(n=>n>0))
+      assert.ok(level.driftMm.p95<=20)
+    }
+    t.diagnostic(JSON.stringify({angle,levels:turn.levels}))
+  }
+  for (const seat of [0,1]) {
+    const rates = [60,120].map(fps=>({wire:true,seat,fps,paired:fps===120}))
+    for (const {rows,levels,...r} of await inspectTurn({mode:'reversal'},rates)) {
+      assert.ok(r.rotated>0 && r.draws===45*r.fps/60)
+      assert.equal(r.heldJumps,0)
+      if (rows[0].cursor!=null && seat===0) {
+        assert.equal(r.rotated,45)
+        assert.ok(r.rootError<1e-5)
+      }
+      t.diagnostic(JSON.stringify(r))
+    }
+  }
+})
+
+// Opt in when evaluating C03 named touches with C06 boot placement.
+const carrierTraces = []
+if (process.env.D02_TURN_CONTACTS==='1') {
+  carrierTraces.push(
+    // Both walk arcs share this uninterrupted approach before the cut at 101.
+    {mode:'lane',gear:'walk',angle:0,from:1,to:100},
+    ...[-25,25].map(angle=>({mode:'lane',gear:'walk',angle,from:101,to:220})),
+    ...[-45,-90,90,-180,180].map(angle=>({mode:'practice',gear:'jog',angle,from:199,to:255}))
+  )
+}
+if (process.env.D02_SPRINT_CONTACTS==='1') {
+  // A shallow turn, both reversal cues, the next input tick and both late
+  // diagonals. Include a control with multiple clean touches at full speed.
+  for (const [cut,angle] of [[200,-45],[201,90],[201,180],[201,-180],[202,180],[203,135],[203,-135],[203,180]]) {
+    carrierTraces.push({mode:'practice',gear:'sprint',cut,angle,from:cut,to:cut+44})
+  }
+}
+for (const trace of carrierTraces) {
+  const name = trace.gear==='sprint' ? 'sprint surface cut='+trace.cut : 'carrier surface '+trace.mode
+  test(`D02 ${name} ${trace.angle} seed=42`,async()=>{
+    const {inspectTurnContacts} = await import('../sim-qa/turn-display.mjs')
+    const misses = []
+    let confirmed
+    for (const rate of [{fps:30},{fps:30,odd:true},{fps:60},{fps:120}]) {
+      const hits = inspectTurnContacts(trace,rate)
+      assert.ok(hits.length>=2,'expected renewed and follow-up dribbles in the measured interval')
+      const signatures = hits.map(({tick,t,foot})=>[tick,t,foot])
+      confirmed ??= signatures
+      assert.deepEqual(signatures,confirmed,'confirmed touches changed with display cadence')
+      for (const hit of hits) {
+        assert.ok(['L','R'].includes(hit.foot),'missing confirmed dribble foot')
+        assert.ok(Number.isFinite(hit.t) && hit.t>=0 && hit.t<=1)
+        const scheduled = rate.fps!==30 || hit.tick%2===Number(!!rate.odd)
+        assert.equal(hit.drawn,scheduled,'missing or unscheduled display sample at '+hit.tick)
+        if (!scheduled) continue
+        for (const levels of [hit.impact,hit.endpoint]) {
+          assert.equal(levels.length,2)
+          for (const feet of levels) {
+            assert.equal(feet.length,2)
+            assert.ok(feet.every(Number.isFinite))
+          }
+        }
+        for (const [level,feet] of hit.impact.entries()) {
+          const named = hit.foot==='L'?0:1
+          const gap = feet[named], other = feet[1-named]
+          const endpoint = hit.endpoint[level]
+          if (!(Math.abs(gap)<=10 && other>=-10 && endpoint.every(d=>d>=-10))) {
+            misses.push({...rate,level,tick:hit.tick,foot:hit.foot,gap,other,endpoint})
+          }
+        }
+      }
+    }
+    assert.deepEqual(misses,[])
+  })
+}
+
 for (const {id,scope,seed} of listCases()) {
   test(`D02 ${scope} ${id} seed=${seed}`, {
     skip:pending && 'integration/simulation.mjs pending'
@@ -355,3 +550,160 @@ for (const [route,id,tick,foot,kind] of [
       contacts:[close,broadcast].map(l=>l.contacts.find(c=>c.tick===tick))}))
   }
 })
+
+test('D02 ordinary 11v11 commands reproduce both feet, full sprint, braking and opposed cuts',{skip:pending},async()=>{
+  const {playLocomotion}=await import('../sim-qa/index.mjs')
+  const traces={}
+  for(const route of ['idle','jockey','pass','stride','near','far']){
+    const frames=traces[route]=[]
+    const a=await playLocomotion(42,route,(c,s)=>{
+      assert.equal(c.tick,s.tick)
+      assert.equal(s.players.length,22)
+      const p=s.players.find(q=>q.id===s.selected[0])
+      frames[s.tick]={c:structuredClone(c),id:p.id,...p.vel,facing:{...p.facing},ball:{...s.ball.pos}}
+    })
+    assert.deepEqual(a.phases,[{tick:1,phase:'live'}])
+    if(route==='pass'||route==='stride'){
+      const pass=a.events.find(e=>e.type==='kick' && e.tick===(route==='pass'?38:45))
+      assert.equal(pass?.foot,route==='pass'?'R':'L')
+    }
+  }
+  const {idle,jockey,stride,near,far}=traces
+  assert.ok(idle.slice(1).every(r=>!r.c.sprint && r.c.action==='none'))
+  assert.ok(jockey[100].x<0 && jockey[100].facing.x>0 && jockey[160].z>0)
+  assert.ok(stride[201].x>stride[170].x && stride[170].x>0)
+  assert.equal(stride[270].id,'CBA-orl')
+  assert.ok(Math.hypot(stride[270].x,stride[270].z)<.01)
+  assert.deepEqual(near.slice(1,165),far.slice(1,165))
+  assert.ok(near[225].z>0 && far[225].z<0)
+  await playLocomotion(42,'stride',(c,s)=>{
+    assert.deepEqual(c,stride[s.tick].c)
+    assert.deepEqual(s.ball.pos,stride[s.tick].ball)
+  })
+})
+
+test('D02 locomotion samples include mode changes, repeated draws, both soles and AI pairs',{skip:pending},async()=>{
+  const {inspectLocomotion}=await import('../sim-qa/index.mjs')
+  const {tracks}=await inspectLocomotion(42,'stride',{frames:true,ids:['CBA-orl','CBA-ban','CBA-rim']})
+  assert.deepEqual(tracks.map(t=>t.phase??t.hz),['even','odd',60,120])
+  for(const {drawn,players,pairs,cameras} of tracks){
+    assert.deepEqual(cameras.map(c=>c.tick),drawn)
+    assert.ok(pairs.some(p=>p.a==='CBA-ban' && p.b==='CBA-rim' && p.peak?.samples>1))
+    const p=players['CBA-orl']
+    assert.deepEqual(p.rows.map(r=>r.tick),[...new Set(drawn)])
+    for(const level of ['close','broadcast']){
+      const b=p[level]
+      assert.ok(b.transitions.some(t=>t.before==='sprint' && t.after==='brake'))
+      assert.ok(b.transitions.some(t=>t.action==='dribble'))
+      for(const side of ['L','R']){
+        const count=p.rows.filter(r=>r[level][side].minMm<=5).length
+        assert.equal(b.at5[side].grounded,count)
+        assert.ok(count>0 && b.at6[side].grounded>=count)
+      }
+    }
+  }
+  assert.deepEqual(tracks[2].players['CBA-orl'].broadcast.plants,tracks[3].players['CBA-orl'].broadcast.plants)
+})
+
+test('D02 cutback clip measures visible C16 snapshots separately from hidden history',{skip:pending},async()=>{
+  const {inspectLocomotion}=await import('../sim-qa/index.mjs')
+  const {scenario,tracks}=await inspectLocomotion(42,'cutback',{ids:['CBA-sar'],rates:[30]})
+  assert.deepEqual(scenario.score,[1,0])
+  const clip=tracks.find(t=>t.mode==='pitchside')
+  assert.ok(clip.warmed.length>0 && clip.drawn.includes(378) && clip.drawn.includes(381))
+  assert.ok(!clip.drawn.includes(379))
+  assert.ok(clip.drawn.every(t=>t%3===0 && !clip.warmed.includes(t)))
+  assert.equal(clip.players['CBA-sar'].all.samples,new Set(clip.drawn).size)
+})
+
+test('D02 named pass measures impact independently of the visible endpoint',{skip:pending},async()=>{
+  const {inspectLocomotion}=await import('../sim-qa/index.mjs')
+  const options={rates:[60]}
+  const control=await inspectLocomotion(42,'pass',options)
+  const probe=await inspectLocomotion(42,'pass',{...options,measureImpacts:true})
+  assert.deepEqual(probe.tracks,control.tracks)
+  const impact=probe.impacts.find(r=>r.hit.kind==='pass')
+  assert.equal(impact.hit.foot,'R')
+  assert.ok(impact.hit.t>0 && impact.hit.t<1)
+  for(const level of ['close','broadcast']){
+    const endpoint=probe.tracks[0].players['CBA-sar'][level].contacts.find(r=>r.tick===impact.hit.tick)
+    assert.equal(endpoint.foot,'R')
+    assert.ok([endpoint.R,impact[level].R.gapMm,impact[level].R.pointMm].every(Number.isFinite))
+  }
+})
+
+// Optional B10 staging. Keep the motion-only control runnable on its own.
+if(process.env.D02_KIT==='1'){
+  test('D02 B10 kit keeps the right pass and both sole tracks unchanged',async()=>{
+    const {inspectLocomotion}=await import('../sim-qa/index.mjs')
+    const options={measureImpacts:true}
+    const control=await inspectLocomotion(42,'pass',options)
+    const kit=await inspectLocomotion(42,'pass',{...options,kitMotion:true})
+    assert.equal(kit.kitMotion,true)
+    assert.deepEqual(kit.tracks,control.tracks)
+    assert.deepEqual(kit.impacts,control.impacts)
+  })
+
+  test('D02 B10 repeat, reverse and reset seeks reproduce both teams and meshes',async()=>{
+    const {inspectKitSeeks}=await import('../sim-qa/kit.mjs')
+    const {snapshots,results}=await inspectKitSeeks()
+    assert.ok(snapshots>1)
+    for(const label of ['seek','reset']){
+      const rows=results.filter(r=>r.label===label)
+      assert.ok(rows[0].hidden>0)
+      assert.ok(rows.some((r,i)=>i && r.tick<rows[i-1].tick))
+    }
+  })
+}
+
+test('D02 diagonal pass command trace covers both sides of the foot change',{skip:pending},async()=>{
+  const {playPassTransfer}=await import('../sim-qa/index.mjs')
+  for(const release of [40,41,42,43]){
+    const {hit}=await playPassTransfer(42,release,(c,s)=>{
+      assert.equal(c.tick,s.tick)
+      assert.deepEqual(c.move,c.tick>=19 && c.tick<=release?{x:.25,z:.4}:{x:0,z:0})
+      assert.equal(c.action,c.tick>=3 && c.tick<=release?'pass':'none')
+      if(c.tick===release){
+        assert.equal(c.held,(release-3)/60)
+        assert.equal(c.edge,'release')
+        assert.deepEqual(c.aim,{x:.8,z:.6})
+      }
+    })
+    assert.deepEqual([hit?.tick,hit?.playerId,hit?.foot],[release,'CBA-sar',release===43?'L':'R'])
+  }
+})
+
+// Independently enable this regression on either side of the B10 rollout.
+// Check both legs even when a 30 Hz draw skips the actual release.
+if(process.env.D02_TRANSFER==='1'){
+  for(const [release,x,z] of [
+    ...[36,37,38,39,40,41,42,43,44,45].map(t=>[t,.8,.6]),
+    [38,1,0],[38,.6,-.8],[40,.6,.8]
+  ])test(`D02 carrier pass release ${release} aim ${x},${z} seed=42`,async()=>{
+    const {inspectPassTransfer}=await import('../sim-qa/index.mjs')
+    const {tracks,hit}=await inspectPassTransfer(42,release,{
+      aim:{x,z},kitMotion:process.env.D02_KIT==='1'
+    })
+    const errors=[]
+    for(const {hz,phase,impact,frames} of tracks){
+      const label=phase??hz
+      assert.equal(Boolean(impact),hz!==30 || (release%2===1)===(phase==='odd'))
+      for(const side of ['L','R']){
+        for(const f of frames){
+          const step=f.ankleMm[side]/(f.tick-f.from)
+          if(!(step<=260.001))errors.push([label,f.tick,side,'ankle mm/tick',step])
+        }
+        for(const level of ['close','broadcast']){
+          if(impact){
+            const {gapMm,pointMm}=impact[level][side]
+            if(side===hit.foot?!(Math.abs(gapMm)<=10 && pointMm<=10):!(gapMm>=-.001))
+              errors.push([label,level,side,'impact gap/point mm',gapMm,pointMm])
+          }
+          for(const f of frames)if(f.tick>=release && !(f[level][side].gapMm>=-.001))
+            errors.push([label,level,f.tick,side,'endpoint gap mm',f[level][side].gapMm])
+        }
+      }
+    }
+    assert.deepEqual(errors,[])
+  })
+}

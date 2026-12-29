@@ -2,7 +2,7 @@ import test from 'node:test'
 import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { restartPosition } from '../pitch/index.mjs'
-import { evaluateFouls, finalizeSanctions, recallForGoal, settlePeriodSanctions } from '../discipline/index.mjs'
+import { evaluateFouls, finalizeSanctions, recallForBoundary, recallForGoal, settlePeriodSanctions } from '../discipline/index.mjs'
 
 const point = (x, z = 0) => ({ x, z })
 const ball = (x, z = 0) => ({ x, y: 0.11, z })
@@ -1038,6 +1038,58 @@ test('only an unfulfilled advantage at the crossing can cancel an opposing goal'
     }
     const settled = finalizeSanctions(s, ruling, ctx)
     assert.deepEqual((settled.cards ?? []).map(c => c.color), t > goal.t ? [] : ['yellow'])
+    assert.equal(settlePeriodSanctions(s, null, ctx), null)
+  }
+})
+
+test('only an opposing line restart recalls an unfulfilled advantage at the crossing', () => {
+  for (const [kind, pos] of [['corner', point(-52, 33.5)], ['throw', point(6, -34)], ['goalKick', point(47, 6)]]) {
+    for (const team of [0, 1]) {
+      const s = match({ possession: 0 })
+      const foul = challenge({ reckless: true, pos: point(-52.08, 6) })
+      assert.equal(tick(s, [foul]).type, 'advantage')
+      s.tick++
+      const ctx = { dt: 1 / 60, touches: [], evidence: [] }
+      assert.equal(evaluateFouls(s, ctx), null)
+      const line = { type: 'restart', team, t: 0.7, restart: { kind, team, pos } }
+      assert.equal(recallForGoal(s, line, ctx), null)
+      const recall = recallForBoundary(s, line, ctx)
+      if (team === 0) assert.equal(recall, null)
+      else {
+        assert.equal(recall.t, line.t)
+        assert.equal(recall.offenceTick, 1)
+        assert.deepEqual(recall.restart, { kind: 'direct', team: 0, pos: foul.pos })
+      }
+      const settled = finalizeSanctions(s, recall ?? line, ctx)
+      assert.deepEqual(settled.cards, [{ playerId: 'B', color: 'yellow', reason: 'reckless challenge' }])
+      assert.equal(s.advantage, null)
+      assert.equal(settlePeriodSanctions(s, null, ctx), null)
+    }
+  }
+})
+
+test('line recall uses only the foul, shots and expiry through the crossing', () => {
+  const line = { type: 'restart', team: 1, t: 0.5, restart: { kind: 'throw', team: 1, pos: point(6, -34) } }
+  for (const [elapsed, foulT, touches, expected] of [
+    [0, 0.6, [], false],
+    [0, 0.5, [], true],
+    [0, 0.3, [touch('A', 'shot', 0.2)], true],
+    [1, 0.3, [touch('A', 'header', 0.5)], false],
+    [1, 0.3, [touch('A', 'shot', 0.6)], true],
+    [120, 0.6, [], true],
+    [120, 0.5, [], false]
+  ]) {
+    const s = match({ possession: 0 })
+    const foul = challenge({ t: foulT, spa: true })
+    if (elapsed) tick(s, [foul])
+    s.tick += elapsed
+    const ctx = { dt: 1 / 60, touches, evidence: elapsed ? [] : [foul] }
+    evaluateFouls(s, ctx)
+    const recall = recallForBoundary(s, line, ctx)
+    assert.equal(!!recall, expected)
+    if (recall) assert.equal(recall.offenceTick, elapsed ? 1 : undefined)
+    const settled = finalizeSanctions(s, recall ?? line, ctx)
+    assert.deepEqual((settled.cards ?? []).map(c => c.reason), expected ? ['stopping a promising attack'] : [])
     assert.equal(settlePeriodSanctions(s, null, ctx), null)
   }
 })

@@ -1,6 +1,7 @@
 /**
  * Local QA only. Run from a checkout with npm ci and the baseline in Git.
  *   node tests/integration-broadcast.mjs [candidateCommit]
+ * FIFOS_BROADCAST_CONTROL changes the before renderer only, never the states.
  * Temporary full-frame PNGs and a manifest stay outside the working tree.
  */
 import assert from 'node:assert/strict'
@@ -104,7 +105,16 @@ async function observe(page,url,rows,folder,name) {
     const view = createScene(document.querySelector('#field'),{quality:'high',
       onFrame({renderer,camera,models,ball}) {
         const {width,height} = renderer.domElement
-        frame = {width,height,models:models.size,fov:camera.fov,eye:camera.position.toArray(),
+        const visible = {}
+        for (const [id,{athlete}] of models) {
+          const pixel = joint=>joint.getWorldPosition(camera.position.clone()).project(camera)
+          const feet = pixel(athlete.root)
+          const head = pixel(athlete.joints.head)
+          if (Math.max(Math.abs(feet.x),Math.abs(feet.y),Math.abs(head.x),Math.abs(head.y))<1) {
+            visible[id] = Math.round((head.y-feet.y)*height*5)/10
+          }
+        }
+        frame = {width,height,models:models.size,headToRootPx:visible,fov:camera.fov,eye:camera.position.toArray(),
           ball:ball.position.toArray(),quaternion:camera.quaternion.toArray()}
       }})
     view.configure(options)
@@ -150,19 +160,22 @@ async function capture(browser,folder,load,scenes) {
 }
 
 async function run(candidate) {
-  const after = candidate && git('rev-parse','--verify','--end-of-options',candidate+'^{commit}').toString().trim()
+  const revision = ref=>git('rev-parse','--verify','--end-of-options',ref+'^{commit}').toString().trim()
+  const after = candidate && revision(candidate)
+  const control = revision(process.env.FIFOS_BROADCAST_CONTROL || baseline)
   const output = await mkdtemp(join(tmpdir(),'fifos-compare-'))
   const temp = await mkdtemp(join(tmpdir(),'fifos-sources-'))
   console.log(output)
   try {
     const load = await checkout(join(temp,'before'),baseline)
     const scenes = await broadcastCases(load)
+    const before = control===baseline ? load : await checkout(join(temp,'control'),control)
     const browser = await chromium.launch({executablePath:process.env.FIFOS_QA_CHROMIUM,
       args:['--enable-unsafe-swiftshader']})
     try {
-      const manifest = {baseline,after,seed:42,viewport,cameraOptions,quality:'high',seat:0,
+      const manifest = {baseline,control,after,seed:42,viewport,cameraOptions,quality:'high',seat:0,
         browser:browser.version(),timelineHash:sha(JSON.stringify(scenes))}
-      manifest.before = await capture(browser,join(output,'before'),load,scenes)
+      manifest.before = await capture(browser,join(output,'before'),before,scenes)
       if (after) {
         const next = await checkout(join(temp,'after'),after)
         manifest.candidate = await capture(browser,join(output,'after'),next,scenes)

@@ -18,7 +18,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B08 | stadium | c860cc09 | B01–02 | ready for integration | 1ec1694 connected net, real goal tail seeks and kickoff reset |
 | B09 | identity | 93180a53 | A03 | ready for integration | a6213a6 22 players shared fabric maps, one disposal per map |
 | B10 | athlete | f0f526a5 | A03 B09 | ready for integration | aff9041 broadcast LOD and MakeHuman provenance included |
-| B11 | camera | 09dac2c5 | A01 B01 | ready for integration | a372068 opt-in Pitchside integrated, final framing pending |
+| B11 | camera | 09dac2c5 | A01 B01 | ready for integration | 01f144c Pitchside replay at 42°, real cutback, goal and net visible |
 | B12 | match | b8591aa0 | A03 C11 | verified | d528248 D02, official passes, fresh rematch stats and control-share audit |
 | C01 | sync | a148b098 | B03 B05 | verified | 38ee6a4 predicted impacts and both seats confirmed |
 | C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e 45 s timeout on 4fb2fa4, reload sequence floor and stale tick checks passed |
@@ -123,4 +123,9 @@ Provisional overlays remain separate from this branch. C07 834f803 completed the
 
 The combined run on C06 fb05626, C07 82be763, C08 2ca5090, C16 3e4a4b0 and D02 1a5704b passed 226/226 including all 102 D02 tests. Run `D02_STRICT=1 node --test tests/{C06,C07,C08,C16,D02,integration-contacts,integration-simulation,integration-penalties}.test.mjs` in Bash. Seed 42 finished 5–3 after nine AI penalties at tick 1882. The manual shootout finished 3–0 at tick 2293. The shot and cutback scored at 189 and 415, the curl was saved at 183 and the camera-relative shot scored at 181. The two older D01 journeys on 00dc71d ended 0–0 with saves, recovery and rematch. They give no online goal coverage for this candidate.
 
-In Settings choose Replay angle → Pitchside. Broadcast is the default and always supplies input directions. Reduced motion and Overhead suspend the close angle. With B11 a372068 and B07 86c3b6e the Chromium high replay check showed twelve nearby detailed models and 620 stems within a metre of the ball. Motion and ball updates receive the replay flag independently of camera selection. This is a wiring checkpoint. Final camera framing and repeated seek checks for player poses and ball rotation remain open.
+In Settings choose Replay angle → Pitchside. Broadcast is the default and always supplies input directions. Reduced motion and Overhead suspend the close angle. With B11 a372068 and B07 86c3b6e the Chromium high replay check showed twelve nearby detailed models and 620 stems within a metre of the ball. Motion and ball updates receive the replay flag independently of camera selection. This was the first camera check. See the final framing check below.
+
+
+## Continuous Pitchside playback
+
+B11 01f144c with B07 86c3b6e passed the seed 20260054 cutback at 30, 60 and 120 Hz. The camera tracked the 305 cutback, Sarlo’s goal at 415 and the real back-net impact at 421. The ball remained inside the frame for every sampled pose. A high-quality Chromium check of seed 42 showed 620 stems within 1 m of the ball, 12 close models and the 1.44 m eye. Use `node --test tests/integration-pitchside.test.mjs` for the continuous check. The separate repeated-seek correction for joints and ball rotation is still pending.

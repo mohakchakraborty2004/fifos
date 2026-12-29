@@ -234,7 +234,7 @@ test('world cells survive patch changes and replay cuts on both tiers', () => {
 
 test('contacts follow animated boots and grounded torso through lift, fall and recovery', () => {
   for (const quality of ['high', 'low']) {
-    const { scene, update, dispose } = rig(quality)
+    const { scene, contact, update, dispose } = rig(quality)
     const root = new THREE.Group()
     root.userData.playerId = 'test'
     root.position.set(-38, 0, 5)
@@ -285,9 +285,28 @@ test('contacts follow animated boots and grounded torso through lift, fall and r
     assert.ok(data[44] > -37.3 && data[46] < 4.65)
     // Two leg masks bridge the projected torso to the animated boots.
     for (const k of [60, 76]) assert.ok(data[k] > -38 && data[k] < data[44])
+    const wide = data.slice(0, 80)
+    const wideWeights = alpha.array.slice(0, 5)
     broadcast.position.y = 1.44
     update(state, 0, broadcast)
+    assert.equal(shadows.count, 5)
+    assert.ok(alpha.getX(2) > 0.2 && alpha.getX(2) < wideWeights[2])
+    assert.ok(alpha.getX(3) > 0.1 && alpha.getX(3) < wideWeights[3])
+    assert.ok(data[44] > -37.4 && data[44] < wide[44])
+    const seated = contact.material.opacity
+    state.ball.pos.y = 0.32 // parry
+    update(state, 0, broadcast)
+    assert.ok(contact.material.opacity > 0.2 && contact.material.opacity < seated)
+    state.ball.pos.y = 0.11
+    broadcast.position.y = 4
+    update(state, 0, broadcast)
     assert.equal(shadows.count, count)
+    assert.equal(alpha.getX(0), planted)
+    assert.equal(contact.material.opacity, 0.63)
+    broadcast.position.y = 25
+    update(state, 0, broadcast)
+    assert.deepEqual(data.slice(0, 80), wide)
+    assert.deepEqual(alpha.array.slice(0, 5), wideWeights)
     state.players[0].red = true
     update(state, 0)
     assert.equal(shadows.count, 0)
@@ -543,9 +562,9 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
       // without blades. A nonzero instance count alone missed fully faded
       // geometry on the far edge of the original near-camera patch.
       const blades = scene.getObjectByName('Turf blades')
-      camera.fov = 36
+      camera.fov = 42
       camera.updateProjectionMatrix()
-      for (const [height, distance, end] of [[1.4, 4, -1], [1.8, 6, 1], [2.2, 8, -1]]) {
+      for (const [height, distance, end] of [[1.4, 4, -1], [1.44, 5.5, 1], [1.44, 5.5, -1], [1.8, 6, 1], [2.2, 8, -1]]) {
         const x = end * 35.6
         camera.position.set(x, height, distance)
         camera.lookAt(x, 0.65, 0)
@@ -568,7 +587,20 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
         for (let k = 0; k < bare.length; k += 4) {
           if (Math.abs(bare[k + 1] - withBlades[k + 1]) >= 3) changed++
         }
-        replay.push({ quality, distance, changed, draws: calls - renderer.info.render.calls })
+        const draws = calls - renderer.info.render.calls
+        // Isolate the soft cast beside the player from the mapped shadow.
+        actor.position.set(x - 1.6, 0, 0)
+        player.position.copy(actor.position)
+        player.position.y = 0.9
+        rig.update({ players: [{ id: 'runner', pos: actor.position }], ball: { pos: ball.position } }, 0, camera)
+        const stamps = scene.getObjectByName('Ground shadows')
+        renderer.render(scene, camera)
+        const cast = patch(x - 0.8, 0, -0.46)
+        stamps.visible = false
+        renderer.render(scene, camera)
+        const bareCast = patch(x - 0.8, 0, -0.46)
+        stamps.visible = true
+        replay.push({ quality, distance, changed, draws, cast: bareCast.mean - cast.mean })
       }
       if (renderer.info.memory.textures !== warm.textures || renderer.info.memory.geometries !== warm.geometries) {
         throw new Error('New GPU resources during pan or weather change')
@@ -600,6 +632,7 @@ test('A01 camera pan on B01 keeps turf stable and ball and shadow distinct', {
   for (const row of samples.replay) {
     assert.equal(row.draws, 1)
     assert.ok(row.changed >= 8, JSON.stringify(row))
+    assert.ok(row.cast > 10, JSON.stringify(row))
   }
   t.diagnostic(JSON.stringify(samples.sheen))
   for (const row of samples.sheen) assert.ok(row.change > 4, JSON.stringify(row))

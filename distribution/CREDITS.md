@@ -5,10 +5,13 @@ seeded squad data in `roster/`. The v1 edition contains eight squads of
 23 players. The game reads these modules directly. Keep the entire folder
 together, including the fixed seed in `squad.mjs`.
 
-The project draws its own badges and menu artwork (`identity/`, `lobby/`),
-animates players (`athlete/`, `motion/`) and builds the stadium, pitch and
-turf (`stadium/`, `pitch/`, `lighting/`) in code. The effects in `sound/` use synthesized
-Web Audio. No reference footage, recorded soundtrack or real team assets
+FIFOS generates badges, kits and menu artwork (`identity/`, `lobby/`),
+player animation (`motion/`) and the panelled ball (`ball/`) in code.
+The Harbour stadium, crowd and flexible goal nets are in `stadium/`.
+The pitch, grass, contact shadows and floodlit environment are in
+`pitch/` and `lighting/`. The [broadcast effects](../camera/film.md)
+use local shaders in `camera/`. Sound effects use synthesized Web Audio
+(`sound/`). No reference footage, recorded soundtrack or real team assets
 are required.
 
 ## Player geometry

@@ -63,21 +63,25 @@ test('D05 production host pairs two seats and advances a shared match', { skip }
   for (const p of peers) assert.deepEqual(p.errors, [])
 })
 
-// Compare the integrated sources with the actual production server, including
-// optional visual paths that a particular browser or graphics tier may skip.
-async function checkVisualFiles(origin) {
+async function visualModules() {
   const folders = ['athlete', 'ball', 'camera', 'identity', 'lighting', 'motion', 'pitch', 'stadium']
+  const paths = []
   for (const folder of folders) {
     const dir = new URL('../' + folder + '/', import.meta.url)
     for (const name of await readdir(dir)) {
-      if (!/^[\w-]+\.mjs$/.test(name)) continue
-      const path = '/' + folder + '/' + name
-      const response = await fetch(new URL(path, origin), { redirect: 'error' })
-      assert.equal(response.status, 200, 'Missing release file ' + path)
-      assert.match(response.headers.get('content-type'), /^(text|application)\/javascript\b/)
-      const expected = await readFile(new URL(name, dir))
-      assert.ok(expected.equals(Buffer.from(await response.arrayBuffer())), 'Stale release file ' + path)
+      if (/^[\w-]+\.mjs$/.test(name)) paths.push('/' + folder + '/' + name)
     }
+  }
+  return paths
+}
+
+async function checkVisualFiles(origin) {
+  for (const path of await visualModules()) {
+    const response = await fetch(new URL(path, origin), { redirect: 'error' })
+    assert.equal(response.status, 200, 'Missing release file ' + path)
+    assert.match(response.headers.get('content-type'), /^(text|application)\/javascript\b/)
+    const expected = await readFile(new URL('..' + path, import.meta.url))
+    assert.ok(expected.equals(Buffer.from(await response.arrayBuffer())), 'Stale release file ' + path)
   }
 }
 
@@ -89,6 +93,7 @@ test('D05 unpacked game joins from two browser profiles and acknowledges play', 
   assert.equal((await fetch(new URL('/metrics', origin))).status, 404, 'Disable test mode')
   await checkVisualFiles(origin)
   for (const path of ['/.env', '/.git/config', '/.ao/session.json', '/distribution/package.py',
+    '/camera/film.md', '/distribution/server.env.example', '/server.mjs', '/.npmrc',
     '/athlete/MAKEHUMAN.md', '/athlete/PROVENANCE.md', '/athlete/MakeHuman.exe',
     '/athlete/tools/convert.mjs', '/athlete/credentials.mjs', '/athlete/private-trace.mjs',
     '/online-qa/trace.mjs', '/online-qa/trace.jsonl', '/reference/footage.mp4']) {
@@ -159,10 +164,7 @@ async function twoProcesses(t, { spaced = false, overhead = false } = {}) {
   const origin = localOrigin()
   const { chromium } = await import('playwright')
   const modules = ['/node_modules/three/build/three.module.js', '/node_modules/three/build/three.core.js',
-    '/athlete/index.mjs', '/identity/index.mjs']
-  if ((await readdir(new URL('../athlete/', import.meta.url))).includes('anatomy.mjs')) {
-    modules.push('/athlete/anatomy.mjs', '/athlete/surface.mjs', '/identity/surface.mjs')
-  }
+    ...await visualModules()]
   async function player() {
     const browser = await chromium.launch({
       executablePath: process.env.FIFOS_QA_CHROMIUM,

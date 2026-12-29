@@ -2,18 +2,34 @@
  * Track rAF callbacks that actually submit WebGL2 draws on a visible canvas.
  * Never save messages, inputs, room codes or credentials.
  */
-export function installClientProbe() {
+export function installClientProbe({ quality = 'auto', replay = false } = {}) {
   const frames = []
   let latest
   let previous
   let gpu
   let active
   const gl2 = WebGL2RenderingContext.prototype
+  const getExtension = gl2.getExtension
+  if (quality !== 'auto') {
+    // Exercise the product's native DPR path even on a software renderer.
+    // The true renderer remains available to the measuring code below.
+    gl2.getExtension = function (name) {
+      if (name === 'WEBGL_debug_renderer_info') return null
+      return getExtension.call(this, name)
+    }
+  }
+  const errors = {}
   for (const name of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced']) {
     const draw = gl2[name]
     gl2[name] = function (...args) {
       if (active && this.canvas.isConnected) {
         active.calls++
+        const vertices = name.startsWith('drawArrays') ? args[2] : args[1]
+        const instances = name.endsWith('Instanced') ? args.at(-1) : 1
+        if (args[0] === this.TRIANGLES) {
+          active.triangles += vertices / 3 * instances
+          if (instances > 1) active.instancedTriangles += vertices / 3 * instances
+        }
         active.gl = this
       }
       return draw.apply(this, args)
@@ -29,6 +45,7 @@ export function installClientProbe() {
         let msg
         try { msg = JSON.parse(event.data) } catch { return }
         if (msg.v !== 1) return
+        if (msg.type === 'error') errors[msg.code] = (errors[msg.code] ?? 0) + 1
         const state = msg.type === 'snapshot' ? msg.state : msg.type === 'delta' ? msg : null
         if (state) latest = { tick: state.tick, matchId: state.matchId }
       })
@@ -39,7 +56,7 @@ export function installClientProbe() {
   const schedule = window.requestAnimationFrame.bind(window)
   window.requestAnimationFrame = callback => schedule(time => {
     const start = performance.now()
-    const sample = { calls: 0 }
+    const sample = { calls: 0, triangles: 0, instancedTriangles: 0 }
     active = sample
     try {
       callback(time)
@@ -50,18 +67,20 @@ export function installClientProbe() {
     const { gl, calls } = sample
     if (!gl || !latest || document.hidden || gl.isContextLost()) return
     if (!gpu) {
-      const ext = gl.getExtension('WEBGL_debug_renderer_info')
+      const ext = getExtension.call(gl, 'WEBGL_debug_renderer_info')
       gpu = gl.getParameter(ext?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)
     }
     if (previous?.matchId === latest.matchId && time > previous.time) {
       frames.push({ ...latest, intervalMs: time - previous.time, callbackMs, calls,
         previousCallbackMs: previous.callbackMs,
+        triangles: sample.triangles, instancedTriangles: sample.instancedTriangles,
         width: gl.drawingBufferWidth, height: gl.drawingBufferHeight })
     }
     previous = { time, callbackMs, matchId: latest.matchId }
   })
+  if (replay) window.d04ReplayTick = (matchId, tick) => { latest = { matchId, tick } }
   window.d04Capture = () => ({
-    frames, hardware: {
+    frames, errors, quality, hardware: {
       gpu, userAgent: navigator.userAgent, logicalCpus: navigator.hardwareConcurrency,
       viewport: [innerWidth, innerHeight], dpr: devicePixelRatio
     }
@@ -94,22 +113,26 @@ async function pair(home, away) {
  * @param {object} options
  */
 export async function captureClient(chromium, {
-  url, launch = {}, join = pair, durationMs = 60000,
+  url, launch = {}, join = pair, durationMs = 60000, quality = 'auto',
   drive = home => home.waitForTimeout(durationMs)
 }) {
   if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname)) {
     throw new Error('Run D04 against a loopback QA URL')
   }
+  if (!['auto', 'low', 'high'].includes(quality)) throw new Error('Unsupported quality')
   const browser = await chromium.launch(launch)
   try {
     const pages = await Promise.all([0, 1].map(() => browser.newPage({
       viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1
     })))
     const [home, away] = pages
-    await home.addInitScript(installClientProbe)
+    // Quality is selected once at scene creation. Only the profiled Home changes.
+    if (quality === 'low') await home.setViewportSize({ width: 768, height: 432 })
+    await home.addInitScript(installClientProbe, { quality })
     const errors = []
     for (const page of pages) page.on('pageerror', err => errors.push(err.message))
     await Promise.all(pages.map(page => page.goto(url)))
+    if (quality === 'low') await home.setViewportSize({ width: 1920, height: 1080 })
     await join(home, away)
     await home.bringToFront()
     try {

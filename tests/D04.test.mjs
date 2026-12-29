@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { analyze, budgetMs, captureClient, createSceneTracker, createServerProbe, summarize } from '../perf/index.mjs'
+import { analyze, budgetMs, captureClient, captureWithPeer, replayScenarios, createSceneTracker, createServerProbe, summarize } from '../perf/index.mjs'
 
 test('D04 median, nearest-rank p95 and empty/invalid samples', () => {
   const values = Array.from({ length: 20 }, (_, i) => 20 - i)
@@ -100,12 +100,19 @@ test('D04 separates 60 Hz ticks from frame intervals, excludes warm-up and other
   ticks.push({ matchId: 'x', tick: 181 })
   const frames = [0, 180, 180, 183].map((tick, i) => ({
     matchId: 'm', tick, intervalMs: [99, 10, 10, 30][i], callbackMs: 5, previousCallbackMs: 20, calls: 42,
-    width: 1920, height: 1080
+    width: 1920, height: 1080, triangles: 500, instancedTriangles: 200
   }))
-  const report = analyze({ ticks }, { frames })
+  const report = analyze({ ticks }, { frames, quality: 'low', errors: { RATE_LIMITED: 4 } })
+  assert.equal(report.quality, 'low')
+  assert.deepEqual(report.buffers, ['1920x1080'])
+  assert.deepEqual(report.protocolErrors, { RATE_LIMITED: 4 })
   assert.ok(Math.abs(report.serverHz - 60) < 1e-8)
   const { all, fastCounter, crowdedCorner } = report.results
   assert.equal(all.server.totalMs.n, 4)
+  assert.equal(all.server.replicationMs.n, 1)
+  assert.equal(all.server.nonReplicationMs.n, 3)
+  assert.equal(all.client.triangles.median, 500)
+  assert.equal(all.client.instancedTriangles.median, 200)
   assert.deepEqual(all.server.slowTicksByMajorityCost, { simulation: 1, encoding: 1, otherOrMixed: 0 })
   assert.equal(all.client.slowFramesWithLongCallback, 1)
   assert.equal(all.client.intervalMs.overBudget, 1)
@@ -121,5 +128,8 @@ test('D04 separates 60 Hz ticks from frame intervals, excludes warm-up and other
 })
 
 test('D04 browser automation is local only', async () => {
-  await assert.rejects(captureClient({}, { url: 'https://example.com' }), /loopback/)
+  for (const run of [captureClient, captureWithPeer, replayScenarios]) {
+    await assert.rejects(run({}, { url: 'https://example.com' }), /loopback/)
+  }
+  await assert.rejects(captureClient({}, { url: 'http://localhost', quality: 'invalid' }), /quality/)
 })

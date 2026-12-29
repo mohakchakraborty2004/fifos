@@ -9,7 +9,7 @@ if (before) {
   const baseline = read(before)
   report.baselineRevision = baseline.revision
   report.changedConditions = ['seed', 'settings', 'clubs', 'warmupTicks', 'clientHardware', 'serverHardware',
-    'resolution1080p', 'fullSides'].filter(k => JSON.stringify(report[k]) !== JSON.stringify(baseline[k]))
+    'quality', 'buffers', 'resolution1080p', 'fullSides'].filter(k => JSON.stringify(report[k]) !== JSON.stringify(baseline[k]))
   report.deltaMs = {}
   for (const scene of scenes) {
     const delta = {}

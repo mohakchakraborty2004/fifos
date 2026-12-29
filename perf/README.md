@@ -82,3 +82,71 @@ Use separate runs if needed. No outcomes, seat checks or state are overridden.
   are new minus old in ms. Check changed conditions and compare like scenes.
   For rendering pressure, ask owners to vary crowd, grass, reflections and
   shadows separately first. Preserve input sampling, physics and referee logic.
+
+## 1080p quality comparison
+
+Start the server above with `PORT=7315`. For a live run with one browser,
+inject D01's WebSocket peer for Home. Away joins through the normal lobby
+and uses the keyboard. Home aims a power kickoff back toward its own end
+and chases the ball. Play continues through tick 1950. Repeat for each
+preset with a fresh server or separate filenames. Use the same USR2 and
+report commands as above. Inspect phases and error totals, since a stalled
+kickoff or rejected inputs can skew timing. Online seeds vary by match.
+
+```sh
+env -u DISPLAY QUALITY=low node --input-type=module > /tmp/client.json <<'JS'
+import { chromium } from 'playwright'
+import { openClient, until } from './online-qa/client.mjs'
+import { captureWithPeer } from './perf/index.mjs'
+const url = 'http://127.0.0.1:7315'
+const launch = { executablePath: '/usr/local/bin/chromium' }
+console.log(JSON.stringify(await captureWithPeer(chromium, {
+  url, launch, quality: process.env.QUALITY, openClient, until
+})))
+JS
+```
+
+All drivers support `auto`, `low` and `high`. Auto preserves the game's
+renderer detection (SwiftShader caps the buffer at 960 × 540 in this build).
+For the two forced presets the probe withholds the optional WebGL debug
+extension from the app so it takes its normal device-pixel-ratio path.
+It queries the original extension to report the real renderer. Low creates
+the scene at width 768 to engage the game's narrow-screen preset, then
+resizes to 1920 × 1080 before sampling. High starts at 1920 × 1080.
+Inspect actual buffers and triangle counts when this selection logic changes.
+The two-browser driver's unmeasured opponent always uses auto.
+
+## Matched sequences
+
+Run the following separately from live play. It measures the production
+`createScene().draw` path at fixed game ticks, including shadows, stadium,
+players, ball and camera. Each run renders the same snapshots from a seeded
+11v11 game driven through `integration/simulation.mjs` using v1 commands.
+There are no fixture states. Capture fails if the scenarios cannot be found.
+For each scenario the harness feeds every third tick through the scene,
+one per rAF with dt 0.05, discards 10 lead-in draws and measures 40.
+This isolates rendering from live networking, HUD updates and prediction.
+`stepOnlyMs` measures Node simulation work at those sampled ticks. Live
+server totals including replication come from the separate online runs.
+
+```sh
+env -u DISPLAY node --input-type=module > /tmp/sequences.json <<'JS'
+import { chromium } from 'playwright'
+import * as simulation from './integration/simulation.mjs'
+import { scenarioClips, replayScenarios } from './perf/index.mjs'
+const clips = scenarioClips(simulation)
+const results = {}
+for (const quality of ['low', 'high', 'auto']) {
+  results[quality] = await replayScenarios(chromium, {
+    url: 'http://127.0.0.1:7315', launch: { executablePath: '/usr/local/bin/chromium' },
+    quality, clips
+  })
+}
+console.log(JSON.stringify(results))
+JS
+```
+
+Triangle totals count submitted WebGL TRIANGLES across all passes, multiplied
+by instance count before clipping. Instanced triangles include all instanced
+geometry. Compare individual settings in follow-up tests before assigning a
+specific cost to crowd, grass or shadow quality.

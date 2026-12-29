@@ -1,5 +1,5 @@
 import {clearance,palmPosition} from './flight.mjs'
-import {between,check,goal,live,outcome,same} from './support.mjs'
+import {between,check,goal,outcome,same} from './support.mjs'
 
 // Real B04 pad inputs with a fixed +X right, -Z up basis. Button-down ranges
 // end immediately before release. Angles are measured from +X towards +Z.
@@ -155,41 +155,41 @@ async function windows(_make,seed) {
   return {passes}
 }
 
-// The old straight shot crossed on tick 189. Verify that the new save
-// actually interrupts that flight before changing the expected outcome.
+// C08's revised prediction delays the dive. Keep the original goal timing
+// and compare the unimpeded shot with the actual flight past the keeper.
 async function straightShot(_make,seed) {
   const {predictFlight} = await import('../ball/index.mjs')
   const drill = await practice(seed)
   const keeper = drill.getState().players.find(p=>p.id==='VGR-ave')
-  let previous,hit,gloveGap,incoming,outgoing,free
+  let previous,dive,free
+  let minGap = Infinity
   const trace = await playOpening(drill,'shot',(_,s) => {
+    if (s.tick<120) return
     const hand = palmPosition(keeper)
-    if (s.lastTouch?.tick===s.tick && s.lastTouch.save) {
-      hit = s.lastTouch
-      same('dive',keeper.keeper.mode)
-      gloveGap = clearance(previous.hand,hand,hit)
-      incoming = previous.ball.vel
-      outgoing = {...s.ball.vel}
-      free = predictFlight(previous.ball,20/60,s.settings.weather).pos
-      same(null,s.ball.heldBy)
+    if (!dive && keeper.keeper.mode==='dive') dive = s.tick
+    if (previous) {
+      for (let i=1;i<=4;i++) {
+        const pos = predictFlight(previous.ball,i/240,s.settings.weather).pos
+        minGap = Math.min(minGap,clearance(previous.hand,hand,{pos,t:i/4}))
+      }
     }
+    if (s.tick===169) free = predictFlight(s.ball,20/60,s.settings.weather).pos
     previous = {hand,ball:structuredClone(s.ball)}
   })
   const s = drill.getState()
   const wing = nextTouch(trace,'CBA-sar','through')
   same({tick:116,id:'CBA-orl',team:0,kind:'dribble'},wing)
   same({tick:120,id:'CBA-orl',team:0,kind:'shot'},nextTouch(trace,'CBA-orl','dribble'))
-  same({tick:170,id:'VGR-ave',team:1,kind:'parry'},nextTouch(trace,'CBA-orl','shot'))
-  same([170,'VGR-ave',false],[hit?.tick,hit?.playerId,hit?.deliberate])
-  between('glove gap (m)',gloveGap,-.001,.001)
-  check(free.x>52.61 && Math.abs(free.z)<3.55 && free.y<2.33,'on target without save at tick 189',free)
-  const speed = v => Math.hypot(v.x,v.y,v.z)
-  check(incoming.x>0 && incoming.z<0 && outgoing.x<0 && outgoing.z>0 &&
-    speed(outgoing)<speed(incoming),'slower rebound away from goal and centre',{incoming,outgoing})
-  same(['live',210,1,0],[s.phase,s.tick,s.events.filter(e=>e.type==='save').length,
-    s.events.filter(e=>e.type==='goal').length])
-  same(live,outcome(s))
-  return {wing,save:hit.tick,gloveGap,incoming,outgoing,free,score:s.score}
+  same(undefined,nextTouch(trace,'CBA-orl','shot'))
+  same(153,dive)
+  check(minGap>0,'positive sampled glove clearance',minGap)
+  const goals = s.events.filter(e=>e.type==='goal')
+  same(0,s.events.filter(e=>e.type==='save').length)
+  same([[189,'CBA-orl',0]],goals.map(e=>[e.tick,e.playerId,e.team]))
+  same(goal,outcome(s,goals[0]))
+  check(free.x>52.61 && Math.abs(free.z)<3.55 && free.y<2.33,'inside goal at tick 189',free)
+  for (const axis of ['x','y','z']) between('free flight '+axis,Math.abs(s.ball.pos[axis]-free[axis]),0,1e-6)
+  return {wing,dive,minGap,free,goalTick:goals[0].tick,score:s.score}
 }
 
 async function finish(seed,name) {
@@ -209,6 +209,7 @@ async function finish(seed,name) {
   const shot = trace.touches.find(t => t.id === scorer && t.kind === 'shot')
   const goals = s.events.filter(e => e.type === 'goal')
   check(shot && goals.length === 1 && goals[0].playerId === scorer,'one goal by '+scorer,trace)
+  same(415,goals[0].tick)
   same(goal,outcome(s,goals[0]))
   return {wing,shot,goalTick:goals[0].tick,score:s.score}
 }
@@ -264,15 +265,15 @@ export async function playPracticeSlide(seed=42,record) {
 
 /** Standard pad, broadcast camera and one-seat opening. Right-stick angle is
  * clockwise from screen right. Left axes invert the 15% radial dead zone. */
-export function playCurvedShot(seed=42,record) {
-  return playBroadcastShot(seed,record,true)
+export function playCurvedShot(seed=42,record,followTicks=0) {
+  return playBroadcastShot(seed,record,true,followTicks)
 }
 
 export function playOpeningGoal(seed=42,record) {
   return playBroadcastShot(seed,record,false)
 }
 
-async function playBroadcastShot(seed,record,placed) {
+async function playBroadcastShot(seed,record,placed,followTicks=0) {
   const release = placed ? 122 : 124
   const aim = placed ? -54 : -58
   const THREE = await import('three')
@@ -309,10 +310,14 @@ async function playBroadcastShot(seed,record,placed) {
         shot = {tick,player:s.lastTouch.playerId,pos:{...s.ball.pos},vel:{...s.ball.vel},spinY:s.ball.spin.y}
       }
       if (!shot) continue
+      if (save && tick>=save.tick+followTicks) break
+      if (save) continue
       if (!dive && keeper.keeper?.mode==='dive') dive = tick
       if (s.lastTouch.tick>shot.tick) {
-        if (s.lastTouch.save) save = structuredClone(s.lastTouch)
-        break
+        if (!s.lastTouch.save) break
+        save = structuredClone(s.lastTouch)
+        if (!followTicks) break
+        continue
       }
       // Signed distance to the horizontal launch line before another touch.
       const {x,z} = shot.vel

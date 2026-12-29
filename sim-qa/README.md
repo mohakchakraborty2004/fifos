@@ -328,3 +328,42 @@ unreachable shots passed. The six remaining failures were visible at 60 FPS.
 | 42 | Central moving, −X | Named left boot +96.7 mm, right toe nearer |
 | 20260064 | Save at −1.5 / +1.5 m | +362.5 / +360.8 mm close, +362.8 / +360.9 mm broadcast |
 | 42 | Low save at tick 179 | +403.5 mm both views |
+
+### Joint keeper and motion check on 00dc71d
+
+The strict suite passed 98/102 on joint `00dc71d` with this harness.
+The earlier parry at tick 170 above is historical. With C08 `f6457a5`,
+seed 20260056 now produces a dive at 153 and one Orlen goal at 189.
+The minimum sampled clearance from the two glove colliders at 240 Hz
+was +19.53 mm. The tick 189 position matched the free prediction from
+tick 169 within 1 µm. Expect 1–0 and an away kickoff at centre.
+The cutback at 415 and seed 42 broadcast goal at 181 remain independent
+scoring checks. The slide at 97 recovers at 154.
+
+For stationary passes, use the support foot's world pivot from tick 0.
+For Sarlo's central left-foot pass this is the right foot at
+(0.074 × dir, 0.08145, 0.107 × dir) m. Measure maximum displacement from
+that anchor on ticks 1–8 inclusive. The shifted 30 FPS schedule draws
+1, 3, 5 and 7. Both directions held until tick 6, then slipped 0.420 mm
+at 7 and 3.153 mm at 8 against a 0.001 mm bound. The root stayed still.
+Moving passes anchor at contact on tick 21 through 26. The diagnostic
+assembly of `6611e8b` with C06 `1bd5aad` and C08 `f6457a5` passed both
+stationary cases and reached 100/102.
+
+The two remaining failures are glove displacement over 260 mm/tick.
+Run `inspectGloves(42,'low')` and `inspectGloves(42,'curve')` from
+`gloves.mjs`. The latter measures the live practice callback at 60 Hz
+and replays its commands through tick 187 at all three render rates.
+Every replayed simulation state must equal the recorded state. The live
+pose starts after tick 1 and replay includes the initial tick 0 pose.
+Positive gaps indicate separation. Negative gaps indicate overlap.
+
+| Seed 42 save | Tick | Gap close / broadcast (mm) | Peak step close / broadcast (mm/tick) |
+| --- | ---: | ---: | ---: |
+| Historical low flight, 60 and 120 FPS | 179 | +3.202 / +2.851 | 267.681 / 267.494 |
+| Broadcast curl, live 60 Hz | 183 | −3.275 / −3.316 | 261.950 / 261.861 |
+| Broadcast curl, replay 60 and 120 FPS | 183 | −3.274 / −3.315 | 261.936 / 261.846 |
+
+Both peaks occur on the save tick. At 30 FPS the two-tick intervals
+average out the spike. The curl also checks a single non-deliberate parry,
+glove collision within 1 mm and a slower, loose rebound away from goal.

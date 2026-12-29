@@ -1,3 +1,4 @@
+import {replayRates} from './flight.mjs'
 import {between, check, dt, goalLine, launch, place, radius, same, xy, xyz} from './support.mjs'
 
 const speed = ({x,y,z}) => Math.hypot(x,y,z)
@@ -63,10 +64,11 @@ function rest(make) {
 
 function curves(make) {
   const [positive,negative,straight] = [45,-45,0].map(spin => {
-    const m = make()
-    launch(m.s, xyz(-10,4), xyz(24), xyz(0,spin))
-    for (let i = 0; i < 42; ++i) freeTick(m)
-    return m.s.ball.pos.z
+    const [result] = replayRates(make,42,m => {
+      launch(m.s, xyz(-10,4), xyz(24), xyz(0,spin))
+      return {advance:() => freeTick(m),result:() => ({z:m.s.ball.pos.z})}
+    })
+    return result.z
   })
   // +Y angular velocity crossed with +X forward velocity bends toward -Z.
   between('straight (m)', Math.abs(straight), 0, 0.001)

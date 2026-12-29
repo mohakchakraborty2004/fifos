@@ -110,7 +110,7 @@ node --input-type=module -e "import {throughReleases} from './sim-qa/index.mjs';
 
 Keep movement neutral from tick 46 except for the carry below. Each action
 is held from its press tick through the tick before release. Aim through
-release. All three routes reached Orlen at tick 116.
+release. All three routes reached Orlen at tick 116 on `0a6d17f`.
 
 | Seed | Inputs in press → release ticks | Observed outcome |
 | --- | --- | --- |
@@ -120,7 +120,52 @@ release. All three routes reached Orlen at tick 116.
 
 The seed 42 reset test records the cutback inputs, calls `reset()`, checks
 the initial state, and compares the entire serialized match after every
-replayed command. Both scoring routes end 1–0 with an away kickoff.
+replayed command. On that revision both scoring routes ended 1–0 with
+an away kickoff.
+
+### Revised keeper and flight
+
+The following measurements use a diagnostic assembly of `58f4808` with
+C08 `3f13c36`, C04 `c9636d5` and B02 `08249af`. Combined acceptance is pending.
+
+- Seed 20260056 still releases Orlen's shot at tick 120. Ave now parries
+  at tick 170. The test interpolates the hand between ticks 169 and 170
+  at the touch fraction, then checks the 125 mm glove spheres centred
+  110 mm either side of the midpoint along Z. Clearance from the ball
+  surface is zero within 1 mm. Horizontal velocity (X, Z) changes from
+  (15.750, −10.779) to (−4.595, 6.283) m/s. The ball stays loose after
+  contact. Play continues at 0–0 through tick 210 with one save.
+  From tick 169, `predictFlight` without a keeper gives a ball centre of
+  (52.781, 0.169, 2.744) m at tick 189, inside the goal.
+- Seed 20260054 retains Sarlo's goal at tick 415. Seed 20260055 now
+  reaches a body block by VGR-rak at tick 181 after the header.
+- With seed 20260064 and the keeper at (51, 0), shots from (40, 1, ±1.5)
+  at (27, 2, 0) m/s draw a dive at tick 9 and parry at 25. At ±3.25 the
+  same launch scores at tick 31. The sweep checks collision geometry.
+  Separate tests below check the visible gloves.
+
+To record with the default 16:9 broadcast camera, call
+`playCurvedShot(42, record)` or `playOpeningGoal(42, record)` from
+`sim-qa/index.mjs`. Both use practice only. Read or clone the callback's
+`(command, state)` immediately. Update the camera before each 60 Hz sample
+and refresh attacking context every third tick. Aim with the full right
+stick clockwise from screen right. Hold button 3 on ticks 3–44 and aim
++48° through 45. On 19–45 use left stick (0.25, 0.4) after the dead zone.
+Leave movement neutral otherwise.
+
+| Helper | Aim from tick 46 | Buttons held | Result |
+| --- | --- | --- | --- |
+| `playCurvedShot` | −54° | 5 and 1 on 80–121 | Placed at 122, Y spin −54.11 rad/s, bend +1.392 m from launch line, dive 173, parry 183 |
+| `playOpeningGoal` | −58° | 1 on 82–123 | Shot at 124, dive 147, Orlen scores at 181 |
+
+`weighted-kicks` checks increasing launch speed and X travel after 30 ticks
+for pass, placed and power releases held 0.1, 0.4 and 0.7 seconds. The
+isolated `impulse` case uses a tick-end contact to separate drag from
+momentum. With boot speeds of 0 or 12 m/s, impulses of 4.3, 12.9 and 30 N·s
+must yield 10, 30 and 60 m/s once each, including the 25.8 N·s cap.
+`prediction` compares free flight with live simulation at ticks 15, 45
+and 90 in wet and dry conditions with Y spin −45, 0 and +45 rad/s.
+Position, velocity and spin each allow 1e−6 error in their own units.
 
 ## Contact and motion replay
 
@@ -219,7 +264,10 @@ the dangerous tackle, Orlen's fall cleared at restart placement on tick 32.
 Dismissed Blune still carried an expired slide at tick 58. The old motion
 controller missed the ground phase for both the slide and the fall. At the
 46% checkpoint the measured hips/head heights were 0.682/1.293 m and
-0.793/1.374 m respectively. Final combined motion verification is pending.
+0.793/1.374 m respectively. On the later diagnostic assembly above,
+both ground checks and the dismissed player's expiry passed. The runner
+must retain the fall until tick 31 and clear it and recovery on the actual
+free-kick reposition at tick 32.
 
 ### Contact detail and camera switching
 
@@ -239,3 +287,44 @@ For the moving pass hold (0.36, 0) from tick one. Release an unassisted
 while stationary. Compare the nearest skinned vertex to the B02 contact
 centre on both levels. Expect 110 ±5 mm and a fixed support foot for
 five more ticks while moving or seven while stationary.
+
+
+### Mirrored contact, stride and glove measurements
+
+Run these in the same production tree as the strict suite.
+
+```sh
+D02_STRICT=1 node --test --test-name-pattern 'practice-shot|dive-range|glove surface|pass skin|ground slip' tests/D02.test.mjs
+```
+
+`inspectPass(42, moving, z, dir)` in `skins.mjs` mirrors the setup above for
+dir ±1. At z = 0 Sarlo uses his named left foot. Compare the wire foot and
+surface point on the kick and last touch. The point, when supplied, must be
+110 mm from the ball centre toward the boot. Measure the named boot on
+both meshes. Cap ankle travel through follow-through at 0.26 m/tick.
+
+`inspectStride(42, sign)` in `stride.mjs` sprints along +X to tick 120,
+cuts toward ±Z to 210 and brakes through 300. Classify the first 65 ticks
+as startup. For each phase at 30, 60 and 120 FPS, count a plant only when
+the same lower foot is flat at both ends of a distinct draw interval and
+speed exceeds 1 m/s. Require a majority below 1 mm of slip and all below
+1 cm. These are provisional bounds. Repeated 120 Hz draws add no samples.
+
+`inspectGloves(seed, z)` in `gloves.mjs` measures each vertex weighted to a
+hand or its descendants, including fingers. Compare the nearest skinned
+vertex with the ball surface at the confirmed touch, allowing 25 mm.
+Check the peak vertex step within four ticks against 0.26 m/tick.
+The 30 FPS schedule samples odd ticks to include these contacts. The
+separate `low` case starts with measured ball and keeper motion from tick
+120 of the earlier seed 42 curl on `1e030dc` with C08 `3f13c36`. It supplies
+no save, contact or keeper command.
+
+The diagnostic assembly passed 95/101. All eight wide passes and both
+unreachable shots passed. The six remaining failures were visible at 60 FPS.
+
+| Seed | Contact | Measured gap to ball surface |
+| --- | --- | --- |
+| 42 | Central stationary, ±X | +27.3 mm both directions, support foot drift 100.2 mm |
+| 42 | Central moving, −X | Named left boot +96.7 mm, right toe nearer |
+| 20260064 | Save at −1.5 / +1.5 m | +362.5 / +360.8 mm close, +362.8 / +360.9 mm broadcast |
+| 42 | Low save at tick 179 | +403.5 mm both views |

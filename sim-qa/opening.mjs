@@ -1,4 +1,5 @@
-import {between,check,goal,outcome,same} from './support.mjs'
+import {clearance,palmPosition} from './flight.mjs'
+import {between,check,goal,live,outcome,same} from './support.mjs'
 
 // Real B04 pad inputs with a fixed +X right, -Z up basis. Button-down ranges
 // end immediately before release. Angles are measured from +X towards +Z.
@@ -154,6 +155,43 @@ async function windows(_make,seed) {
   return {passes}
 }
 
+// The old straight shot crossed on tick 189. Verify that the new save
+// actually interrupts that flight before changing the expected outcome.
+async function straightShot(_make,seed) {
+  const {predictFlight} = await import('../ball/index.mjs')
+  const drill = await practice(seed)
+  const keeper = drill.getState().players.find(p=>p.id==='VGR-ave')
+  let previous,hit,gloveGap,incoming,outgoing,free
+  const trace = await playOpening(drill,'shot',(_,s) => {
+    const hand = palmPosition(keeper)
+    if (s.lastTouch?.tick===s.tick && s.lastTouch.save) {
+      hit = s.lastTouch
+      same('dive',keeper.keeper.mode)
+      gloveGap = clearance(previous.hand,hand,hit)
+      incoming = previous.ball.vel
+      outgoing = {...s.ball.vel}
+      free = predictFlight(previous.ball,20/60,s.settings.weather).pos
+      same(null,s.ball.heldBy)
+    }
+    previous = {hand,ball:structuredClone(s.ball)}
+  })
+  const s = drill.getState()
+  const wing = nextTouch(trace,'CBA-sar','through')
+  same({tick:116,id:'CBA-orl',team:0,kind:'dribble'},wing)
+  same({tick:120,id:'CBA-orl',team:0,kind:'shot'},nextTouch(trace,'CBA-orl','dribble'))
+  same({tick:170,id:'VGR-ave',team:1,kind:'parry'},nextTouch(trace,'CBA-orl','shot'))
+  same([170,'VGR-ave',false],[hit?.tick,hit?.playerId,hit?.deliberate])
+  between('glove gap (m)',gloveGap,-.001,.001)
+  check(free.x>52.61 && Math.abs(free.z)<3.55 && free.y<2.33,'on target without save at tick 189',free)
+  const speed = v => Math.hypot(v.x,v.y,v.z)
+  check(incoming.x>0 && incoming.z<0 && outgoing.x<0 && outgoing.z>0 &&
+    speed(outgoing)<speed(incoming),'slower rebound away from goal and centre',{incoming,outgoing})
+  same(['live',210,1,0],[s.phase,s.tick,s.events.filter(e=>e.type==='save').length,
+    s.events.filter(e=>e.type==='goal').length])
+  same(live,outcome(s))
+  return {wing,save:hit.tick,gloveGap,incoming,outgoing,free,score:s.score}
+}
+
 async function finish(seed,name) {
   const drill = await practice(seed)
   const trace = await playOpening(drill,name)
@@ -165,11 +203,9 @@ async function finish(seed,name) {
     check(header?.id === 'CBA-ban' && header.kind === 'header','Bando meets the cross',trace)
     return {wing,header,next:nextTouch(trace,'CBA-ban','header'),score:s.score}
   }
-  const scorer = name === 'shot' ? 'CBA-orl' : 'CBA-sar'
-  if (name === 'cutback') {
-    const receiver = nextTouch(trace,'CBA-orl','cutback')
-    check(receiver?.id === scorer && receiver.kind === 'dribble','Sarlo receives cutback',trace)
-  }
+  const scorer = 'CBA-sar'
+  const receiver = nextTouch(trace,'CBA-orl','cutback')
+  check(receiver?.id === scorer && receiver.kind === 'dribble','Sarlo receives cutback',trace)
   const shot = trace.touches.find(t => t.id === scorer && t.kind === 'shot')
   const goals = s.events.filter(e => e.type === 'goal')
   check(shot && goals.length === 1 && goals[0].playerId === scorer,'one goal by '+scorer,trace)
@@ -182,7 +218,7 @@ export const openingCases = {
   'practice-through':windows,
   'practice-cutback':(_,seed) => finish(seed,'cutback'),
   'practice-cross':(_,seed) => finish(seed,'cross'),
-  'practice-shot':(_,seed) => finish(seed,'shot')
+  'practice-shot':straightShot
 }
 
 /** Actual default broadcast camera and keyboard. Receives no mutable setup state.
@@ -220,6 +256,69 @@ export async function playPracticeSlide(seed=42,record) {
         if (side != null) attacking = side === 0
       }
     }
+  } finally {
+    input.dispose()
+    broadcast.dispose()
+  }
+}
+
+/** Standard pad, broadcast camera and one-seat opening. Right-stick angle is
+ * clockwise from screen right. Left axes invert the 15% radial dead zone. */
+export function playCurvedShot(seed=42,record) {
+  return playBroadcastShot(seed,record,true)
+}
+
+export function playOpeningGoal(seed=42,record) {
+  return playBroadcastShot(seed,record,false)
+}
+
+async function playBroadcastShot(seed,record,placed) {
+  const release = placed ? 122 : 124
+  const aim = placed ? -54 : -58
+  const THREE = await import('three')
+  const {createCamera} = await import('../camera/index.mjs')
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {createInput} = await import('../input/index.mjs')
+  const drill = createPractice({seed})
+  const camera = new THREE.PerspectiveCamera(20,16/9,.2,300)
+  const broadcast = createCamera(THREE,camera)
+  const s = drill.getState()
+  let pad,attacking=true,shot,dive,save,bend=0
+  const input = createInput({target:Object.assign(new EventTarget(),{navigator:{getGamepads:()=>[pad]}})})
+  const keeper = s.players.find(p => p.team===1 && p.position==='GK')
+  try {
+    for (let tick=1;tick<=210 && s.phase==='live';tick++) {
+      broadcast.update(s,1/60,0)
+      const angle = (tick<=45 ? 48 : aim)*Math.PI/180
+      const scale = tick>=19 && tick<=45 ? .85+.15/Math.hypot(.25,.4) : 0
+      pad = {axes:[.25*scale,.4*scale,Math.cos(angle),Math.sin(angle)],buttons:[]}
+      if (tick>=3 && tick<45) pad.buttons[3]={pressed:true}
+      if (tick>=release-42 && tick<release) {
+        if (placed) pad.buttons[5]={pressed:true}
+        pad.buttons[1]={pressed:true}
+      }
+      const forward = camera.getWorldDirection(new THREE.Vector3())
+      const command = input.sample({tick,matchId:s.matchId,attacking,forward})
+      drill.step(command)
+      record?.(command,s)
+      if (tick%3===0) {
+        const side = s.restart?.team ?? s.possession ?? s.lastTouch?.team
+        if (side!=null) attacking = side===0
+      }
+      if (tick===release && s.lastTouch?.tick===tick && s.lastTouch.kind===(placed?'placed':'shot')) {
+        shot = {tick,player:s.lastTouch.playerId,pos:{...s.ball.pos},vel:{...s.ball.vel},spinY:s.ball.spin.y}
+      }
+      if (!shot) continue
+      if (!dive && keeper.keeper?.mode==='dive') dive = tick
+      if (s.lastTouch.tick>shot.tick) {
+        if (s.lastTouch.save) save = structuredClone(s.lastTouch)
+        break
+      }
+      // Signed distance to the horizontal launch line before another touch.
+      const {x,z} = shot.vel
+      bend = (x*(s.ball.pos.z-shot.pos.z)-z*(s.ball.pos.x-shot.pos.x))/Math.hypot(x,z)
+    }
+    return {shot,bend,dive,save,goals:s.events.filter(e=>e.type==='goal'),score:[...s.score]}
   } finally {
     input.dispose()
     broadcast.dispose()

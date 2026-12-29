@@ -37,6 +37,11 @@ function separate(point, centre, radius, sign) {
 }
 
 function place(p, pos, look) {
+  // A hard placement stands the player up before movement and any quick kick.
+  if (p.impact) {
+    if (p.impact.kind === 'fall' || p.impact.kind === 'slide') p.recovery = 0
+    delete p.impact
+  }
   p.pos = pos
   p.vel = {x:0,z:0}
   const length = distance(pos,look)

@@ -435,3 +435,9 @@ The preview and comparison reference remains `feea11b`. The comparison uses iden
 - A reckless slide at tick 1, fraction 0.4, left the ball loose until tick 121. A shot at 0.241908 or 0.4 counted. At 0.508092 the original free kick and one caution stood, with no official shot. In the four-tick crossing probe the loss of possession at 0.348620 came before the goal line at 0.601840. A later slide could not change the recalled free kick into a goal. Moving the slide before the loss produced the penalty and two cautions.
 - A default-length seed-42 control matched the previous authority for the first 3,000 ticks. The short knockout reached the same 4–1 shootout result at tick 2374. Only the next-player preview differed in that comparison.
 - Node 22 passed 1,073 checks with 59 optional checks skipped. The focused set passed 505/505. Separate Chromium and loopback checks passed 3/3 for offline keeper input, reload and swap recovery. This revision excludes the experimental movement, dribbling, bounce, camera and motion changes.
+
+## Extended penalties and free-kick walls
+
+- On `feab795` both emergency keepers parried at tick 41 and the half ended with the ball moving at 9.59 m/s. The corrected seed-42 trials stayed live until an outfield touch at tick 224 or 264. Both natural-keeper catch controls ended at tick 53. Both seats saw one save and a 0–0 score.
+- With free kicks at either end, the stand-in remains at 51 m from midfield while three outfield teammates form the wall. Replacing the stand-in, a wall member or another defender during the wind-up preserves the charge. Tests cover a rejected edit, both immediate restores at tick 6, ticks 7 and 9, a sample between snapshots and a single delivery.
+- The focused Node 22 suite passed 552 checks. The gameplay experiments remain separate.

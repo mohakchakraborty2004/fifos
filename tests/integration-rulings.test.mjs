@@ -561,3 +561,173 @@ for (const team of [0,1]) {
     }
   })
 }
+
+for (const team of [0,1]) {
+  const defending = 1-team
+  for (const standIn of [true,false]) {
+    const save = standIn ? 'moving parry by a stand-in' : 'catch by a natural keeper'
+    test('extended penalty for seat '+team+' respects a '+save,t=>{
+      const s = create({clubs:['CBA','VGR'],matchId:'extended-save',seed:42})
+      const sign = s.attack[team]
+      if (standIn) {
+        const dismissed = effectiveKeeper(s,defending)
+        dismissed.red = true
+        s.personnel[defending].dismissed.push(dismissed.id)
+        s.personnel[defending].used = s.competition.subs
+      }
+      s.phase = 'restart'
+      s.lifecycle.started = true
+      s.clock = 2700
+      s.penaltyExtended = true
+      s.restart = {kind:'penalty',team,pos:xy(41.5*sign)}
+      const {host,views,advance} = paired(t,s)
+      advance(10)
+      const id = s.restart.keeperId
+      assert.equal(id,effectiveKeeper(s,defending).id)
+      if (standIn) host.input(defending,command(s,defending,{action:'rush',edge:'press',aim:xy(0,1)}))
+      advance(15)
+      host.input(team,command(s,team,{action:'shot',edge:'release',
+        held:standIn ? .5 : .1,aim:xy(.6*sign,standIn || team===0 ? .45 : .3)}))
+      const contact = standIn ? 41 : 53
+      advance(contact)
+      assert.equal(s.lastTouch.playerId,id)
+      assert.equal(s.lastTouch.kind,standIn?'parry':'catch')
+      assert.equal(s.lastTouch.tick,contact)
+      if (standIn) {
+        assert.ok(Math.hypot(...Object.values(s.ball.vel))>9)
+        assert.equal(s.phase,'live')
+        assert.equal(s.lifecycle.pendingPenalty.tick,16)
+        advance(42)
+        for (const {client} of views) {
+          const state = client.sample()
+          assert.equal(state.phase,'live')
+          assert.equal(state.penaltyExtended,true)
+          assert.equal(state.lastTouch.playerId,id)
+        }
+        while (s.phase==='live' && s.tick<400) advance(s.tick+1)
+        assert.ok(s.lastTouch.tick>contact)
+        assert.notEqual(s.lastTouch.playerId,id)
+      }
+      assert.equal(s.phase,'halftime')
+      assert.equal(s.lifecycle.pendingPenalty,null)
+      for (const state of [s,...views.map(v=>v.client.sample())]) {
+        assert.equal(state.phase,'halftime')
+        assert.equal(state.penaltyExtended,false)
+        assert.deepEqual(state.score,[0,0])
+        assert.equal(state.stats[defending].saves,1)
+      }
+      for (const {events} of views) {
+        assert.deepEqual(events.filter(e=>e.type==='save').map(e=>[e.tick,e.playerId]),[[contact,id]])
+        assert.ok(!events.some(e=>e.type==='goal'))
+      }
+    })
+  }
+
+  for (const kind of ['direct','indirect']) {
+    test(kind+' free kick for seat '+team+' keeps the emergency keeper out of the wall',t=>{
+      const s = create({clubs:['CBA','VGR'],matchId:'wall',seed:42})
+      const sign = s.attack[team]
+      const dismissed = effectiveKeeper(s,defending)
+      dismissed.red = true
+      s.personnel[defending].dismissed.push(dismissed.id)
+      const keeper = effectiveKeeper(s,defending)
+      const spot = xy(51*sign)
+      keeper.pos = {...spot}
+      s.phase = 'restart'
+      s.lifecycle.started = true
+      s.restart = {kind,team,pos:xy(35*sign)}
+      const {host,views,advance} = paired(t,s)
+      advance(1)
+      assert.deepEqual(keeper.pos,spot)
+      for (const seat of [0,1]) host.restore(seat)
+      advance(3)
+      for (const state of [s,...views.map(v=>v.client.sample())]) {
+        const wall = state.restart.wall
+        assert.equal(new Set(wall.map(w=>w.id)).size,3)
+        assert.ok(wall.every(w=>w.id!==keeper.id && w.id!==dismissed.id))
+        assert.deepEqual(effectiveKeeper(state,defending).pos,spot)
+      }
+    })
+  }
+}
+
+for (const team of [0,1]) for (const kind of ['direct','indirect']) {
+  for (const change of ['wall','other','stand-in']) {
+    test(kind+' kick for seat '+team+' keeps its charge when a reserve replaces '+change,t=>{
+      const s = create({clubs:['CBA','VGR'],matchId:'prepared-wall',seed:42})
+      const sign = s.attack[team], defending = 1-team
+      const dismissed = effectiveKeeper(s,defending)
+      dismissed.red = true
+      s.personnel[defending].dismissed.push(dismissed.id)
+      const former = effectiveKeeper(s,defending)
+      const spot = xy(51*sign)
+      former.pos = {...spot}
+      s.phase = 'restart'
+      s.lifecycle.started = true
+      s.restart = {kind,team,pos:xy(35*sign)}
+      const {host,views,advance} = paired(t,s)
+      advance(3)
+      const aim = xy(sign,.1)
+      host.input(team,command(s,team,{action:'pass',edge:'press',held:.05,aim,move:xy(0,.1)}))
+      advance(6)
+      const before = structuredClone(s)
+      const {wall,takerId,charge,preparedTick} = before.restart
+      assert.equal(charge.action,'pass')
+      const other = s.players.find(p=>p.team===defending && !p.red &&
+        p.id!==former.id && !wall.some(w=>w.id===p.id))
+      const outId = change==='wall' ? wall[0].id : change==='other' ? other.id : former.id
+      const reserve = team?'CBA-nor':'VGR-cor'
+      const sub = (seq,inId)=>host.message(defending,{v:1,type:'tactics',matchId:s.matchId,seq,outId,inId})
+      assert.equal(sub(1,outId).ok,false)
+      assert.deepEqual(s,before)
+      assert.ok(sub(2,reserve).ok)
+      const position = id=>s.players.find(p=>p.id===id)?.pos
+      const formerSpot = structuredClone(position(former.id))
+      function check(state) {
+        const r = state.restart
+        assert.equal(r.preparedTick,preparedTick)
+        assert.equal(r.takerId,takerId)
+        assert.deepEqual(r.charge,charge)
+        const defenders = state.players.filter(p=>p.team===defending && !p.red)
+        assert.ok(!defenders.some(p=>p.id===outId))
+        assert.deepEqual(defenders.filter(p=>p.position==='GK').map(p=>p.id),[reserve])
+        assert.deepEqual(effectiveKeeper(state,defending).pos,spot)
+        assert.deepEqual(defenders.filter(p=>p.pos.x===spot.x && p.pos.z===spot.z).map(p=>p.id),[reserve])
+        assert.deepEqual(defenders.find(p=>p.id===former.id)?.pos,formerSpot)
+        assert.equal(new Set(r.wall.map(w=>w.id)).size,3)
+        for (const w of r.wall) {
+          assert.notEqual(w.id,reserve)
+          assert.deepEqual(defenders.find(p=>p.id===w.id)?.pos,w.pos)
+          assert.ok(Math.hypot(w.pos.x-r.pos.x,w.pos.z-r.pos.z)>=9.15)
+        }
+      }
+      check(s)
+      for (const seat of [0,1]) host.restore(seat)
+      for (const {client} of views) check(client.sample())
+      advance(7)
+      check(s)
+      advance(9)
+      check(s)
+      for (const [seat,{client}] of views.entries()) {
+        check(client.sample())
+        // A connected peer receives a delta directly from pre-edit tick 6.
+        // Test that path separately from a full same-tick restore.
+        let now = 100
+        const live = createSync({seat,send:assert.fail,now:()=>now})
+        t.after(()=>live.dispose())
+        assert.ok(live.receive(encodeSnapshot(before,null,0,now)))
+        now = 150
+        assert.ok(live.receive(encodeSnapshot(s,before,0,now)))
+        for (const ms of [150,175,200]) check(live.sample(ms))
+      }
+      host.input(team,command(s,team,{action:'pass',edge:'release',held:.1,aim}))
+      advance(12)
+      for (const {client,events} of views) {
+        const frame = client.sample()
+        assert.equal(frame.phase,'live')
+        assert.equal(effectiveKeeper(frame,defending).id,reserve)
+        assert.deepEqual(events.filter(e=>e.type==='kick').map(e=>e.playerId),[takerId])
+      }
+    })
+  }
+}

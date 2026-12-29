@@ -2617,3 +2617,108 @@ for (const phase of [0,1]) {
     for (const {seen} of views) assert.ok(seen>0)
   })
 }
+
+// Host events precede every third tick's snapshot. A release can therefore
+// change selection while either the ball or the keeper still trails by a packet.
+for (const [label,weather,start,caught,release,seat,draw,poseTick,ballTick] of [
+  ['loft from dive','dry',2,63,66,0,66,63,66],
+  ['immediate rain chip','rain',0,113,114,1,117,117,114],
+  ['running rain chip','rain',1,114,144,1,147,147,144]
+]) {
+  test(`host throw handoff on ${label} keeps the displayed glove path clear`,async t=>{
+    const {matchFactory}=await import('../sim-qa/match.mjs')
+    const {place,launch,xyz,xy,command}=await import('../sim-qa/support.mjs')
+    const {encodeSnapshot,createSync}=await import('../sync/index.mjs')
+    const make=await matchFactory(20260064)
+    const rain=weather==='rain'
+    const {s,teams,tick}=make({weather})
+    s.tick=start
+    const keeper=place(teams[1].find(p=>p.id==='VGR-ave'),51,0)
+    const x=rain?35:40
+    s.selected[0]=place(teams[0].find(p=>p.id==='CBA-orl'),x,0).id
+    launch(s,xyz(x+.55,.11,.13))
+    let now=0,prior
+    const sync=createSync({seat,send(){},now:()=>now})
+    const poses=m=>JOINTS.map(k=>m.joints[k].matrixWorld.toArray())
+    const views=[[60],[120],[30,0],[30,1]].map(([hz,phase])=>{
+      const m=modelFor(keeper), meshes=surfaces(m.root)
+      t.after(()=>m.dispose())
+      return {hz,phase,m,steps:meshes.map(gloveProbe),gaps:meshes.map(gloveSurface),seen:false}
+    })
+    for (let i=start;i<=draw+9;i++) {
+      now=i*1000/60
+      if (i>start) {
+        const shot=i===start+1 ? {action:rain?'chip':'loft',edge:'release',
+          held:rain?.3:.15,aim:xy(1,(rain?.85:2.7)/(51-x))} : {}
+        const out={
+          ...(rain && i>caught ? {move:xy(0,1),sprint:true} : {}),
+          ...(i===release ? {action:'pass',edge:'release',held:.3,aim:xy(-1,0)} : {})
+        }
+        sync.input(command(s,seat,seat ? out : shot))
+        tick(shot,out)
+      }
+      if (i===caught || i===release) {
+        assert.equal(s.lastTouch.tick,i)
+        assert.equal(s.lastTouch.kind,i===caught?'catch':'throw')
+        assert.equal(s.lastTouch.playerId,keeper.id)
+      }
+      for (const event of s.events) if (event.tick===i) sync.receive({v:1,type:'event',event})
+      if (i===start || i%3===0) {
+        assert.ok(sync.receive(encodeSnapshot(s,prior,i,1.8e12+now)))
+        prior=structuredClone(s)
+      }
+      for (const half of [0,.5]) {
+        now=(i+half)*1000/60
+        const timing={},frame=sync.sample(now,timing)
+        const actor=frame.players.find(p=>p.id===keeper.id)
+        const options={poseTick:timing.playerTicks[actor.id]}
+        const touch=frame.lastTouch, fraction=timing.ballTick-frame.tick+1
+        if (touch?.playerId===actor.id && touch.tick===frame.tick && fraction>=touch.t && fraction<=1)
+          options.tickFraction=fraction
+        if (i===draw && !half) {
+          close(options.poseTick,poseTick,1e-5)
+          close(timing.ballTick,ballTick,1e-5)
+          assert.equal(touch.kind,'throw')
+          assert.equal(touch.tick,release)
+        }
+        for (const view of views) {
+          const {hz,phase,m,steps,gaps}=view
+          if ((half && hz!==120) || (hz===30 && i%2!==phase)) continue
+          m.draw(frame,hz,options,actor)
+          if (i<draw-2) continue
+          const at=`${hz} Hz at ${i+half}`
+          for (const step of steps) {
+            const travel=step((i+half)*hz/60)
+            if (i>=draw && i<=draw+2) assert.ok(travel<.26*Math.max(1,60/hz),`${at} glove step ${travel}`)
+          }
+          if (i<draw) continue
+          view.seen=true
+          for (const gap of gaps) {
+            const d=gap(vector().copy(frame.ball.pos))
+            assert.ok(d>-.01,`${at} glove overlap ${-d}`)
+            if (i===draw && !half) assert.ok(d<.025,`${at} glove separation ${d}`)
+          }
+          if (i===draw && !half) {
+            const shown=poses(m)
+            m.draw(frame,hz,{replay:true,tickFraction:1},actor)
+            m.draw(frame,hz,options,actor)
+            assert.deepEqual(poses(m),shown,`${at} live pose after replay`)
+          }
+          if (i===draw+9 && !half && hz===60) {
+            // The old release can remain lastTouch after a later selection.
+            // That switch must be equivalent to starting a fresh live track.
+            const changed={...frame,selected:[...frame.selected]}
+            changed.selected[1]=frame.selected[1]===keeper.id ? teams[1].find(p=>p.id!==keeper.id).id : keeper.id
+            assert.notEqual(changed.selected[1],frame.selected[1])
+            const fresh=modelFor(actor)
+            t.after(()=>fresh.dispose())
+            fresh.draw(changed,hz,options,actor)
+            m.draw(changed,hz,options,actor)
+            assert.deepEqual(poses(m),poses(fresh),`${at} stale throw on selection`)
+          }
+        }
+      }
+    }
+    assert.ok(views.every(v=>v.seen))
+  })
+}

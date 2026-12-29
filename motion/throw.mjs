@@ -10,9 +10,11 @@ export function createThrowGuide(THREE,joints,height,pads) {
   const armOrigin = new THREE.Vector3(), axis = new THREE.Vector3()
   const sweep = new THREE.Vector3(), normal = new THREE.Vector3(), offset = new THREE.Vector3()
   const inverse = new THREE.Quaternion(), turn = new THREE.Quaternion()
+  const basis = new THREE.Quaternion(), identity = new THREE.Quaternion()
 
   function capture(side) {
     return {side,hand:joints[side+'Hand'],center:new THREE.Vector3(),
+      pivot:new THREE.Vector3(),basis:new THREE.Quaternion(),
       bones:['Arm','ForeArm','Hand'].map(part=>({
         node:joints[side+part],base:new THREE.Quaternion(),shown:new THREE.Quaternion()
       }))}
@@ -27,9 +29,25 @@ export function createThrowGuide(THREE,joints,height,pads) {
     for (const {node,shown,base} of bones) node.quaternion.slerpQuaternions(shown,base,weight)
   }
 
+  // Keeping the previous local arm angles during a large torso correction
+  // can swing the palm far across the field. Measure that displacement first,
+  // then carry the old reach direction into the new shoulder frame. The
+  // elbow and wrist remain local, and the IK solution itself stays intact.
+  function transport(arm) {
+    offset.subVectors(arm.center,arm.pivot)
+      .applyQuaternion(inverse.copy(arm.basis).invert()).applyQuaternion(basis).add(armOrigin)
+    const weight=clamp((offset.distanceTo(arm.center)-.18)/.19,0,1)
+    if (!weight) return
+    normal.subVectors(arm.center,arm.pivot).normalize()
+    offset.subVectors(arm.center,armOrigin).normalize()
+    turn.setFromUnitVectors(normal,offset)
+    inverse.copy(basis).invert().multiply(turn).multiply(arm.basis)
+    arm.bones[0].shown.premultiply(turn.slerpQuaternions(identity,inverse,weight))
+  }
+
   // Prefer a short path back to IK. Reject a shorter path that would
   // pass through the ball as the predicted and confirmed poses meet.
-  function follow({hand,bones,center},points,ball,elapsed) {
+  function follow({hand,bones,center},{points,cuff},ball,elapsed) {
     let cost=Infinity, weight=1
     let maxTurn=0
     for (const {shown,base} of bones) maxTurn=Math.max(maxTurn,shown.angleTo(base))
@@ -61,7 +79,6 @@ export function createThrowGuide(THREE,joints,height,pads) {
     // Include up to 83 mm along the observed exit velocity for a ball
     // advancing between held player samples. This only tests clearance.
     const arm = bones[0].node
-    arm.getWorldPosition(armOrigin)
     for (let n=0;n<5;n++) {
       hand.worldToLocal(local.copy(ball.pos))
       hand.getWorldQuaternion(inverse).invert()
@@ -73,6 +90,14 @@ export function createThrowGuide(THREE,joints,height,pads) {
         const u=clamp(offset.dot(sweep)/lengthSq,0,1)
         const d=offset.addScaledVector(sweep,-u).length()
         if (d<distance) { distance=d; closest=pt; normal.copy(offset) }
+      }
+      // The seam between forearm and glove follows both bones. Test it
+      // against the displayed ball in wrist space with B10's skin weights.
+      turn.copy(hand.quaternion).invert()
+      for (const {rest,weight,point} of cuff) {
+        point.copy(rest).applyQuaternion(turn).lerp(rest,weight)
+        const d=offset.subVectors(point,local).length()
+        if (d<distance) { distance=d; closest=point; normal.copy(offset) }
       }
       if (!closest) break
       normal.applyQuaternion(inverse.invert()).normalize()
@@ -103,6 +128,12 @@ export function createThrowGuide(THREE,joints,height,pads) {
     lastBall.copy(ball.pos)
     for (const arm of arms) {
       for (const bone of arm.bones) bone.base.copy(bone.node.quaternion)
+      const shoulder=arm.bones[0].node
+      shoulder.parent.getWorldQuaternion(basis)
+      shoulder.getWorldPosition(armOrigin)
+      if (continuous) transport(arm)
+      arm.pivot.copy(armOrigin)
+      arm.basis.copy(basis)
       if (continuous) follow(arm,pads(arm.side),ball,Math.max(elapsed,Math.min(1,travel)))
       arm.hand.localToWorld(arm.center.set(0,-height*.046,0))
       for (const bone of arm.bones) bone.shown.copy(bone.node.quaternion)

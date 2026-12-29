@@ -200,13 +200,21 @@ function createSolver(THREE, { root, joints }) {
     const yawGoal = atan2(p.facing.x, p.facing.z)
     const elapsed = live ? poseTick-(cursor ?? poseTick) : s.tick-(tick ?? s.tick)
     const corrected = elapsed===0 && (yawGoal!==facing || p.stride!==stride)
+    const switched = own!==selected
     const rebase = live !== (cursor!==undefined) || (live &&
-      (own!==selected || corrected || elapsed<0 || elapsed>12))
-    const linked = live && cursor!=null && match===s.matchId && player===p.id &&
-      elapsed>=0 && elapsed<=3 && distance<.56 && s.tick>=tick && !placed
+      (switched || corrected || elapsed<0 || elapsed>12))
+    // On a throw the keeper can switch between prediction and interpolation.
+    // Preserve a dive across that short handoff (up to two 20 Hz packets),
+    // but never carry it across a placement, unrelated switch or rewind.
+    const throwSwitch = switched && s.lastTouch?.kind==='throw' && s.lastTouch.playerId===p.id &&
+      s.lastTouch.tick<=s.tick && s.tick-s.lastTouch.tick<=6 && keeperRole(p,s)
+    const adjacent = live && cursor!=null && match===s.matchId && player===p.id &&
+      elapsed>=0 && distance<.56 && s.tick>=tick && !placed && previous.phase===s.phase
+    const transfer = adjacent && throwSwitch && elapsed<=6 && gloves.dive>.02
+    const linked = adjacent && elapsed<=3 && (!switched || throwSwitch)
     cursor = live ? poseTick : undefined
     selected = own
-    const reset = rebase || placed || match !== s.matchId || player !== p.id || tick === undefined ||
+    const reset = (rebase && !transfer) || placed || match !== s.matchId || player !== p.id || tick === undefined ||
       s.tick < tick || s.tick - tick > 12 || distance > 1.8
     if (reset) contactFloor = placed ? s.tick : -Infinity
     const gap = s.tick - tick

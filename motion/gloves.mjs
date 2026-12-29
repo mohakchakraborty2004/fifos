@@ -30,7 +30,7 @@ export function createGloves(THREE, root, joints) {
   let commitment = 0, flight = 0, travel = 0, struck = 0, recovery = 0
   const plant = new THREE.Vector3()
   let support, push, planted, stepping, launchWeight, launchFlight
-  const guide = createThrowGuide(THREE,joints,height,side=>pads[side] ??= pad(side,side==='left' ? 1 : -1))
+  const guide = createThrowGuide(THREE,joints,height,pad)
 
   const pose = { settle, guide:guide.update, restore, withdraw, open, brace, aim, track, launch, fold, lift:0, hinge:0, flight:0, lean: 0, roll: 0, drop: 0 }
 
@@ -268,7 +268,7 @@ export function createGloves(THREE, root, joints) {
     if (palm.distanceTo(exit) > .24) return
     arm.getWorldPosition(elbow)
     axis.subVectors(palm,elbow).normalize()
-    const points = pads[side] ??= pad(side,lateral>0 ? 1 : -1)
+    const {points} = pad(side)
     const turn = clearArc(hand,points,exit,false)
     if (!turn) return
     q.setFromAxisAngle(local,turn.arc)
@@ -393,17 +393,24 @@ export function createGloves(THREE, root, joints) {
   const residual = new THREE.Vector3()
   const ballCentre = new THREE.Vector3()
   const local = new THREE.Vector3()
-  function pad(side,sign) {
+  function pad(side) {
+    if (pads[side]) return pads[side]
+    const sign=side==='left' ? 1 : -1
     const mesh=root.children.find(child=>child.isSkinnedMesh)
-    const points=[]
-    if (!mesh) return points
+    const points=[], cuff=[]
+    pads[side]={points,cuff}
+    if (!mesh) return pads[side]
     const {position,skinWeight,skinIndex}=mesh.geometry.attributes
     for (let i=0;i<position.count;i++) {
-      if (skinWeight.getX(i)<.999 || mesh.skeleton.bones[skinIndex.getX(i)].name!==side+'Hand') continue
-      points.push(new THREE.Vector3(position.getX(i)-sign*.12*height,
-        position.getY(i)-.49*height,position.getZ(i)))
+      if (mesh.skeleton.bones[skinIndex.getX(i)].name!==side+'Hand') continue
+      const rest=new THREE.Vector3(position.getX(i)-sign*.12*height,
+        position.getY(i)-.49*height,position.getZ(i))
+      const weight=skinWeight.getX(i)
+      if (weight>=.999) points.push(rest)
+      else if (mesh.skeleton.bones[skinIndex.getY(i)].name===side+'ForeArm')
+        cuff.push({rest,weight,point:new THREE.Vector3()})
     }
-    return points
+    return pads[side]
   }
 
   const lastAim = new THREE.Vector3()
@@ -495,7 +502,7 @@ export function createGloves(THREE, root, joints) {
     if (refine && weight>.995 && (gathering || blocked)) {
       // One bounded refinement in the same IK evaluation. Keep the elbow
       // limits and bone lengths, also for oblique, near-body deflections.
-      const points=pads[side] ??= pad(side,sign)
+      const {points}=pad(side)
       ballCentre.copy(hit).addScaledVector(normal,-.11)
       if (gathering) ballCentre.copy(glove)
       hand.worldToLocal(ballCentre)

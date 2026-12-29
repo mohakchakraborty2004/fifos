@@ -1,0 +1,42 @@
+import test from 'node:test'
+import { testLobby, testRooms, testJourney, testTimeout, playwrightTransport } from '../online-qa/index.mjs'
+
+const skipReplay = process.env.FIFOS_QA_SKIP_REPLAY === '1'
+const url = process.env.FIFOS_QA_URL
+const skip = !url && 'Set FIFOS_QA_URL to a running loopback FIFOS_TEST_MODE=1 server'
+const log = (t, result) => t.diagnostic(JSON.stringify(result))
+
+test('D01 rooms • invalid, simultaneous and third joins, expiry', { skip }, async t => {
+  log(t, await testRooms({ url }))
+})
+
+test('D01 journey • two sockets, recovery, full time, rematch', { skip }, async t => {
+  await testJourney({ url, skipReplay, log: result => log(t, result) })
+})
+
+test('D01 timeout • real grace, expired resume and forfeit', { skip }, async t => {
+  log(t, await testTimeout({ url }))
+})
+
+for (const rtt of [50, 100, 180]) {
+  test(`D01 network • simulated ${rtt} ms RTT, jitter and 2% loss model`, { skip }, async t => {
+    const { createSync } = await import('../sync/index.mjs')
+    await testJourney({ url, skipReplay, createSync, rtt, log: result => log(t, result) })
+  })
+}
+
+async function launch(t) {
+  const { chromium } = await import('playwright-core')
+  const browser = await chromium.launch({ executablePath: process.env.FIFOS_QA_CHROMIUM })
+  t.after(() => browser.close())
+  return browser
+}
+
+test('D01 Playwright • two real lobby screens and keyboard controls', { skip }, async t => {
+  log(t, await testLobby({ url, browser: await launch(t) }))
+})
+
+test('D01 Playwright • separate Chromium contexts over /ws', { skip }, async t => {
+  const transport = playwrightTransport(await launch(t))
+  await testJourney({ url, skipReplay, transport, log: result => log(t, result) })
+})

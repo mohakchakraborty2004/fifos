@@ -65,6 +65,7 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
   let serverOffset = 0
   let graceEnd = null
   let previousMarkup = ''
+  let summaryKey = null
 
   function network() {
     const {status, ping, room} = model
@@ -118,15 +119,33 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     if (disposed) return
     network()
     matchStatus()
-    shell.dataset.screen = model.room ? 'room' : model.screen
+    const key = model.room && model.phase === 'fulltime'
+      ? JSON.stringify([model.room.code, model.room.matchId]) : null
+    shell.dataset.screen = key ? 'fulltime' : model.room ? 'room' : model.screen
     const markup = view(model)
-    if (markup !== previousMarkup) {
+    if (markup !== previousMarkup || key !== summaryKey) {
       const current = doc.activeElement
-      const restore = content.contains(current) && (current.name || current.dataset.action)
+      const restore = content.contains(current) && !current.closest('[data-match-summary]') &&
+        (current.name || current.dataset.action)
+      if (key && key === summaryKey) {
+        // Never detach the HUD's subtree. Even reinserting it would lose focus.
+        const next = doc.createElement('template')
+        next.innerHTML = markup
+        for (const selector of [':scope > header', ':scope > footer']) {
+          const part = content.firstElementChild.querySelector(selector)
+          const replacement = next.content.firstElementChild.querySelector(selector)
+          if (!part.isEqualNode(replacement)) part.replaceWith(replacement)
+        }
+      } else {
+        content.innerHTML = markup
+      }
       previousMarkup = markup
-      content.innerHTML = markup
-      const key = focus || restore
-      if (key) content.querySelector(`[name="${key}"],[data-action="${key}"]`)?.focus({preventScroll: true})
+      summaryKey = key
+      const target = focus || restore
+      if (target) {
+        const controls = key ? content.querySelector(':scope > .match > footer') : content
+        controls.querySelector(`[name="${target}"],[data-action="${target}"]`)?.focus({preventScroll: true})
+      }
     }
     clock()
   }
@@ -264,12 +283,14 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     render()
   }
 
-  content.addEventListener('input', ({target}) => {
+  function input({target}) {
     if (target.name === 'nickname' || target.name === 'code') model[target.name] = target.value
-  })
-  content.addEventListener('change', change)
-  content.addEventListener('click', click)
-  content.addEventListener('submit', submit)
+  }
+  for (const [type, handle] of Object.entries({input, change, click, submit})) {
+    content.addEventListener(type, event => {
+      if (!event.target.closest('[data-match-summary]')) handle(event)
+    })
+  }
   render()
 
   return {

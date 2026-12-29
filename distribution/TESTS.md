@@ -69,10 +69,33 @@ ticks, median processing time was 0.434 ms and the 95th percentile was
 2.001 ms. No tick exceeded the [server's](../host/match.mjs) fixed
 1/60-second time budget.
 
-## Software rendering and kickoff input
+## Sustained software rendering on 8dca87c
 
 **Use Automatic for normal play.** Switch to **Overhead · 2D** if input
-feels slow. In two 30-second SwiftShader runs on `628540b`, D04 measured
+feels slow. D04 ran 30-second J, K, K sequences with two SwiftShader
+clients. During slow online play, High first reduces resolution and can
+then switch temporarily to Low at 960 × 540. A notice appears and the
+game restores the selected High setting on leaving the room.
+
+| Starting settings | Measured client | Frames/s | Frame interval, median / p95 (ms) | Releases recorded after switch |
+| --- | --- | ---: | --- | --- |
+| High / Automatic | High switched to Low | 14.08 | 66.7 / 99.9 | 43 of 54 |
+| Automatic / Automatic | Automatic | 13.374 | 66.7 / 100 | No switch |
+| High / High | First client switched to Low | 8.259 | 83.4 / 216.7 | 49 of 53 |
+| High / High | Second client switched to Low | 8.517 | 83.4 / 216.7 | 48 of 53 |
+
+Initial frame intervals ranged from 2.60 to 2.92 seconds. Switching to
+Low stalled rendering for up to 1.4 seconds. The fallback improved
+release delivery over the earlier High runs, but some releases were
+still missed. These tests do not establish hardware GPU performance.
+
+**Server timing** was measured separately from browser frame intervals.
+The host rejected no inputs. Three of 6,172 simulation steps exceeded
+the 1/60-second budget. The longest took 19.57 ms.
+
+## Earlier software rendering and kickoff input
+
+In two 30-second SwiftShader runs on `628540b`, D04 measured
 about 3 fps on High even at 540p. High missed most key releases.
 
 | Sustained run | High releases recorded | Automatic peer releases recorded |
@@ -95,8 +118,8 @@ made one check for fresh server state during the inputs. No server errors
 were reported.
 
 The High client's drawing buffer narrowed from 1920 to 960 and then
-640 pixels. The longest observed frame took **6,283 ms**. These mixed
-tests leave two simultaneous High clients unverified after the changes.
+640 pixels. The longest observed frame took **6,283 ms**. This revision
+predated the temporary switch to Low.
 
 ## Replay coverage
 

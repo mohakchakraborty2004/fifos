@@ -53,8 +53,8 @@ terminal to restore the defaults after setting PowerShell variables.
 
 **Start with Automatic.** Before kickoff, check **Settings → Graphics
 quality**. If controls feel delayed, switch to **Overhead · 2D**.
-Forcing **High · 3D** on a software renderer can cause long pauses, even
-when the game reduces resolution.
+Forcing **High · 3D** on a software renderer can cause long pauses and
+missed key releases, even after the game lowers graphics quality.
 
 1. **Host** · Keep the terminal running. Open the game URL, click **Create
    Room**, enter a nickname and click **Create Room** again.
@@ -123,8 +123,10 @@ Each player chooses their own **Graphics quality**.
   Otherwise it requests High.
 - **High · 3D** requests stadium reflections, floodlight glow and richer
   shadows even in a small window. Effects depend on hardware support.
-  During online play, the game can reduce resolution to keep High
-  effects enabled when frames take too long to draw.
+  If online play stays slow, the game first reduces the drawing width
+  to at most 960 pixels. If delays continue, a notice tells you the game
+  has switched to Low for this room. Leaving the room restores your
+  selected setting.
 - **Low · 3D** keeps the stadium, moving nets and animated players while
   reducing graphics work.
 - **Overhead · 2D** shows the pitch from above. Camera height, zoom and

@@ -542,7 +542,7 @@ export function planAI(s, ctx) {
     if (first && distance(first.pos, s.ball.pos) < 1) possession = first.team
   }
 
-  for (const team of [0, 1]) {
+  for (const team of /** @type {const} */ ([0, 1])) {
     // Resolve from the original squad order on every tick. Even an idle
     // outfield command would reserve the stand-in's slot ahead of C08.
     const keeperId = effectiveKeeper(s, team)?.id

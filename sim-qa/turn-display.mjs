@@ -1,5 +1,5 @@
 import {Vector3} from 'three'
-import {radius} from './support.mjs'
+import {radius,check} from './support.mjs'
 import {createViews} from './skins.mjs'
 import {bootGeometry} from './boot-contacts.mjs'
 import {soleProbe,stances,distribution} from './stance.mjs'
@@ -111,11 +111,16 @@ export function inspectTurnContacts(options={},rate={fps:60}) {
   const {mode='lane',id='CBA-orl',from=0,to=Infinity} = options
   const frames = [], hits = []
   const run = {lane:playLane,practice:playTurn,pad:playPad}[mode]
-  run(options,s=>{
+  run(options,(s,_,touches)=>{
     frames.push({s:structuredClone(s)})
+    if (s.tick<from || s.tick>to) return
+    const relevant = h=>h?.tick===s.tick && h.playerId===id && h.kind==='dribble'
+    const accepted = (touches??s.events.filter(e=>e.type==='kick')).filter(relevant)
     const h = s.lastTouch
-    if (h?.tick===s.tick && h.playerId===id && h.kind==='dribble' && s.tick>=from && s.tick<=to)
-      hits.push(structuredClone(h))
+    if (!accepted.length && !relevant(h)) return
+    check(accepted.length===1 && relevant(h) && accepted[0].t===h.t && accepted[0].foot===h.foot,
+      'one confirmed dribble visible in lastTouch',{tick:s.tick,accepted,lastTouch:h})
+    hits.push(structuredClone(h))
   })
   const views = createViews({kitMotion:true})
   const schedule = []

@@ -152,13 +152,26 @@ if (process.env.D02_TURN_CONTACTS==='1') {
   ]) test(`D02 carrier surface ${trace.mode} ${trace.angle} seed=42`,async()=>{
     const {inspectTurnContacts} = await import('../sim-qa/turn-display.mjs')
     const misses = []
+    let confirmed
     for (const rate of [{fps:30},{fps:30,odd:true},{fps:60},{fps:120}]) {
       const hits = inspectTurnContacts(trace,rate)
-      assert.ok(hits.length,'no renewed dribble in the measured interval')
+      assert.ok(hits.length>=2,'expected renewed and follow-up dribbles in the measured interval')
+      const signatures = hits.map(({tick,t,foot})=>[tick,t,foot])
+      confirmed ??= signatures
+      assert.deepEqual(signatures,confirmed,'confirmed touches changed with display cadence')
       for (const hit of hits) {
         assert.ok(['L','R'].includes(hit.foot),'missing confirmed dribble foot')
-        if (!hit.drawn) continue
-        assert.equal(hit.impact.length,2)
+        assert.ok(Number.isFinite(hit.t) && hit.t>=0 && hit.t<=1)
+        const scheduled = rate.fps!==30 || hit.tick%2===Number(!!rate.odd)
+        assert.equal(hit.drawn,scheduled,'missing or unscheduled display sample at '+hit.tick)
+        if (!scheduled) continue
+        for (const levels of [hit.impact,hit.endpoint]) {
+          assert.equal(levels.length,2)
+          for (const feet of levels) {
+            assert.equal(feet.length,2)
+            assert.ok(feet.every(Number.isFinite))
+          }
+        }
         for (const [level,feet] of hit.impact.entries()) {
           const named = hit.foot==='L'?0:1
           const gap = feet[named], other = feet[1-named]

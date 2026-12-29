@@ -112,7 +112,7 @@ export function playLane({seed=42,angle=90,gear='jog',carrier=true,stop=false,
         stepBall(s,ctx)
         updatePossession(s,ctx)
       }
-      record(s,c)
+      record(s,c,ctx.touches)
     }
   } finally { input.dispose() }
   return s

@@ -1,0 +1,527 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createMatch, stepMatch, recordInjury } from '../match/index.mjs'
+import { clubs } from '../roster/index.mjs'
+import { stepBall } from '../ball/index.mjs'
+import { decide } from '../referee/index.mjs'
+import { prepareRestart, executeRestart, confirmRestart, signalDelay } from '../restarts/index.mjs'
+
+const zero = () => ({x:0,z:0})
+const copy = obj => JSON.parse(JSON.stringify(obj))
+const dist = (a,b) => Math.hypot(a.x-b.x,a.z-b.z)
+
+function state(kind,team=0,pos={x:23,z:-3}) {
+  const options = {matchId:'C12',seed:42,clubs:['CBA','VGR'],
+    settings:{halfSeconds:360,knockout:true,weather:'dry',stadium:'Harbour'}}
+  const s = createMatch(options)
+  s.players = clubs.slice(0,2).flatMap((club,team) => club.xi.map((id,i) => {
+    const {position,role,number,attributes} = club.players.find(p => p.id === id)
+    const home = {x:(team ? 1 : -1)*(50-4.9*i),z:i-5}
+    return {id,team,position,role,number,attributes,home,pos:{...home},vel:zero(),
+      facing:{x:s.attack[team],z:0},stamina:1,balance:1,stride:0,recovery:0,yellow:0,red:false}
+  }))
+  s.selected = [clubs[0].xi[9],clubs[1].xi[9]]
+  s.nextSelected = [clubs[0].xi[10],clubs[1].xi[10]]
+  s.phase = kind === 'kickoff' ? 'kickoff' : 'restart'
+  s.restart = {kind,team,pos}
+  return s
+}
+
+function frame(s) {
+  s.tick++
+  const ctx = {dt:1/60,commands:{},contacts:[],touches:[],evidence:[],prevBall:{...s.ball.pos},
+    path:[],clubs,rng:()=>0.5,emit(type,data) {
+      const event = {id:s.matchId+':'+s.events.length,tick:s.tick,type,...data}
+      s.events.push(event)
+      return event
+    }}
+  prepareRestart(s,ctx)
+  return ctx
+}
+
+function input(s,ctx,action='pass',extra={},id=s.restart.takerId) {
+  ctx.commands[id] = {tick:s.tick,seq:s.tick,matchId:s.matchId,move:zero(),
+    aim:{x:s.attack[s.restart.team],z:0},action,edge:'release',held:0.3,
+    sprint:false,shield:false,assist:0,...extra}
+}
+
+for (const kind of ['kickoff','throw','goalKick','corner','direct','indirect','penalty']) {
+  test(kind+' permits an immediate legal restart at either end after a physics touch', () => {
+    for (const team of [0,1]) for (const attack of [[1,-1],[-1,1]]) {
+      const s = state(kind,team)
+      s.attack = attack
+      const ctx = frame(s)
+      const {takerId,pos} = s.restart
+      assert.equal(s.selected[team],takerId)
+      assert.ok(s.players.some(p => p.team === team && p.id === takerId))
+      if (kind === 'kickoff') assert.deepEqual(pos,zero())
+      if (kind === 'corner') assert.ok(dist(pos,{x:52.5*attack[team],z:-34}) < 1)
+      if (kind === 'goalKick') {
+        assert.ok(-pos.x*attack[team]>=47 && Math.abs(pos.z)<=9.16)
+        assert.equal(takerId,clubs[team].xi[0])
+      }
+      if (kind === 'throw') assert.deepEqual(pos,{x:23,z:-34})
+      if (kind === 'penalty') assert.deepEqual(pos,{x:41.5*attack[team],z:0})
+      input(s,ctx)
+      const ball = copy(s.ball)
+      executeRestart(s,ctx)
+      executeRestart(s,ctx)
+      assert.equal(ctx.contacts.length,1)
+      assert.equal(ctx.contacts[0].playerId,takerId)
+      assert.deepEqual(s.ball,ball)
+      assert.equal(s.lastTouch,null)
+      assert.deepEqual(ctx.touches,[])
+      assert.equal(confirmRestart(s,ctx),false)
+      stepBall(s,ctx)
+      assert.equal(confirmRestart(s,ctx),true)
+      assert.equal(s.phase,'live')
+      assert.equal(s.restart,null)
+      assert.deepEqual(s.lastRestart,{kind,team,pos,takerId,tick:s.tick,t:0,otherTouched:false})
+      assert.equal(confirmRestart(s,ctx),false)
+      assert.equal(s.events.filter(e=>e.reason === 'taken').length,1)
+      stepMatch(s,decide(s,ctx),ctx)
+      assert.equal(s.phase,'live')
+      assert.ok(s.clock>0)
+      assert.deepEqual(s.score,[0,0])
+    }
+  })
+}
+
+test('drop respects the penalty area, four metres, first ground bounce and early interference',()=>{
+  const s = state('drop',0,{x:45,z:0})
+  s.players.forEach(p => {p.pos = {...s.restart.pos}})
+  let ctx = frame(s)
+  assert.equal(s.restart.team,1)
+  assert.equal(s.restart.takerId,clubs[1].xi[0])
+  for (const p of s.players) if (p.id !== s.restart.takerId) assert.ok(dist(p.pos,s.restart.pos)>=4)
+  executeRestart(s,ctx)
+  assert.deepEqual(ctx.contacts,[])
+  const y = s.ball.pos.y
+  assert.ok(y>0.11)
+  assert.equal(confirmRestart(s,ctx),false)
+  s.ball.pos.y = y/2
+  ctx = frame(s)
+  assert.equal(s.ball.pos.y,y/2)
+  executeRestart(s,ctx)
+  ctx.touches.push({t:0.12,playerId:s.restart.takerId})
+  assert.equal(confirmRestart(s,ctx),false)
+  assert.equal(s.events.at(-1).reason,'dropTouchedEarly')
+  ctx = frame(s)
+  executeRestart(s,ctx)
+  assert.equal(s.ball.pos.y,y)
+  for (let i=0;i<45;i++) {
+    stepBall(s,ctx)
+    if (confirmRestart(s,ctx)) break
+    ctx = frame(s)
+    executeRestart(s,ctx)
+  }
+  assert.ok(ctx.path.some(sample => sample.pos.y<=0.11001))
+  assert.ok(s.lastRestart.t>0 && s.lastRestart.t<=1)
+  assert.equal(s.lastTouch,null)
+  assert.equal(s.phase,'live')
+})
+
+for (const kind of ['throw','goalKick']) {
+  test(kind+' delay starts on signal and expires at exactly 300 ticks, even on release',()=>{
+    const s = state(kind,1,{x:49,z:-7})
+    s.lifecycle.started = true
+    s.settings.halfSeconds = 15
+    let ctx = frame(s)
+    executeRestart(s,ctx)
+    assert.equal(s.restart.countdown,undefined)
+    ctx = frame(s)
+    assert.equal(signalDelay(s,ctx),true)
+    const start = s.tick
+    for (let i=0;i<300;i++) {
+      if (i) ctx = frame(s)
+      if (i===120) assert.equal(signalDelay(s,ctx),false)
+      executeRestart(s,ctx)
+      stepBall(s,ctx)
+      confirmRestart(s,ctx)
+      stepMatch(s,decide(s,ctx),ctx)
+      assert.equal(s.restart.countdown,5-Math.floor(i/60))
+      assert.equal(s.restart.team,1)
+    }
+    ctx = frame(s)
+    input(s,ctx)
+    executeRestart(s,ctx)
+    assert.deepEqual(ctx.contacts,[])
+    assert.equal(s.tick-start,300)
+    assert.equal(s.clock,900)
+    assert.equal(s.added,900)
+    assert.equal(s.events.filter(e=>e.reason === 'unfairDelay').length,1)
+    assert.equal(s.restart.team,0)
+    assert.equal(s.restart.kind,kind === 'throw' ? 'throw' : 'corner')
+    assert.deepEqual(s.restart.pos,kind === 'throw' ? {x:49,z:-34} : {x:52,z:-33.5})
+    ctx = frame(s)
+    input(s,ctx)
+    executeRestart(s,ctx)
+    stepBall(s,ctx)
+    assert.equal(confirmRestart(s,ctx),true)
+    assert.equal(s.lastRestart.team,0)
+  })
+
+  test(kind+' may be taken on the final tick of an automatic referee signal',()=>{
+    const s = state(kind)
+    executeRestart(s,frame(s))
+    s.tick += 479
+    executeRestart(s,frame(s))
+    assert.equal(s.restart.countdown,5)
+    s.tick += 298
+    const ctx = frame(s)
+    input(s,ctx)
+    executeRestart(s,ctx)
+    assert.equal(s.restart.countdown,1)
+    stepBall(s,ctx)
+    assert.equal(confirmRestart(s,ctx),true)
+  })
+}
+
+test('kickoff, goal kick, throw and corner positions remain legal after movement',()=>{
+  for (const kind of ['kickoff','goalKick','throw','corner']) {
+    const s = state(kind)
+    const ctx = frame(s)
+    for (const p of s.players) p.pos = {...s.restart.pos}
+    executeRestart(s,ctx)
+    for (const p of s.players) {
+      if (kind === 'kickoff' && p.id !== s.restart.takerId) assert.ok(p.pos.x*s.attack[p.team]<=0)
+      if (!p.team) continue
+      if (kind === 'goalKick') assert.ok(p.pos.x > -36 || Math.abs(p.pos.z)>20.16)
+      if (kind === 'kickoff') assert.ok(dist(p.pos,zero())>=9.15)
+      if (kind === 'corner') assert.ok(dist(p.pos,{x:52.5,z:-34})>=10.15)
+      if (kind === 'throw') assert.ok(dist(p.pos,s.restart.pos)>=2)
+    }
+  }
+})
+
+test('free kicks respect wall clearance, goal-line exception and penalty area exclusion',()=>{
+  for (const [kind,x] of [['direct',25],['indirect',51],['direct',-38]]) {
+    const s = state(kind,0,{x,z:0})
+    const ctx = frame(s)
+    const r = s.restart
+    if (kind === 'indirect') assert.equal(r.pos.x,47)
+    if (x>0) assert.equal(r.wall.length,3)
+    for (const p of s.players) p.pos = {...(r.wall[0]?.pos ?? r.pos)}
+    executeRestart(s,ctx)
+    for (const p of s.players) {
+      if (p.team === 0) {
+        for (const w of r.wall) assert.ok(dist(p.pos,w.pos)>=1)
+      } else {
+        assert.ok(dist(p.pos,r.pos)>=9.15 || (p.pos.x===52.5 && Math.abs(p.pos.z)<=3.66))
+        if (x<0) assert.ok(p.pos.x>-36)
+      }
+    }
+  }
+})
+
+test('unavailable takers, wrong commands, cancelling and JSON replay mid-charge',()=>{
+  const s = state('direct')
+  const dismissed = s.players[2]
+  dismissed.red = true
+  s.restart.takerId = dismissed.id
+  let ctx = frame(s)
+  assert.notEqual(s.restart.takerId,dismissed.id)
+  input(s,ctx,'pass',{},dismissed.id)
+  assert.equal(executeRestart(s,ctx),null)
+  recordInjury(s,{playerId:s.restart.takerId,reason:'strain'})
+  const previous = s.restart.takerId
+  ctx = frame(s)
+  assert.notEqual(s.restart.takerId,previous)
+  input(s,ctx,'shot',{edge:'press'})
+  assert.equal(executeRestart(s,ctx),null)
+  ctx = frame(s)
+  input(s,ctx,'cancel')
+  assert.equal(executeRestart(s,ctx),null)
+  assert.equal(s.restart.charge,undefined)
+  ctx = frame(s)
+  input(s,ctx,'run',{edge:'press'})
+  executeRestart(s,ctx)
+  ctx = frame(s)
+  const receiver = s.nextSelected[0]
+  assert.equal(ctx.commands[receiver].sprint,true)
+  input(s,ctx,'shot',{edge:'hold',held:0.85})
+  assert.equal(executeRestart(s,ctx),null)
+  assert.equal(s.restart.charge.power,1)
+  const release = state => {
+    const next = frame(state)
+    input(state,next,'shot',{move:{x:0,z:1},held:0,shield:true})
+    return executeRestart(state,next)
+  }
+  const cloned = copy(s)
+  const plan = release(s)
+  assert.deepEqual(plan,release(cloned))
+  assert.deepEqual(s,cloned)
+  assert.ok(plan.impulse.x>13)
+  assert.ok(plan.spin.y>0)
+})
+
+test('penalty keeper moves along the line and cannot encroach, even on a dive',()=>{
+  const s = state('penalty',1)
+  const ctx = frame(s)
+  const {keeperId,takerId,pos} = s.restart
+  for (const p of s.players) p.pos = {...pos}
+  input(s,ctx,'rush',{move:{x:1,z:1},aim:{x:0,z:1}},keeperId)
+  input(s,ctx,'shot',{aim:{x:1,z:0.8}})
+  const c = executeRestart(s,ctx)
+  assert.ok(c.impulse.x<0 && c.impulse.z>0)
+  assert.equal(s.selected[0],keeperId)
+  for (const p of s.players) {
+    if (p.id === keeperId) {
+      assert.equal(p.pos.x,-52.5)
+      assert.ok(p.pos.z>0 && p.pos.z<3.66)
+    } else if (p.id !== takerId) {
+      assert.ok(p.pos.x>-36 && dist(p.pos,pos)>=9.15)
+    }
+  }
+  stepBall(s,ctx)
+  assert.equal(confirmRestart(s,ctx),true)
+  assert.equal(s.lastRestart.dive,1)
+})
+
+test('a throw is live only on entry, a grounded throw outside is retaken',()=>{
+  for (const enter of [true,false]) {
+    const s = state('throw')
+    let ctx = frame(s)
+    input(s,ctx)
+    executeRestart(s,ctx)
+    stepBall(s,ctx)
+    s.ball.pos.z = -34.2
+    assert.equal(confirmRestart(s,ctx),false)
+    const released = s.tick
+    ctx = frame(s)
+    input(s,ctx)
+    executeRestart(s,ctx)
+    assert.deepEqual(ctx.contacts,[])
+    if (enter) s.ball.pos.z = -33.9
+    else s.ball.pos.y = 0.11
+    assert.equal(confirmRestart(s,ctx),enter)
+    if (enter) assert.equal(s.lastRestart.tick,released)
+    else {
+      assert.equal(s.events.at(-1).reason,'throwOutside')
+      assert.equal(s.restart.team,0)
+    }
+  }
+})
+
+test('preparation never starts during a lifecycle pause, or without a taker',()=>{
+  const s = state('kickoff')
+  for (const phase of ['setup','goal','countdown','halftime','stoppage','extra','fulltime']) {
+    s.phase = phase
+    const ctx = frame(s)
+    assert.equal(executeRestart(s,ctx),null)
+    assert.equal(confirmRestart(s,ctx),false)
+    assert.equal(s.restart.preparedTick,undefined)
+    assert.equal(s.events.length,0)
+  }
+  s.players = []
+  s.phase = 'kickoff'
+  assert.equal(executeRestart(s,frame(s)),null)
+})
+
+test('same-tick follow-up touches remain ordered for C11',()=>{
+  const s = state('indirect')
+  const ctx = frame(s)
+  input(s,ctx)
+  executeRestart(s,ctx)
+  stepBall(s,ctx)
+  const first = s.lastTouch
+  s.lastTouch = {...first,t:0.8,team:1,playerId:clubs[1].xi[3]}
+  ctx.touches.push(s.lastTouch)
+  assert.equal(confirmRestart(s,ctx),true)
+  assert.equal(s.lastRestart.takerId,first.playerId)
+  assert.equal(s.lastRestart.otherTouched,false)
+  assert.deepEqual(ctx.touches,[first,s.lastTouch])
+})
+
+function shoot(s,interfere,goal) {
+  const snapshot = copy(s.shootout)
+  const ctx = frame(s)
+  const {team,takerId,keeperId,pos} = s.restart
+  assert.equal(team,snapshot.team)
+  assert.equal(takerId,snapshot.takerId)
+  assert.deepEqual(pos,{x:41.5,z:0})
+  assert.equal(s.players.find(p=>p.id===keeperId).pos.x,52.5)
+  for (const p of s.players) {
+    if (p.id===takerId || p.id===keeperId || p.red) continue
+    if (p.position==='GK') assert.deepEqual(p.pos,{x:52.5,z:20.16})
+    else assert.ok(dist(p.pos,zero())<9.15)
+  }
+  input(s,ctx,'shot',{aim:goal ? {x:1,z:0} : {x:0,z:1}})
+  assert.ok(executeRestart(s,ctx).impulse.x>0)
+  if (interfere) {
+    const c = ctx.contacts[0]
+    ctx.contacts[0] = {...c,id:'interference',playerId:keeperId,team:1-team}
+  }
+  stepBall(s,ctx)
+  assert.equal(confirmRestart(s,ctx),!interfere)
+  assert.equal(s.phase,'shootout')
+  assert.deepEqual(s.shootout,snapshot)
+  assert.equal(decide(s,ctx),null)
+  stepMatch(s,null,ctx)
+  if (interfere) return
+  // Follow B02's actual flight until C11 resolves the attempt.
+  for (let i=0;i<120;i++) {
+    assert.equal(s.restart,null)
+    assert.equal(s.phase,'shootout')
+    const next = frame(s)
+    assert.equal(executeRestart(s,next),null)
+    assert.deepEqual(next.contacts,[])
+    stepBall(s,next)
+    assert.equal(confirmRestart(s,next),false)
+    const decision = decide(s,next)
+    stepMatch(s,decision,next)
+    if (!decision) continue
+    assert.equal(decision.attempt,snapshot.attempt)
+    assert.equal(decision.type,goal ? 'goal' : 'miss')
+    assert.equal(decision.shootout,true)
+    return
+  }
+  assert.fail('C11 did not resolve the kick')
+}
+
+for (const length of [6,24]) {
+  test('B12 and C11 complete a '+length+'-kick shoot-out with a retake at +X',()=>{
+    const s = state('kickoff')
+    s.phase = 'live'
+    s.restart = null
+    s.period = 4
+    s.clock = 900
+    s.score = [2,2]
+    s.attack = [-1,1]
+    stepMatch(s,null,frame(s))
+    assert.equal(s.phase,'shootout')
+    for (let attempt=1;attempt<=length;attempt++) {
+      const team = (attempt-1)%2
+      const {takerId} = s.shootout
+      assert.equal(s.shootout.team,team)
+      assert.equal(s.shootout.attempt,attempt)
+      assert.equal(s.shootout.kicks.length,attempt-1)
+      if (attempt===2) {
+        shoot(s,true,false)
+        assert.equal(s.restart.takerId,takerId)
+        assert.equal(s.shootout.attempt,2)
+      }
+      shoot(s,false,team===0 || (length===24 && attempt<length))
+      assert.deepEqual(s.score,[2,2])
+    }
+    assert.equal(s.phase,'fulltime')
+    assert.equal(s.winner,0)
+    assert.deepEqual(s.shootout.score,length===6 ? [3,0] : [12,11])
+    const ids = s.shootout.kicks.slice(0,22).map(k=>k.playerId)
+    assert.equal(new Set(ids).size,Math.min(length,22))
+  })
+}
+
+test('B04 press, missing input, stale or foreign release and cancel cannot commit a kick',()=>{
+  const s = state('kickoff')
+  for (const extra of [{edge:'press'},null,{tick:1},{matchId:'wrong'}]) {
+    const ctx = frame(s)
+    if (extra) input(s,ctx,'pass',extra)
+    assert.equal(executeRestart(s,ctx),null)
+    assert.deepEqual(ctx.contacts,[])
+  }
+  const ctx = frame(s)
+  input(s,ctx,'cancel')
+  assert.equal(executeRestart(s,ctx),null)
+  assert.equal(s.restart.charge,undefined)
+})
+
+test('an extended penalty retains the B12 flag through retake and legal release',()=>{
+  const s = state('penalty')
+  s.penaltyExtended = true
+  let ctx = frame(s)
+  input(s,ctx,'shot')
+  executeRestart(s,ctx)
+  stepBall(s,ctx)
+  s.ball.pos = {...s.restart.pos,y:0.11}
+  assert.equal(confirmRestart(s,ctx),false)
+  assert.equal(s.penaltyExtended,true)
+  assert.equal(s.events.at(-1).reason,'stationary')
+  ctx = frame(s)
+  input(s,ctx,'shot')
+  executeRestart(s,ctx)
+  stepBall(s,ctx)
+  assert.equal(confirmRestart(s,ctx),true)
+  assert.equal(s.phase,'live')
+  assert.equal(s.penaltyExtended,true)
+  assert.equal(s.lastRestart.kind,'penalty')
+})
+
+function crossing(ctx,x,z=0) {
+  ctx.path = [{t:0,pos:{x:Math.sign(x)*52,y:1,z}},{t:1,pos:{x,y:1,z}}]
+}
+
+test('C11 boundary decisions feed directly into C12',()=>{
+  for (const [x,z,team,expected] of [[53,0,0,'kickoff'],[53,10,1,'corner'],
+    [53,10,0,'goalKick'],[21,35,1,'throw']]) {
+    const s = state('kickoff')
+    s.phase = 'live'
+    s.restart = null
+    const ctx = frame(s)
+    s.lastTouch = {team,playerId:clubs[team].xi[1],tick:s.tick-1,t:0,kind:'pass'}
+    ctx.path = [{t:0,pos:{x:0,y:1,z:0}},{t:1,pos:{x,y:1,z}}]
+    const decision = decide(s,ctx)
+    s.restart = decision.restart
+    assert.equal(s.restart.kind,expected)
+    s.phase = 'restart'
+    const next = frame(s)
+    input(s,next)
+    executeRestart(s,next)
+    stepBall(s,next)
+    assert.equal(confirmRestart(s,next),true)
+    assert.equal(decide(s,next),null)
+    assert.equal(s.lastRestart.kind,expected)
+  }
+})
+
+test('C11 rejects direct throws, indirect goals, direct own goals and same-tick second touches',()=>{
+  for (const [kind,x,outcome] of [['throw',53,'goalKick'],['indirect',53,'goalKick'],
+    ['kickoff',-53,'corner'],['corner',53,'goal'],['direct',53,'goal'],['direct',0,'indirect']]) {
+    const s = state(kind)
+    const ctx = frame(s)
+    input(s,ctx)
+    executeRestart(s,ctx)
+    stepBall(s,ctx)
+    if (!x) ctx.touches.push({...s.lastTouch,t:0.6})
+    assert.equal(confirmRestart(s,ctx),true)
+    if (x) crossing(ctx,x)
+    const ruling = decide(s,ctx)
+    assert.equal(ruling.type === 'goal' ? 'goal' : ruling.restart.kind,outcome)
+    if (!x) assert.equal(ruling.reason,'secondTouch')
+  }
+})
+
+test('outfield AI covers a disconnected side without taking over a neutral human keeper',()=>{
+  const s = state('goalKick')
+  frame(s)
+  for (const human of [true,false]) {
+    s.tick += 60
+    const ctx = frame(s)
+    for (const p of s.players) {
+      if (p.team === 0 && (human || p.position !== 'GK')) input(s,ctx,'none',{edge:'hold'},p.id)
+    }
+    executeRestart(s,ctx)
+    assert.equal(ctx.contacts.length,human ? 0 : 1)
+    stepBall(s,ctx)
+    assert.equal(confirmRestart(s,ctx),!human)
+  }
+  assert.equal(s.lastTouch.kind,'loft')
+  assert.equal(s.lastRestart.kind,'goalKick')
+})
+
+test('the drop receiver cannot offer C04 a strike during the fall',()=>{
+  const s = state('drop')
+  for (let i=0;i<60 && s.restart;i++) {
+    const ctx = frame(s)
+    input(s,ctx)
+    const id = s.restart.takerId
+    executeRestart(s,ctx)
+    assert.equal(ctx.commands[id],undefined)
+    assert.deepEqual(ctx.contacts,[])
+    stepBall(s,ctx)
+    confirmRestart(s,ctx)
+    stepMatch(s,decide(s,ctx),ctx)
+  }
+  assert.equal(s.phase,'live')
+  assert.equal(s.lastTouch,null)
+})

@@ -1113,3 +1113,70 @@ test('running touches alternate fixed supports in live play and Pitchside replay
     assert.ok(Math.min(...plants) >= 5, 'plant counts '+plants)
   }
 })
+
+// A closest point may lie between the coarser broadcast mesh vertices.
+function bootDistance(mesh,side,point) {
+  const {index,attributes:{skinIndex}} = mesh.geometry
+  const bones = mesh.skeleton.bones
+  const tri = new THREE.Triangle(), nearest = vector()
+  const vertices = new Map()
+  for (let i=0;i<skinIndex.count;i++) {
+    if (bones[skinIndex.getX(i)].name!==side+'Foot') continue
+    const second = bones[skinIndex.getY(i)].name
+    if (second===side+'Foot' || second===side+'Toe')
+      vertices.set(i,mesh.getVertexPosition(i,vector()).applyMatrix4(mesh.matrixWorld))
+  }
+  let gap = Infinity
+  for (let i=0;i<index.count;i+=3) {
+    const a=vertices.get(index.getX(i)), b=vertices.get(index.getX(i+1)), c=vertices.get(index.getX(i+2))
+    if (a && b && c)
+      gap = Math.min(gap,tri.set(a,b,c).closestPointToPoint(point,nearest).distanceTo(point))
+  }
+  return gap
+}
+
+test('rear reception clears both boots and transfers to the named through-pass foot', async t => {
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {playOpening} = await import('../sim-qa/opening.mjs')
+  for (const replay of [false,true]) {
+    const game = createPractice({seed:replay ? 20260054 : 42})
+    const actor = s => s.players.find(q=>q.id==='CBA-sar')
+    const tracks = [60,120,30,30].map((hz,k) => {
+      const m = modelFor(actor(game.getState()))
+      t.after(()=>m.dispose())
+      return {hz,m,odd:k%2,hits:[]}
+    })
+    await playOpening(game,'cutback',(_,s)=>{
+      if (s.tick > 54 || (replay && s.tick < 18)) return
+      for (const {hz,m,odd,hits} of tracks) {
+        if (hz===30 && s.tick%2!==odd) continue
+        const legs = [m.joints.leftFoot,m.joints.rightFoot]
+        const old = legs.map(j=>j.getWorldPosition(vector()))
+        const angles = anglesOf(m.joints)
+        m.draw(s,hz,{replay},actor(s))
+        if (s.tick<29) continue
+        const ticks = hz===30 ? 2 : 1
+        const travel = legs.map((j,i)=>j.getWorldPosition(vector()).distanceTo(old[i]))
+        assert.ok(Math.max(...travel) <= .25*ticks, 'ankle travel at '+s.tick)
+        assert.ok(angularStep(angles,anglesOf(m.joints)) < .55*ticks, 'joint step at '+s.tick)
+        if (s.tick >= 45+ticks) assert.ok(travel[1]<1e-6,'plant at '+s.tick)
+        const hit = s.lastTouch?.tick === s.tick ? s.lastTouch : null
+        if (hit) hits.push(hit.tick)
+        if (s.tick < 33 || s.tick > 45) continue
+        for (const mesh of surfaces(m.root)) {
+          for (const side of ['left','right']) {
+            if (hit && side === (hit.foot==='L'?'left':'right')) {
+              assert.ok(bootDistance(mesh,side,hit.contactPoint)<.01)
+              assert.ok(Math.abs(bootDistance(mesh,side,hit.pos)-.11)<.01)
+            } else {
+              assert.ok(bootDistance(mesh,side,hit?.pos ?? s.ball.pos)>.11, side+' at '+s.tick)
+              assert.ok(bootDistance(mesh,side,s.ball.pos)>.11, side+' after '+s.tick)
+            }
+          }
+        }
+      }
+    })
+    for (const {hz,odd,hits} of tracks)
+      assert.deepEqual(hits,hz===30 ? (odd ? [33,45] : [44]) : [33,44,45])
+  }
+})

@@ -97,7 +97,9 @@ export function createReception(THREE, legs) {
       Math.abs(sideBall) > .3 && towards > 0 && rate2 > 9 && miss < .78 && ball.y < .45
     const backswing = inbound ? smooth((.19-closest)/.135) : 0
     if (inbound && !wind) trailing = legs[Number(sideBall < 0)]
-    wind += (backswing-wind) * (backswing > wind ? 1 : decay)
+    // A turn can put a fast pass behind the hip in one sample. Unload the
+    // rear leg over several ticks even if the predicted crossing is imminent.
+    wind += Math.min(.255,(backswing-wind) * (backswing > wind ? 1 : decay))
     if (wind > .002) {
       const wide = trailing.sign * .34
       target.set(p.pos.x + cos(yaw)*wide - sin(yaw)*.39, trailing.sole+.092,

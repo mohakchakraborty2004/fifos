@@ -81,13 +81,20 @@ function createSolver(THREE, { root, joints }) {
     const brace = kind === 'cutback' && !reset ? carry.anchor(standing,support) : undefined
     supportYaw = brace ?? reception.anchor(standing,kicking,support)
     const fore = (point.x - origin.x) * sin(yaw) + (point.z - origin.z) * cos(yaw)
+    const transfer = !reset && carry.ready(kicking) && named === kicking && fore < -.16
+    if (transfer) {
+      const side = standing.sign*.20
+      support.set(origin.x + cos(yaw)*side - sin(yaw)*.145,standing.sole,
+        origin.z - sin(yaw)*side - cos(yaw)*.145)
+      supportYaw = yaw + standing.sign*.10
+    }
     kickYaw = yaw + clamp(atan2(side - kicking.sign * .095, Math.max(.22, fore)), -.94, .94)
     boot.place(kicking,point,event.contactPoint,kickYaw)
     const power = shots.has(kind) ? 1 : passes.has(kind) || kind === 'kick' ? .74 :
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     contact = {
       tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
-      landingYaw:yaw, oldYaw, running:kind === 'dribble' && speed > 3,
+      landingYaw:yaw, oldYaw, transfer, running:kind === 'dribble' && speed > 3,
       // A passive deflection is a recoil, not a second kick.
       foot: !upperBody.has(kind) && kind !== 'block' && !event.outcome,
       side: Math.sign(side || lateral || 1)
@@ -267,7 +274,9 @@ function createSolver(THREE, { root, joints }) {
     let wind = 0
     if (strike) {
       const travel = origin.distanceTo(root.position)
-      const release = Math.max(smooth((age - .14) / .185), smooth((travel - .18) / .5))
+      const release = contact.transfer ?
+        Math.max(smooth((age - .17) / .12), smooth((travel - .34) / .34)) :
+        Math.max(smooth((age - .14) / .185), smooth((travel - .18) / .5))
       const standing = kicking === legs[0] ? legs[1] : legs[0]
       // Brace for a slow touch or strike. A running dribble instead
       // carries the support step through its natural toe-off.
@@ -286,7 +295,9 @@ function createSolver(THREE, { root, joints }) {
       const behind = (p.pos.x-target.x)*sin(yaw) + (p.pos.z-target.z)*cos(yaw)
       const recover = contact.kind === 'dribble' ? smooth((age-.05)/.1) *
         smooth(behind/.32) * smooth((target.y-kicking.sole)/.14) * smooth(forward/3) : 0
-      kicking.pose(target, angle, -.24*sweep + .68*recover, envelope * (1 - smooth((travel - .26) / .72)))
+      // Accelerate out of a rear strike into the next matched footfall.
+      const returnStep = contact.transfer ? smooth((age-.015)/.171) : smooth((travel-.26)/.72)
+      kicking.pose(target, angle, -.24*sweep + .68*recover, envelope * (1 - returnStep))
       reception.clear()
     } else if (!held && hands < .01) {
       wind = reception.prepareFeet(p,ball,s.ball.vel,yaw,speed,forward,lateral,ahead,sideBall,
@@ -315,7 +326,9 @@ function createSolver(THREE, { root, joints }) {
       }
     }
     const stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
-      preparing ? age : 0,reset,dribble)
+      preparing ? age : 0,reset,dribble,kicking)
+    carry.rear(p,s.ball,yaw,front,across,s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
+      age,reset,dribble,kicking)
     for (const leg of legs) {
       if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball)
       leg.constrain(dt, (strike && (kicking === leg || dribble)) || (contact?.running && age < .57), reset)
@@ -356,6 +369,10 @@ function createSolver(THREE, { root, joints }) {
       const towards = atan2(target.x-root.position.x,target.z-root.position.z) - yaw
       hips.position.z += shift * cos(towards)
       hips.position.x += shift * sin(towards)
+    }
+    if (carry.loading) {
+      hips.position.z += (-.128-hips.position.z)*carry.loading
+      hips.position.y -= .09*carry.loading
     }
     hips.rotation.set(.035 * run, -.1 * weight - twist * .48, .055 * wave, 'XYZ')
     if (dive) {

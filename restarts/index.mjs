@@ -1,5 +1,6 @@
 import { arrange, assign, available, distance, mark } from './placement.mjs'
 import { contact, intent, keeperInput, receiverRun } from './commands.mjs'
+import { pitch } from '../pitch/index.mjs'
 
 /**
  * @typedef {import('../contracts/index.mjs').V2} V2
@@ -170,6 +171,37 @@ function grounded(ctx,s) {
     (s.ball.pos.y <= 0.11001 ? 1 : null)
 }
 
+// Clip the segment to the goal lines before checking for movement inside
+// the touchline. Near a corner both endpoints can be outside the field.
+function crossesField(a,b) {
+  const {halfLength,halfWidth} = pitch
+  const dx = b.x-a.x
+  let start = 0, finish = 1
+  if (dx) {
+    const left = (-halfLength-a.x)/dx
+    const right = (halfLength-a.x)/dx
+    start = Math.max(0,Math.min(left,right))
+    finish = Math.min(1,Math.max(left,right))
+    if (start > finish) return false
+  } else if (Math.abs(a.x) > halfLength) return false
+  const z0 = a.z + start*(b.z-a.z)
+  const z1 = a.z + finish*(b.z-a.z)
+  return Math.min(z0,z1) < halfWidth && Math.max(z0,z1) > -halfWidth
+}
+
+function throwEntered(s,r,ctx) {
+  const releasedNow = r.origin.tick === s.tick
+  const path = ctx.path ?? []
+  let from = releasedNow ? r.pos : path[0]?.pos ?? s.ball.pos
+  for (const {pos,t} of path) {
+    if (releasedNow && t <= r.origin.t) continue
+    if (crossesField(from,pos)) return true
+    if (pos.y <= 0.11001) return false
+    from = pos
+  }
+  return crossesField(from,s.ball.pos)
+}
+
 /**
  * After physics, before offside/foul/referee. C11 consumes lastRestart in touch
  * order (including the remainder of this tick). B12 owns scores and attempts.
@@ -211,7 +243,7 @@ export function confirmRestart(s,ctx) {
     }
     const ball = s.ball.pos
     if (r.kind === 'throw') {
-      if (Math.abs(ball.z) >= 34 || Math.abs(ball.x) > 52.5) {
+      if (!throwEntered(s,r,ctx)) {
         if (grounded(ctx,s) != null) replace(s,r,ctx,'throwOutside')
         return false
       }

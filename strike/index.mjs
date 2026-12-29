@@ -13,6 +13,11 @@ const RADIUS = 0.11
 const TAP_WINDOW = 0.15 // seconds, matching B04's short input window
 const FULL_CHARGE = 0.7 // seconds
 const AIR_RANGE = 0.065 // approximate loft/cross carry in metres per (m/s)^2
+// Effective planted leg mass (kg) and normal restitution. The launch
+// table calibrates the swing speed against a stationary ball.
+const LEG_MASS = 3.44
+const RESTITUTION = 0.62
+const TRANSFER = (1 + RESTITUTION) * LEG_MASS / (LEG_MASS + MASS)
 const MAX_IMPULSE = 16 // N s, including any reversal of incoming momentum
 const PASS = new Set(['pass', 'driven', 'through', 'loft', 'cross', 'cutback', 'oneTwo'])
 
@@ -118,17 +123,24 @@ function plan(s, p, c, ctx) {
   const profile = ctx.clubs?.find(club => club.id === s.clubs[p.team])?.players.find(q => q.id === p.id)
   const facing = unit(p.facing, { x: s.attack[p.team], z: 0 })
   const right = { x: -facing.z, z: facing.x }
-  const side = dot(delta(ball.pos, p.pos), right)
+  // Prepare the swing from the approach. Inside the stance width keep
+  // the planned stride timing even when the nearer boot takes the ball.
   const preferred = profile?.foot === 'L' ? -1 : 1
-  const foot = Math.abs(side) > 0.18 ? Math.sign(side) : preferred
-  // B03 freezes stride at rest. A planted player can set up either foot.
+  const preferenceKnown = profile?.foot === 'L' || profile?.foot === 'R'
+  const approach = dot(delta(ball.pos, p.pos), right)
+  const strideFoot = Math.abs(approach) > 0.18 ? Math.sign(approach) : preferred
   const moving = clamp(length(p.vel) / 2)
-  const timing = head ? 1 : 1 - moving * 0.5 * (1 - foot * Math.cos(2 * Math.PI * p.stride))
+  const timing = head ? 1 : 1 - moving * 0.5 * (1 - strideFoot * Math.cos(2 * Math.PI * p.stride))
   const t = 0.15 + 0.45 * (1 - timing)
   const seconds = t * ctx.dt
   const at = offset(ball.pos, ball.vel, seconds)
   const y = Math.max(RADIUS, ball.pos.y + ball.vel.y * seconds)
-  const relative = delta(at, offset(p.pos, p.vel, seconds))
+  // B03 has advanced to tick end. Check physical reach at contact time,
+  // then choose the boot on the ball's side of the rendered body (C06).
+  const relative = delta(at, offset(p.pos, p.vel, seconds - ctx.dt))
+  const side = dot(delta(at, p.pos), right)
+  const outside = Math.abs(side) > 0.1
+  const foot = outside ? Math.sign(side) : preferred
   const height = profile?.height ?? 1.8
   const reach = head ? 0.65 : 0.92 + 0.13 * timing
   const low = head ? height - 0.52 : volley ? 0.28 : RADIUS
@@ -150,17 +162,26 @@ function plan(s, p, c, ctx) {
   }
   const pass = PASS.has(c.action)
   const rating = (pass ? p.attributes.passing : p.attributes.shooting) / 99
-  const weakFoot = !head && preferred !== foot
+  const weakFoot = !head && preferenceKnown && preferred !== foot
+  const weakRating = profile && 'weakFoot' in profile ? Number(profile.weakFoot) : 3
+  const weakLoss = weakFoot ? 0.03 + 0.02 * (5 - clamp(weakRating, 1, 5)) : 0
+  const charge = clamp(c.held / FULL_CHARGE)
+  const relativeSpeed = length(delta(ball.vel, p.vel))
+  const rushed = (1 - charge) * clamp((Math.max(relativeSpeed, length(p.vel)) - 4) / 8)
+  const stretch = head ? 0 : clamp((length(relative) / reach - 0.75) / 0.25)
+  const wide = head ? 0 : clamp((Math.abs(side) - 0.4) / 0.45)
   // A clean ground pass needs almost the full 18 m/s to carry 14.42 m
   // in 54 ticks on B02 dry turf. Keep larger skill losses for harder kicks.
   const skillLoss = (c.action === 'pass' ? 0.02 : 0.19) * (1 - rating)
   const quality = clamp(1 - skillLoss - 0.22 * (1 - p.balance)
-    - 0.09 * (1 - timing) - 0.1 * pressure - (weakFoot ? 0.09 : 0))
+    - 0.09 * (1 - timing) - 0.1 * pressure - weakLoss
+    - 0.12 * rushed - 0.11 * stretch - 0.08 * wide, 0.15, 1)
   const [min, max, degrees, backspin, curl] = strikes[c.action]
-  const sideSpin = foot * curl * quality
-  const charge = clamp(c.held / FULL_CHARGE)
+  // More glancing contact trades forward momentum for spin.
+  const sideSpin = foot * (curl * (0.85 + 0.15 * charge) + 18 * wide) * quality
   const assist = clamp(c.assist)
-  let speed = min + charge * (max - min)
+  const load = charge * (1 - 0.14 * (1 - charge) ** 2)
+  let speed = min + load * (max - min)
   let aim = unit(c.aim, facing)
   if (pass && assist > 0) {
     const pick = receiver(s, p, c, at, aim, speed, opponents)
@@ -179,17 +200,41 @@ function plan(s, p, c, ctx) {
     }
   }
 
-  // Blend a little of the player's momentum and the incoming ball into the
-  // launch. Poorly planted strikes redirect less cleanly.
-  const residual = 0.025 + 0.22 * (1 - quality)
+  // Solve the normal collision from closing speed and reduced mass. A
+  // poorly planted leg couples less body mass. Track a slow ball with the
+  // swing, but a fast incoming pass rebounds and a faster escape can miss.
   const angle = degrees * Math.PI / 180
-  const horizontal = speed * quality * Math.cos(angle)
-  const vertical = speed * quality * Math.sin(angle)
-  const dx = aim.x * horizontal + 0.12 * p.vel.x - (1 - residual) * ball.vel.x
-  const dy = vertical - (1 - residual) * ball.vel.y
-  const dz = aim.z * horizontal + 0.12 * p.vel.z - (1 - residual) * ball.vel.z
+  const horizontal = Math.cos(angle)
+  const n = { x: aim.x * horizontal, y: Math.sin(angle), z: aim.z * horizontal }
+  const incoming = dot(n, ball.vel) + n.y * ball.vel.y
+  const run = dot(n, p.vel)
+  const support = 1 - 0.45 * (1 - p.balance) - 0.15 * stretch
+  const mass = LEG_MASS * support
+  const transfer = (1 + RESTITUTION) * mass / (mass + MASS)
+  const residual = 0.025 + 0.22 * (1 - quality)
+  const tracking = clamp(incoming, -5, 5) * (1 - (1 - residual) / TRANSFER)
+  const swing = speed * quality / TRANSFER + tracking
+  const drive = 0.12 + 0.15 * clamp((run - 3) / 5)
+  const carry = drive / TRANSFER
+  const vel = {
+    x: n.x * swing + carry * p.vel.x,
+    y: n.y * swing,
+    z: n.z * swing + carry * p.vel.z
+  }
+  const normalChange = transfer * (swing + carry * run - incoming)
+  if (normalChange <= 0) return false
+
+  // Redirect across the boot face only as far as the normal impulse
+  // allows. B02 adds this single net momentum change to the incoming ball.
+  const tx = drive * (p.vel.x - run * n.x) - (1 - residual) * (ball.vel.x - incoming * n.x)
+  const ty = -drive * run * n.y - (1 - residual) * (ball.vel.y - incoming * n.y)
+  const tz = drive * (p.vel.z - run * n.z) - (1 - residual) * (ball.vel.z - incoming * n.z)
+  const grip = Math.min(1, normalChange / Math.hypot(tx, ty, tz))
+  const dx = n.x * normalChange + grip * tx
+  const dy = n.y * normalChange + grip * ty
+  const dz = n.z * normalChange + grip * tz
   const scale = Math.min(MASS, MAX_IMPULSE / Math.hypot(dx, dy, dz))
-  const back = backspin ?? -horizontal / RADIUS
+  const back = backspin ?? -horizontal * speed * quality / RADIUS
   const spin = { x: -aim.z * back, y: sideSpin, z: aim.x * back }
 
   // Sphere centre at t, just touching the ball on the striking side. Let
@@ -206,9 +251,9 @@ function plan(s, p, c, ctx) {
     y: y - below,
     z: at.z - behind * aim.z + lateral * aim.x
   }
-  const vel = { ...offset(p.vel, aim, horizontal * 0.65), y: vertical * 0.65 }
   ctx.contacts.push({
     playerId: p.id, team: p.team, kind: c.action, t, pos, radius, vel,
+    ...(!head && (outside || preferenceKnown) && { foot: foot > 0 ? 'R' : 'L' }),
     impulse: { x: dx * scale, y: dy * scale, z: dz * scale }, spin,
     id: 'strike:' + s.matchId + ':' + p.id + ':' + c.seq
   })
@@ -224,23 +269,21 @@ function plan(s, p, c, ctx) {
  * @returns {void}
  */
 export function planStrikes(s, ctx) {
-  const restart = s.phase === 'kickoff' || s.phase === 'restart' || s.phase === 'shootout'
-  const live = s.phase === 'live' || s.phase === 'extra'
-  const blocked = s.ball.heldBy != null || ctx.contacts.some(k => k.kind === 'throw')
+  // C12 exclusively owns dead-ball deliveries.
+  const blocked = s.phase !== 'live' || s.ball.heldBy != null || ctx.contacts.some(k => k.kind === 'throw')
   for (const p of /** @type {Player[]} */ (s.players)) {
     const pending = p.pendingStrike
     if (pending) delete p.pendingStrike
+    if (blocked || p.red || p.recovery > 0) continue
     const input = ctx.commands[p.id]
-    if (blocked || (!live && !restart) || !input || p.red || p.recovery > 0) continue
+    if (!input) continue
     // Context may be built just before or just after advancing the tick.
     if (input.matchId !== s.matchId || input.tick < s.tick || input.tick > s.tick + 1) continue
-    if (restart && s.restart && (p.team !== s.restart.team ||
-      (s.restart.takerId != null && p.id !== s.restart.takerId))) continue
 
     // Only idle input continues a tap. Cancel, a fresh action or an
     // opposing touch discards it immediately.
     const last = s.lastTouch
-    const receiving = live && (s.possession == null || s.possession === p.team)
+    const receiving = s.possession == null || s.possession === p.team
     const waiting = pending && input.action === 'none'
     if (waiting && (!receiving || pending.command.matchId !== s.matchId ||
       (s.tick - pending.tick) * ctx.dt > TAP_WINDOW ||

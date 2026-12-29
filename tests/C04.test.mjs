@@ -144,11 +144,14 @@ test('actions retain their kind, charge saturates, and launch speeds stay in ran
       const f = fixture(action, { held })
       if (action === 'volley') f.ball.pos.y = 0.9
       if (action === 'header') f.ball.pos.y = 1.9
-      return norm(strike(f).v)
+      const { k, v } = strike(f)
+      if (action === 'header') assert.ok(!Object.hasOwn(k, 'foot'))
+      else assert.equal(k.foot, 'R')
+      return norm(v)
     }
     assert.ok(speed(0) < speed(0.7))
     assert.equal(speed(0.7), speed(2))
-    if (action === 'pass') assert.deepEqual([speed(0), speed(0.7)], [8, 18])
+    if (action === 'pass') assert.ok(Math.abs(speed(0) - 8) < 1e-10 && Math.abs(speed(0.7) - 18) < 1e-10)
     if (action === 'power') assert.ok(speed(0) >= 20 && speed(0.7) <= 33.001)
   }
 })
@@ -192,20 +195,18 @@ test('recovery, reach, height, cancellation, keeper control and dead play preven
   }
 })
 
-test('only the restart taker strikes, preserving other contacts and supporting reversed attack', () => {
-  const f = fixture('pass', { aim: { x: 0, z: 0 } })
-  f.s.phase = 'restart'
-  f.s.restart = { kind: 'kickoff', team: 1, pos: { x: 0, z: 0 }, takerId: 'away' }
-  f.s.possession = null
-  f.s.players.push(player('away', 1, 1, 0), player('other', 1, 1, 0))
-  f.ctx.commands.away = f.ctx.commands.other = f.c
-  const existing = { kind: 'block', playerId: 'k' }
-  f.ctx.contacts.push(existing)
-  planStrikes(f.s, f.ctx)
-  assert.equal(f.ctx.contacts.length, 2)
-  assert.equal(f.ctx.contacts[0], existing)
-  assert.equal(f.ctx.contacts[1].playerId, 'away')
-  assert.ok(f.ctx.contacts[1].impulse.x < 0)
+test('C12 owns restarts, including the taker, without interference from C04', () => {
+  for (const phase of ['kickoff', 'restart', 'shootout', 'extra']) {
+    const f = fixture('pass')
+    f.s.phase = phase
+    f.s.restart = { kind: 'kickoff', team: 0, pos: { x: 0, z: 0 }, takerId: 'k' }
+    planStrikes(f.s, f.ctx)
+    assert.deepEqual(f.ctx.contacts, [])
+    const existing = { kind: 'pass', playerId: 'k', impulse: { x: 6, y: 1, z: 0 } }
+    f.ctx.contacts.push(structuredClone(existing))
+    planStrikes(f.s, f.ctx)
+    assert.deepEqual(f.ctx.contacts, [existing])
+  }
 })
 
 test('frozen stride at rest allows either foot, running stride affects timing', () => {
@@ -241,6 +242,61 @@ test('weak foot, balance, pressure and incoming momentum affect the impulse', ()
   moving.ctx.contacts = []
   moving.ball.vel = { x: -30, y: 0, z: 0 }
   assert.ok(Math.abs(norm(strike(moving).k.impulse) - 16) < 1e-9)
+})
+
+test('anatomical foot and strike direction rotate together for moving receives', () => {
+  for (const sign of [-1, 1]) {
+    for (const z of [-0.13, 0.13]) {
+      const f = fixture('placed', { aim: { x: sign, z: 0 } })
+      f.p.facing.x = sign
+      f.p.vel.x = 2 * sign
+      f.s.attack = [sign, -sign]
+      f.ball.pos.x *= sign
+      f.ball.pos.z = z * sign
+      f.ball.vel.x = -8 * sign
+      const { k, v } = strike(f)
+      assert.equal(k.foot, z < 0 ? 'L' : 'R')
+      assert.ok(v.x * sign > 0 && k.spin.y * z > 0)
+      assert.ok(!('strike' in k || 'charge' in k || 'contactPoint' in k))
+    }
+  }
+  const unknown = fixture('pass')
+  unknown.ctx.clubs = []
+  assert.ok(!('foot' in strike(unknown).k))
+})
+
+test('normal impulse follows closing speed, with no pull on a faster departing ball', () => {
+  for (const incoming of [-10, 0, 4]) {
+    const f = fixture('pass')
+    f.ball.vel.x = incoming
+    const { k } = strike(f)
+    const reducedMass = 0.43 * 3.44 / (0.43 + 3.44)
+    const impulse = reducedMass * 1.62 * (k.vel.x - incoming)
+    assert.ok(Math.abs(k.impulse.x - impulse) < 1e-10)
+  }
+  const f = fixture('pass', { held: dt })
+  f.ball.vel.x = 14
+  planStrikes(f.s, f.ctx)
+  assert.deepEqual(f.ctx.contacts, [])
+})
+
+test('charge, approach, rushed setup and contact offset transfer to the launch', () => {
+  for (const kind of ['pass', 'shot', 'loft', 'power']) {
+    function run({ held = 0.7, vx = 0, z = 0, weakFoot = 2 } = {}) {
+      const f = fixture(kind, { held })
+      f.p.vel.x = vx
+      f.ball.pos.z = z
+      f.ctx.clubs[0].players[0].weakFoot = weakFoot
+      return strike(f)
+    }
+    const clean = run(), tap = run({ held: dt }), wide = run({ z: 0.7 })
+    assert.ok(norm(tap.k.vel) < norm(clean.k.vel) && norm(tap.v) < norm(clean.v))
+    assert.ok(norm(run({ vx: 7 }).v) > norm(clean.v))
+    assert.ok(norm(run({ vx: -7 }).v) < norm(clean.v))
+    assert.ok(norm(run({ held: dt, vx: -7 }).v) < norm(tap.v))
+    assert.ok(norm(wide.v) < norm(clean.v) && wide.k.spin.y > clean.k.spin.y)
+    assert.ok(norm(run({ z: -0.25 }).v) < norm(run({ z: -0.25, weakFoot: 5 }).v))
+  }
 })
 
 // B04 reports a one-frame release, followed by idle samples until another action.

@@ -30,7 +30,7 @@ function sleeve(mesh, kit, side, sign, span, captain, steps) {
     const cap = j === last
     const slope = (rise + .004) / .097
     const inside = j === 0
-    const radius = width + .004 * Math.sin(slope * Math.PI) - (inside ? .013 : 0)
+    const radius = width + .003 * Math.sin(slope * Math.PI) - .0015 * (1 - slope) - (inside ? .013 : 0)
     const fold = .0018 * Math.cos(5 * dx + 1.8 * j) * (1 - slope)
     const x = .117 + dx * radius - .002 * slope + .003 * slope * dx
     const y = .7 + rise - .006 * dx * (1 - slope) + fold - .034 * (1 - dx) * slope ** 2
@@ -40,10 +40,10 @@ function sleeve(mesh, kit, side, sign, span, captain, steps) {
     // Round the deltoid into the armhole, gathering fabric at the armpit.
     const blend = cap ? .47 : j === last - 1 ? .16 : j === last - 2 ? .04 : 0
     const gather = clamp(.5 - dx * .5)
-    const clavicle = cap ? .78 : j === last - 1 ? .47 : j === last - 2 ? .18 : 0
+    const clavicle = cap ? .78 : j === last - 1 ? .51 : j === last - 2 ? .23 : 0
     return {
       x: sign * x * (1 - blend) + seam.x * blend,
-      y: y * (1 - blend) + seam.y * blend + .004 * dx * slope ** 2,
+      y: y * (1 - blend) + seam.y * blend + .002 * dx * slope ** 2,
       z: z * (1 - blend) + seam.z * blend,
       bind: [side + 'Arm', side + 'Shoulder', clavicle * (1 - .25 * gather)],
       shade: inside ? .38 : (.86 + .14 * dx) * (j === 3 ? .85 : 1),

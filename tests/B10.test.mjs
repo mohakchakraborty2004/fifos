@@ -296,7 +296,20 @@ function checkCrown(mesh, player) {
     count++
   }
   if (player.face.style === 'shaved') assert.equal(count, 0)
-  else assert.ok(count > 0, player.id)
+  else {
+    assert.ok(count > 0, player.id)
+    // The cranium and hair share the head transform above the temples.
+    // Probe the bind mesh directly to catch exposed scalp between rings.
+    const bindMesh = new THREE.Mesh(mesh.geometry, mesh.material)
+    const ray = new THREE.Raycaster()
+    for (let i = 0; i < 12; i++) {
+      const angle = i * Math.PI / 6
+      ray.ray.direction.set(-Math.sin(angle), -.77, -Math.cos(angle)).normalize()
+      ray.ray.origin.set(0, .944 * player.height, 0).sub(ray.ray.direction)
+      const hit = ray.intersectObject(bindMesh, false)[0]
+      assert.ok(hit?.uv.x > .5 && hit.uv.y < .5, mesh.name + ' exposed scalp at ' + i * 30)
+    }
+  }
   return { count, heights: heights.size }
 }
 

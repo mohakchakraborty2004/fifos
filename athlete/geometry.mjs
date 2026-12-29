@@ -27,6 +27,17 @@ export function surface(THREE, joints, height, distant) {
     weights.push(1 - t, t, 0, 0)
   }
 
+  function tintVertex(p) {
+    if (p.blend) {
+      if (!palette.has(p.tint)) palette.set(p.tint, new THREE.Color(p.tint))
+      const tint = palette.get(p.tint)
+      const k = colors.length - 3
+      colors[k] += p.blend * (tint.r - colors[k])
+      colors[k + 1] += p.blend * (tint.g - colors[k + 1])
+      colors[k + 2] += p.blend * (tint.b - colors[k + 2])
+    }
+  }
+
   // Sparse bind-space offsets grouped by driving joint. Only the depth
   // component changes, so cuffs and contact rows can remain fixed.
   function correction(p) {
@@ -42,6 +53,7 @@ export function surface(THREE, joints, height, distant) {
     for (let i = 0; i < points.length; i += 3) {
       const p = fit(points[i] / 1e5, points[i + 1] / 1e5, points[i + 2] / 1e5)
       vertex(sign * p.x, p.y, p.z, p.color, bind, p.u, p.v, p.tile ?? 'skin', p.shade)
+      tintVertex(p)
       correction(p)
     }
     for (let i = 0; i < triangles.length; i += 3) {
@@ -88,14 +100,7 @@ export function surface(THREE, joints, height, distant) {
         shape?.(point, dx, dz, j)
         const v = (y - rows[0][0]) / (rows.at(-1)[0] - rows[0][0])
         vertex(point.x, point.y, point.z, point.color, bind, i / sides, v, tile, point.shade)
-        if (point.blend) {
-          if (!palette.has(point.tint)) palette.set(point.tint, new THREE.Color(point.tint))
-          const tint = palette.get(point.tint)
-          const k = colors.length - 3
-          colors[k] += point.blend * (tint.r - colors[k])
-          colors[k + 1] += point.blend * (tint.g - colors[k + 1])
-          colors[k + 2] += point.blend * (tint.b - colors[k + 2])
-        }
+        tintVertex(point)
         if (j && i < sides) {
           const a = row + i, b = row + i + 1
           indices.push(a - stride, b - stride, a, a, b - stride, b)

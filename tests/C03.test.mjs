@@ -247,3 +247,36 @@ test('only handling or a reachable confirmed touch gives possession in play', ()
   updatePossession(s, ctx)
   assert.equal(s.possession, 1)
 })
+
+test('only an active keeper dive rules out an otherwise playable dribble',()=>{
+  for (const mode of ['dive','recover','set']) {
+    const {p,s,ctx} = setup()
+    p.position = 'GK'
+    p.keeper = {mode,side:1}
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts.map(c=>c.kind),mode==='dive'?[]:['dribble'])
+    ctx.contacts = [{playerId:p.id,kind:'block'}]
+    planTouches(s,ctx)
+    assert.deepEqual(ctx.contacts,[{playerId:p.id,kind:'block'}])
+  }
+})
+
+test('rain dip leaves a diving keeper to collision and save planners',{
+  skip:!existsSync(new URL('../sim-qa/match.mjs',import.meta.url)) && 'requires the integrated simulation'
+},async()=>{
+  const {matchFactory} = await import('../sim-qa/match.mjs')
+  const {launch,place,xyz} = await import('../sim-qa/support.mjs')
+  const {s,tick,teams} = (await matchFactory(20260064))({weather:'rain'})
+  const p = place(teams[1].find(q=>q.position==='GK'),51,0)
+  s.selected[1] = p.id
+  launch(s,xyz(35,1.3,1.45),xyz(26,-4.5,0),xyz(0,0,19))
+  while (s.tick<42) {
+    tick()
+    if (p.keeper.mode==='dive') {
+      assert.ok(!s.events.some(e=>e.tick===s.tick && e.playerId===p.id && e.kind==='dribble'))
+    }
+  }
+  assert.equal(p.keeper.mode,'dive')
+  assert.equal(p.recovery,0)
+  assert.ok(p.keeper.dive>0)
+})

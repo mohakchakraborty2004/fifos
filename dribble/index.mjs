@@ -192,6 +192,8 @@ export function planTouches(s, ctx) {
   let best
   let nearest = Infinity
   for (const p of /** @type {Player[]} */ (s.players)) {
+    // A committed dive leaves passive collisions and glove saves to their planners.
+    if (p.position === 'GK' && p.keeper?.mode === 'dive') continue
     if (p.red || p.recovery > 0 || ctx.contacts.some(c => c.playerId === p.id)) continue
     if (p.nextDribbleTick != null && s.tick < p.nextDribbleTick) continue
     const command = ctx.commands[p.id]

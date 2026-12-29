@@ -291,6 +291,46 @@ on ticks 103–114 and the close meshes on 102–114.
 After tick 114 the broadcast silhouettes still shared pixels through 140.
 Neither mesh level showed further crossings through recovery.
 
+### Optional dribble and cutback contact scan
+
+```sh
+node sim-qa/boot-report.mjs
+node sim-qa/boot-report.mjs --json
+```
+
+The command runs `await inspectBootContacts(seed)` from `sim-qa/index.mjs`
+for seeds 42 and 20260054. The full opening runs continuously at 60 Hz
+through the tackle, recovery, cutback and shot. Both B10 detail levels
+use the same C06 skeleton. Only confirmed B02 dribble and cutback events
+produce rows. The JSON retains the event and both feet on both levels.
+The text report uses the named foot when present and otherwise the boot
+nearest the ball centre on the confirmation frame. A dash in the wire
+column means the event supplied no anatomical side.
+
+- `gap_mm` measures the shortest distance from the actual impact centre
+  `hit.pos` to a skinned boot triangle on the confirmation frame, minus
+  the 110 mm ball radius. Positive means clearance, negative means overlap.
+- `estimated_mm` uses that same centre and linearly interpolates matching
+  boot vertices from the preceding pose to the confirmed pose at fraction
+  `hit.t`. The time is `(tick - 1 + t) / 60` seconds. No sub-tick skeleton
+  is transmitted. At t = 0 the estimate uses the preceding frame.
+- `point_mm` is the unsigned distance from the recorded ball surface point
+  `hit.contactPoint` to the confirmed boot surface.
+- `prior_ball_mm` and `end_ball_mm` compare the boot with the moving ball
+  at the preceding and current tick boundaries. These give travel context.
+
+With `4cb5116` plus C06 `de17429`, both seeds produced the same 13 contacts
+and goal at tick 415. Selected Orlen observations in mm follow.
+
+| Tick | Fraction | Foot | Confirmed gap close / broadcast | Estimated gap close / broadcast |
+| --- | ---: | --- | ---: | ---: |
+| 158 | 0.376899 | R nearest | 410.60 / 410.60 | 452.34 / 452.34 |
+| 224 | 0.303892 | R nearest | 393.07 / 393.21 | 433.47 / 433.47 |
+| 305 | 0.151190 | L named | 132.96 / 132.96 | 334.27 / 334.27 |
+
+These measurements are diagnostic. The regular regression suite does
+not load the scan or apply a new tolerance.
+
 ### Diagnostic comparison
 
 The original `4fb2fa4` baseline passed 69/76 with the expanded harness.

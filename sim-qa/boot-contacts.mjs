@@ -1,0 +1,118 @@
+import {Triangle,Vector3} from 'three'
+import {createPractice} from '../integration/practice.mjs'
+import {playOpening} from './opening.mjs'
+import {createViews} from './skins.mjs'
+import {check,dt,radius} from './support.mjs'
+
+// B10 binds the boot to Foot and Toe, laces to Foot alone, and socks to
+// Foot and Leg. Keep sole, toe box and laces. Exclude the calf and ankle cuff.
+function bootGeometry(mesh,side) {
+  const {skinIndex} = mesh.geometry.attributes
+  const indices = mesh.geometry.index.array
+  const names = mesh.skeleton.bones.map(b=>b.name)
+  const vertices = [], local = new Map(), faces = []
+  for (let i=0;i<skinIndex.count;i++) {
+    if (names[skinIndex.getX(i)]!==side+'Foot') continue
+    const second = names[skinIndex.getY(i)]
+    if (second!==side+'Toe' && second!==side+'Foot') continue
+    local.set(i,vertices.length)
+    vertices.push(i)
+  }
+  for (let i=0;i<indices.length;i+=3) {
+    if (!local.has(indices[i])) continue
+    const face = [0,1,2].map(k=>local.get(indices[i+k]))
+    if (face.every(Number.isInteger)) faces.push(face)
+  }
+  check(faces.length>0,'indexed B10 boot surface',{mesh:mesh.name,side})
+  const buffers = [0,1].map(()=>vertices.map(()=>new Vector3()))
+  let previous, current
+  function draw() {
+    previous = current
+    current = previous===buffers[0] ? buffers[1] : buffers[0]
+    for (let i=0;i<vertices.length;i++) {
+      mesh.getVertexPosition(vertices[i],current[i]).applyMatrix4(mesh.matrixWorld)
+    }
+  }
+
+  const tri = new Triangle(), nearest = new Vector3()
+  function distance(points,point) {
+    let squared = Infinity
+    for (const [a,b,c] of faces) {
+      tri.set(points[a],points[b],points[c])
+      squared = Math.min(squared,tri.closestPointToPoint(point,nearest).distanceToSquared(point))
+    }
+    return Math.sqrt(squared)
+  }
+
+  function measure(hit,priorBall,endBall) {
+    // The animation presents the confirmed touch on its numbered tick.
+    // No sub-tick pose is transmitted. Interpolate corresponding vertices
+    // separately for a timing estimate, leaving the measured pose intact.
+    const estimate = previous.map((p,i)=>p.clone().lerp(current[i],hit.t))
+    return {
+      gapMm:1000*(distance(current,hit.pos)-radius),
+      estimatedGapMm:1000*(distance(estimate,hit.pos)-radius),
+      pointDistanceMm:hit.contactPoint ? 1000*distance(current,hit.contactPoint) : null,
+      priorBallGapMm:1000*(distance(previous,priorBall)-radius),
+      endBallGapMm:1000*(distance(current,endBall)-radius)
+    }
+  }
+  return {draw,measure}
+}
+
+function observePlayer(views,player) {
+  const model = views.model(player)
+  const boots = model.levels.map(mesh=>({
+    L:bootGeometry(mesh,'left'), R:bootGeometry(mesh,'right')
+  }))
+  function draw(s) {
+    model.draw(s,dt,(_,i)=>{
+      boots[i].L.draw()
+      boots[i].R.draw()
+    })
+  }
+  function measure(hit,priorBall,endBall) {
+    const [close,broadcast] = boots.map(pair=>{
+      const L = pair.L.measure(hit,priorBall,endBall)
+      const R = pair.R.measure(hit,priorBall,endBall)
+      // Select the nearest boot only for contacts without an anatomical label.
+      return {foot:hit.foot ?? (L.gapMm<=R.gapMm ? 'L' : 'R'),L,R}
+    })
+    return {close,broadcast}
+  }
+  return {draw,measure,dispose:model.dispose}
+}
+
+/** Continuous, normal-input practice. Warm both detail levels from tick one
+ * and keep the motion history through the opposing tackle and recovery. */
+export async function scanBootContacts(seed) {
+  const drill = createPractice({seed})
+  const views = createViews()
+  const actors = new Map(), contacts = []
+  let priorBall = {...drill.getState().ball.pos}
+  try {
+    for (const p of drill.getState().players) actors.set(p.id,observePlayer(views,p))
+    const trace = await playOpening(drill,'cutback',(_,s)=>{
+      views.update(s,dt)
+      for (const actor of actors.values()) actor.draw(s)
+      // The event stream retains earlier touches on a multi-contact tick.
+      for (const hit of s.events) {
+        if (hit.tick!==s.tick || hit.type!=='kick' || hit.deliberate!==true ||
+          !['dribble','cutback'].includes(hit.kind)) continue
+        check(hit.pos && hit.t>=0 && hit.t<=1,'timed B02 contact',hit)
+        const actor = actors.get(hit.playerId)
+        contacts.push({
+          hit:structuredClone(hit),seconds:(hit.tick-1+hit.t)*dt,
+          ...actor.measure(hit,priorBall,s.ball.pos)
+        })
+      }
+      priorBall = {...s.ball.pos}
+    })
+    check(contacts.some(c=>c.hit.kind==='dribble') && contacts.some(c=>c.hit.kind==='cutback'),
+      'confirmed dribble and cutback',trace)
+    return {seed,contacts,score:trace.score,goalTick:drill.getState().events.find(e=>e.type==='goal')?.tick}
+  } finally {
+    for (const actor of actors.values()) actor.dispose()
+    views.dispose()
+  }
+}

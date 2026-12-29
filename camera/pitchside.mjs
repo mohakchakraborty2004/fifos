@@ -6,17 +6,17 @@ const height = 1.44
 function chooseEye(s, previous, side) {
   const b = s.ball.pos
   const wing = clamp((b.z - 29) / 5, 0, 1)
-  const box = clamp((Math.abs(b.x) - 40) / 10, 0, 1)
+  const box = clamp((Math.abs(b.x) - 47) / 6, 0, 1)
   const ideal = -side * (2 + 3 * wing + box)
   let best, lowest = Infinity
   for (let offset = -5; offset <= 5; offset++) {
-    const x = clamp(b.x + offset, -45, 45)
-    const z = Math.min(35, b.z + Math.sqrt(30 - offset * offset) - box)
+    const x = clamp(b.x + offset, -47.5, 47.5)
+    const z = Math.min(35, b.z + Math.max(1.75, Math.sqrt(30 - offset * offset) - 2.5 * box))
     const dx = x - b.x, dz = z - b.z
     const range = Math.hypot(dx, dz)
-    if (range < 4.5) continue
-    let cost = 0.1 * (offset - ideal) ** 2
-    if (previous != null) cost += 0.35 * (offset - previous) ** 2
+    if (range < 4.2) continue
+    let cost = 0.2 * (offset - ideal) ** 2
+    if (previous != null) cost += 0.18 * (offset - previous) ** 2
     for (const p of s.players) {
       if (p.red) continue
       const px = p.pos.x - b.x, pz = p.pos.z - b.z
@@ -44,6 +44,8 @@ export function createPitchside(THREE, camera) {
   const eye = new THREE.Vector3()
   const aim = new THREE.Vector3()
   const target = new THREE.Vector3()
+  const lastEye = new THREE.Vector3()
+  const rotation = new THREE.Quaternion()
   let tick, match, side, offset
   function reset() {
     tick = undefined
@@ -63,13 +65,18 @@ export function createPitchside(THREE, camera) {
       offset = undefined
     }
     const step = clamp(dt, 0, 0.1)
+    lastEye.copy(eye)
     const desired = chooseEye(s, offset, side)
     offset = desired.offset
-    target.set(desired.x, height, desired.z)
+    const velocity = s.ball.vel
+    const lead = cut ? 0 : 0.055
+    const dx = clamp(velocity.x * lead, -1.3, 1.3)
+    const dz = clamp(velocity.z * lead, -1.3, 1.3)
+    target.set(clamp(desired.x + dx, -47.5, 47.5), height, Math.min(35, desired.z + dz))
     if (cut) eye.copy(target)
     else {
-      target.sub(eye).multiplyScalar(1 - Math.exp(-7 * step))
-      eye.add(target.clampLength(0, 16 * step))
+      target.sub(eye).multiplyScalar(1 - Math.exp(-16 * step))
+      eye.add(target.clampLength(0, 47 * step))
     }
 
     // Steer around bodies even while the damped rail catches up.
@@ -85,14 +92,18 @@ export function createPitchside(THREE, camera) {
     }
     eye.x = clamp(eye.x, -48, 48)
     eye.z = clamp(eye.z, -35, 35)
-    target.set(b.x, 0.58 + 0.7 * Math.max(0, b.y - 0.5), b.z)
+    if (!cut) eye.sub(lastEye).clampLength(0, 47 * step).add(lastEye)
+    target.set(b.x, 0.67 + 0.7 * Math.max(0, b.y - 0.7), b.z)
     if (cut) aim.copy(target)
-    else aim.lerp(target, 1 - Math.exp(-14 * step))
+    else aim.lerp(target, 1 - Math.exp(-20 * step))
 
     camera.position.copy(eye)
     camera.lookAt(aim)
+    if (cut) rotation.copy(camera.quaternion)
+    else rotation.rotateTowards(camera.quaternion, 3.5 * step)
+    camera.quaternion.copy(rotation)
     camera.zoom = 1
-    camera.fov = Math.max(55, 2 * Math.atan(0.73 / camera.aspect) * 180 / Math.PI)
+    camera.fov = Math.max(42, 2 * Math.atan(0.56 / camera.aspect) * 180 / Math.PI)
     camera.updateProjectionMatrix()
     camera.updateMatrixWorld()
     tick = s.tick

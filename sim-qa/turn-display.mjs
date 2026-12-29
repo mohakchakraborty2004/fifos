@@ -23,7 +23,8 @@ function support([left,right],fps) {
     if (!longest || run.samples>longest.samples) longest = run
   }
   const plants = [left,right].map(f=>stances(f))
-  const loaded = plants.flatMap(p=>p.windows).filter(w=>w.type==='loaded')
+  const loaded = plants.flatMap((p,i)=>p.windows.filter(w=>w.type==='loaded')
+    .map(w=>({...w,foot:i?'R':'L'})))
   return {longest,peak,loadedSamples:plants.map(p=>p.loadedSamples),
     driftMm:distribution(loaded.map(w=>w.vertexMm)),worst:loaded.sort((a,b)=>b.vertexMm-a.vertexMm)[0]}
 }

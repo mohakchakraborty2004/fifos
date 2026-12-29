@@ -147,7 +147,7 @@ test('D02 turning jockey support and 20Hz encoded reversal',{skip:pending},async
 // Opt in when evaluating C03 named touches with C06 boot placement.
 if (process.env.D02_TURN_CONTACTS==='1') {
   for (const trace of [
-    {mode:'lane',gear:'walk',angle:25,from:101,to:155},
+    ...[-25,25].map(angle=>({mode:'lane',gear:'walk',angle,from:101,to:220})),
     {mode:'practice',gear:'jog',angle:-45,from:199,to:255}
   ]) test(`D02 carrier surface ${trace.mode} ${trace.angle} seed=42`,async()=>{
     const {inspectTurnContacts} = await import('../sim-qa/turn-display.mjs')
@@ -160,10 +160,11 @@ if (process.env.D02_TURN_CONTACTS==='1') {
         if (!hit.drawn) continue
         assert.equal(hit.impact.length,2)
         for (const [level,feet] of hit.impact.entries()) {
-          const gap = feet[hit.foot==='L'?0:1]
-          const endpoint = Math.min(...hit.endpoint[level])
-          if (!(Math.abs(gap)<=10 && endpoint>=-10)) {
-            misses.push({...rate,level,tick:hit.tick,foot:hit.foot,gap,endpoint})
+          const named = hit.foot==='L'?0:1
+          const gap = feet[named], other = feet[1-named]
+          const endpoint = hit.endpoint[level]
+          if (!(Math.abs(gap)<=10 && other>=-10 && endpoint.every(d=>d>=-10))) {
+            misses.push({...rate,level,tick:hit.tick,foot:hit.foot,gap,other,endpoint})
           }
         }
       }

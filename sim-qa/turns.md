@@ -92,6 +92,7 @@ impact uses a fresh motion history with identical prior visible endpoints and
 a single final update at touch.t. Endpoint uses tickFraction 1, the actual
 ball centre and the continuous display history. Adjacent rows give tick and
 endpoint distances. Skipped ticks are marked drawn=false. The probe tests
-the named boot within 10 mm of the sphere at impact and checks either boot
-for penetration over 10 mm at the endpoint. Positive follow-through clearance
+both ±25° walking arcs and a live −45° jog. It checks the named boot within
+10 mm of the sphere at impact, the opposite boot for penetration over 10 mm
+at impact, and both boots for penetration over 10 mm at the endpoint. Positive follow-through clearance
 is expected. It does not impose a target contact tick or a fixed foot.

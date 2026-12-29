@@ -287,3 +287,42 @@
 @media (prefers-reduced-motion: reduce) {
   .fifos-lobby button { transition: none }
 }
+
+/* Keep match actions outside the HUD's scrolling report. */
+.fifos-lobby[data-screen="fulltime"] .frame {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.fifos-lobby[data-screen="fulltime"] .content {
+  margin-block: 0;
+  grid-row: 2;
+}
+.fifos-lobby[data-screen="fulltime"] .match {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(80px, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+.fifos-lobby [data-match-summary] {
+  margin-top: 12px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+@media (max-height: 500px) {
+  .fifos-lobby[data-screen="fulltime"] .frame { padding: 6px; gap: 0 }
+  .fifos-lobby[data-screen="fulltime"] .mast { display: none }
+  .fifos-lobby[data-screen="fulltime"] .match { padding: 8px 14px }
+  .fifos-lobby[data-screen="fulltime"] .code { display: flex; align-items: center; gap: 6px }
+  .fifos-lobby[data-screen="fulltime"] .code strong { font-size: 20px }
+  .fifos-lobby[data-screen="fulltime"] .actions { margin-top: 6px; padding-top: 6px }
+}
+@media (max-width: 640px) and (min-width: 510px) {
+  .fifos-lobby[data-screen="fulltime"] .actions .primary {
+    width: auto;
+    min-width: 0;
+    padding-inline: 12px;
+    font-size: 19px;
+  }
+}

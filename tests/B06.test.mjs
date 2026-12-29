@@ -56,7 +56,7 @@ test('ready lock, loading, forfeit and rematch menus follow authority', () => {
   assert.match(view(model), /data-action="forfeit"/)
   assert.match(view(model), /data-action="changeTeams"/)
   const finished = {...fixture(),phase:'fulltime',status:{score:[2,1]}}
-  assert.match(view(finished), /2 – 1/)
+  assert.doesNotMatch(view(finished), /2 – 1/)
   assert.match(view(finished), /aria-label="Rematch"/)
   finished.room.seats[0].rematch = true
   assert.match(view(finished), /data-action="rematch" disabled/)
@@ -80,7 +80,7 @@ async function browserFor(t) {
   const server = createServer(async (req,res) => {
     const path = new URL(req.url,'http://127.0.0.1').pathname
     if (path === '/') return res.writeHead(200,{'Content-Type':'text/html'}).end(`
-      <main></main><script type="module">
+      <!doctype html><main></main><script type="module">
         import {createLobby} from '/lobby/index.mjs'
         import {clubs} from '/roster/index.mjs'
         window.sent = []
@@ -250,4 +250,72 @@ test('private invite, lineup, disconnect, forfeit and confirmed leave controls',
   assert.deepEqual(await c.next(),{v:1,type:'leave'})
   await c.update({room:null})
   assert.ok(await c.page.getByRole('button',{name:'Create Room'}).isVisible())
+})
+
+test('only online fulltime reserves an empty HUD slot and never infers a result', () => {
+  const model = fixture()
+  for (const phase of ['lobby','loading','live','paused','forfeit']) {
+    assert.doesNotMatch(view({...model,phase}), /data-match-summary/)
+  }
+  const practice = {clubs:['CBA','VGR'], settings, mode:'offline'}
+  assert.doesNotMatch(view({clubs,screen:'practice',practice,phase:'fulltime'}), /data-match-summary/)
+  const html = view({...model,phase:'fulltime'})
+  assert.match(html, /<section data-match-summary[^>]*><\/section>/)
+  assert.doesNotMatch(html, /class="duel"|0\s*[-–:]\s*0/)
+})
+
+test('fulltime votes retain the HUD, scroll and focus on small screens until the match changes', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  const c = await client(browser)
+  const {page} = c
+  const room = {...fixture().room,phase:'fulltime',matchId:'first'}
+  const slot = page.locator('[data-match-summary]')
+  await c.update({room,seat:0})
+  assert.equal(await slot.innerHTML(),'')
+  // C14 owns the contents. Use a tall report with a focusable control.
+  await slot.evaluate(root => {
+    window.originalSummary = root
+    root.innerHTML = '<strong>CBA 2 – 1 VGR</strong><div style="height:180px"></div>' +
+      '<button data-action="leave">Match events</button><div style="height:900px"></div>'
+  })
+  const inViewport = element => {
+    const rect = element.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth &&
+      rect.top >= 0 && rect.bottom <= innerHeight
+  }
+  for (const [width,height] of [[320,480],[568,320]]) {
+    await page.setViewportSize({width,height})
+    await slot.evaluate(root => { root.scrollTop = 0 })
+    assert.ok(await slot.locator('strong').evaluate(inViewport))
+    await slot.getByRole('button').click()
+    assert.equal(await c.next(),undefined)
+    await slot.evaluate(root => { root.scrollTop = 180 })
+    room.seats[1].rematch = true
+    await c.update({room,status:{phase:'fulltime',score:[2,1]},ping:77})
+    await c.update({status:'Connected'})
+    assert.equal(await page.getByText('2 – 1').count(),1)
+    assert.match(await page.locator('h1').textContent(),/Rematch requested/)
+    assert.ok(await slot.evaluate(root => root === window.originalSummary &&
+      root.scrollTop === 180 && document.activeElement === root.querySelector('button')))
+    for (const name of ['Leave','Change Teams','Rematch']) {
+      assert.ok(await page.getByRole('button',{name,exact:true}).evaluate(inViewport),name)
+    }
+    await c.click('Rematch')
+    assert.deepEqual(await c.next(),{v:1,type:'rematch'})
+    await slot.getByRole('button').focus()
+    room.seats[0].rematch = true
+    await c.update({room})
+    assert.ok(await page.getByRole('button',{name:'Rematch requested'}).isDisabled())
+    assert.ok(await slot.evaluate(root => root === window.originalSummary &&
+      root.scrollTop === 180 && document.activeElement === root.querySelector('button')))
+    room.seats.forEach(p => { p.rematch = false })
+    await c.update({room})
+  }
+  await c.update({room:{...room,matchId:'second'}})
+  assert.equal(await slot.innerHTML(),'')
+  assert.ok(await page.evaluate(() => !window.originalSummary.isConnected))
+  await c.update({room:{...room,phase:'lobby'}})
+  assert.equal(await slot.count(),0)
+  assert.ok(await page.locator('.duel').isVisible())
 })

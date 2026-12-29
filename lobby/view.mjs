@@ -122,8 +122,9 @@ function roomView(model, alert) {
     if (!other && model.paired) actions = button('changeTeams', 'Change Teams', 'swap', 'primary')
   } else if (finished) {
     heading = 'Full time'
+    // At online full time the HUD supplies the authoritative score and stats.
     const score = status?.score || room.score
-    if (score) heading += '  ·  ' + score.join(' – ')
+    if (phase !== 'fulltime' && score) heading += '  ·  ' + score.join(' – ')
     actions = button('changeTeams', 'Change Teams', 'swap') +
       button('rematch', me?.rematch ? 'Rematch requested' : 'Rematch', 'arrow', 'primary', !paired || me?.rematch)
     if (other?.rematch) heading += '  ·  Rematch requested'
@@ -147,18 +148,20 @@ function roomView(model, alert) {
     (clipboard ? button('invite', 'Copy Invite Link', 'link') : '') : ''
   const quit = waiting ? 'Cancel room' : 'Leave'
   const host = model.creator ?? seat === 0
-  return `<div class="row">
+  return `<header class="row">
       <div class="code"><span class="kicker">Room code</span><strong data-room-code>${escape(room.code)}</strong></div>
       ${invite}<span class="hint" role="status" data-feedback></span>
       <h1 aria-live="polite">${escape(heading)} <span class="accent" data-count></span></h1>
-    </div>
-    ${duel(model, selecting && !interruption)}
+    </header>
+    ${phase === 'fulltime'
+      ? '<section data-match-summary tabindex="0" aria-label="Match summary"></section>'
+      : duel(model, selecting && !interruption)}
     ${selecting ? rules(clubs, settings, !host || !!interruption) : ''}
-    ${alert}
+    <footer>${alert}
     <div class="row actions">${confirming ?
       `<strong>Leave this room?</strong>${button('stay', 'Stay')}${button('leave', 'Confirm leave', 'arrow', 'paper')}` :
       button('quit', quit, 'back') + button('settings', 'Settings', 'settings') + actions}
-    </div>`
+    </div></footer>`
 }
 
 export function view(model) {

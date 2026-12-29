@@ -106,6 +106,36 @@ Keep the diagnostic output from every run, including scoreless matches.
   first goal hold. The normal run requires a kickoff event 180 ticks after
   the goal. The skip run requires both votes and an earlier kickoff.
 
+## Cooperative own goal at 180 ms
+
+Run this one case against a fresh loopback server. Use separate terminals
+for the server and client. The passive server trace identifies each rejected
+action and edge, since a cumulative ack can advance past a rejected command.
+
+```sh
+PORT=7315 FIFOS_TEST_MODE=1 FIFOS_QA_TRACE=1 node --import ./online-qa/trace.mjs server.mjs
+```
+
+```sh
+FIFOS_QA_URL=http://127.0.0.1:7315 node --test --test-name-pattern=cooperative tests/D01.test.mjs
+```
+
+`testCooperativeGoal({url,createSync,log})` fixes RTT at 180 ms. Two manual
+seats use one scripted sequence with the normal jitter and loss model.
+Home takes a straight shot toward +X after 54 input intervals. Away covers
++Z and stops. Once the away keeper is selected with the ball in hand, away
+holds pass toward +X for 12 intervals to throw into its own goal. The only
+duplicate is a stale home shot release sent to verify rejection. No fresh
+attempt is issued on a miss. After the three-second goal hold, away takes
+the kickoff with a six-interval pass toward −X. Both press tackle once on
+the same observed tick at least 42 ticks after the pass. The test records
+both decisions, including misses, and checks event IDs, score and stats.
+
+The controls and transition conditions are fixed. Seeds, arrival ticks and
+physical outcomes can vary. This case is independent of the required
+open-play goal and the separate power-shot save. See
+[measured results and the retained scoreless run](evidence.md).
+
 ## Reading evidence
 
 All traffic stays on this machine. The 50, 100 and 180 ms profiles simulate

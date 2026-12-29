@@ -1,6 +1,6 @@
 # FIFOS 1.0 integration board
 
-The runtime is frozen at `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. [Current acceptance and limitations](#runtime-acceptance) are below the historical measurements.
+The gameplay and transport comparison pin is `4cb51169734c9bd5c5c79dc9c2a150b2600a916b`. [Current acceptance and limitations](#runtime-acceptance) are below the historical measurements.
 
 The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix below. Each owner supplies the listed directory and `tests/ID.test.mjs`. Ready for integration means an owner revision is available for integrated checks, including those already in the tree. Verified applies only to the acceptance evidence listed. A module smoke alone does not qualify.
 
@@ -14,7 +14,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B02 | ball | 38c04db9 | B01 | verified | 743dcf7 panel rotation and 08249af shared flight, D02 strict and seek checks |
 | B03 | movement | 0ed8e0aa | A02 | verified | e980410 D02 strict and real slide recovery |
 | B04 | input | d08ff89b | A02 | verified | bdfe068 resume after stale frames, interrupted charges canceled in two browsers |
-| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 9e313a9 real 21 and 26 frame bursts, one through release and tackle press per seat |
+| B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 9e313a9 and e63939a tests 27/27, real 21 and 26 frame bursts, one through release and tackle press per seat |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
 | B07 | lighting | 53fb93e0 | B01 | verified | 86c3b6e instanced grass verified at replay distance |
 | B08 | stadium | c860cc09 | B01–02 | verified | 1ec1694 connected net, real goal tail seeks and kickoff reset |
@@ -39,11 +39,11 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
 | C16 | replay | e6a84264 | B12 C01 | verified | 3e4a4b0 impact history and confirmed post-goal tail, seek and restart passed |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | verified | 639d1ae live substitution and reload at 0a6d17f, HT Escape and kickoff checked at 628540b |
-| D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 8fc42e2 loopback 3–1 and 4–0, 180 ms issue tracked below |
+| D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 93114b9 evidence, all five open-play profiles passed at 4cb5116 |
 | D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 1a5704b all 102 strict tests passed, including goals at 189 and 415 |
 | D03 | visual-qa | ad0ee103 | A01 B07–11 C06 C14 | ready for integration | 0d44373 matched capture driver, comparison pending |
 | D04 | perf | cbdc3a77 | A02 B05 D01 | verified | 3cf6c51 profiling harness, paired High and Auto on software, hardware unverified |
-| D05 | distribution | 49601609 | D01–04 | verified | 18423d7 includes provenance, local URL checks and historical transport results |
+| D05 | distribution | 49601609 | D01–04 | verified | 16331b1 packages evidence and provenance, 6/6 production checks at 4cb5116 |
 
 ## Reproduce
 
@@ -139,7 +139,7 @@ B11 01f144c with B07 86c3b6e passed the seed 20260054 cutback at 30, 60 and 120 
 - At 628540b two real Chromium clients exercised 1.75 s renderer stalls. Holding J through the probe gave one kickoff after a fresh release. Releasing during the stale gap or losing the restart during recovery gave one cancel each. No input went out during the probe. Run `node --test tests/integration-reload.test.mjs` with the loopback variables above.
 - With D04 3cf6c51 on this CPU, one forced High browser paired with Auto registered all six J/K presses and releases on each seat plus movement, reached live and had no reported server errors. High reduced buffer width from 1920 to 960 then 640. One probe occurred during the observed inputs. The longest observed frame was 6283 ms. This result is for software rendering and does not establish hardware GPU performance. Use Automatic for normal play.
 - D01 8fc42e2 on the dfbd73e server passed four checks. The restored seat had ack 5 and inputSeq 8 and resumed at 9. VGR-ave parried the dedicated power shot at tick 343. Direct sockets finished 3–1 with 5313 comparisons. Independent Chromium contexts finished 4–0 with 5388 comparisons. Both recovered, held goals for 180 ticks, retained the room code and reset stats at rematch.
-- Separate D01 simulated 180 ms diagnostics finished 0–0 with eight shots. There were 24 raw input rejections. The through release and tackle press rejections followed the last shot. This result supplies no goal coverage or causal attribution. B05 9e313a9 now prioritizes validated actions. The D01 network recheck is separate. There is no WAN evidence.
+- Separate D01 simulated 180 ms diagnostics finished 0–0 with eight shots. There were 24 raw input rejections. The through release and tackle press rejections followed the last shot. This result supplies no goal coverage or causal attribution. B05 9e313a9 now prioritizes validated actions. See the separate D01 recheck below. There is no WAN evidence.
 - C12 b7908b0 includes a transport-independent test for both seats. A shorter charge following the accepted sequence 19 → 23 → 25 replaces the earlier charge. This protects the measured duration even if host rejection policy changes.
 
 ## Runtime acceptance
@@ -159,3 +159,15 @@ env -u DISPLAY D02_STRICT=1 C05_STRICT=1 C02_REALTIME=1 \
 D05 18423d7 adds the earlier transport results to [distribution checks](../distribution/TESTS.md). The 180 ms goal criterion failed on seed 2678397023. Preserve that finding separately from the bounded edge tests. The two-client software test on 628540b used a High home seat and an Automatic away seat. The adaptive resolution means it cannot certify sustained native 1080p High. WAN play, a physical GPU and a continuous A01 reference clip remain unverified. No public release or deployment.
 
 The broad strict run at 4cb5116 passed 764 tests with zero failures. Its 24 opt-in skips comprised 13 D01 network scenarios, six integration browser checks and five production-server checks. In a separate loopback run all six room, loading, same-tick quit, reload, save and grace checks passed. Reload resumed at sequence 9 after ack 5 and validated floor 8.
+
+All 24 opt-ins for that pin passed separately. The integration checks covered two lobby and input paths, six browser integration checks, and five additional production host checks against a fresh offline install. Production checks included two Chromium processes, rapid and spaced J/K, and WebGL-disabled fallback. The full D05 suite had six checks including one already in the broad run. The two identical package builds contained 209 files before later QA additions.
+
+D01 ran the other five profiles on this pin. Direct sockets finished 5–0, Chromium sockets 0–3 and simulated 50/100/180 ms profiles 2–0, 4–0 and 2–0. On the new 180 ms seed 2112702111 the first open-play goal was at 9942 and the restart at 10122. The limiter rejected 57 movement or hold samples at 180 ms, with no press, release or cancel rejections. These runs used different seeds from the earlier scoreless result. They do not establish that rate limits caused the earlier result. The deliberate keeper own throw in D01 710f37b is a separate cooperative check and counts toward none of the five. See [D01 evidence](../online-qa/evidence.md).
+
+## Matched Broadcast comparison
+
+From a Git checkout with 4cb5116 available, run `env -u DISPLAY FIFOS_QA_CHROMIUM=$(command -v chromium) node tests/integration-broadcast.mjs <candidate-commit>`. Omitting the argument captures just the baseline. This QA tool reads clean Git archives and writes full-frame PNGs and a manifest to a temporary directory. It does not modify either checkout. It requires the Git history and is separate from the distributable game.
+
+The driver generates each timeline once using 4cb5116. It supplies both renderers with identical 20 Hz snapshots and full-size 1920 × 1080 High, seat 0, default Broadcast height 25 m, zoom 1, speed 1 and reduced motion off. Both receive the same live clock and HUD. The manifest records actual lens, pose, ball, state hash and image hash. The baseline uses normal offline kickoff into midfield at ticks 336 and 360, the seed 42 slide at 97 and 115, and the parry and rebound at 183 and 198. No Pitchside camera is used. A same-runtime dry run against 3991d18 had identical midfield and slide PNGs. Save frames differed by 72 and 24 pixels respectively out of 2,073,600, despite identical game states. This measures rendering noise only. The visual pass is pending.
+
+D02 bb7cbc3 adds `node sim-qa/slide-report.mjs` for the combined motion and athlete update. D02 measured baseline broadcast and close shin depths of 45.98 and 66.12 mm at 110 and hand depths of 23.44 and 32.54 mm at 114. The existing strict suite remained 102/102.

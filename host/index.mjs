@@ -15,13 +15,13 @@ function send(socket, packet) {
 }
 
 function publicRoom(room) {
-  const { code, phase, settings, config } = room
+  const { code, hostSeat, phase, settings, config } = room
   const seats = room.seats.map(p => p && ({
     nickname: p.nickname, connected: Boolean(p.socket), clubId: p.clubId,
-    ready: p.ready, loaded: p.loaded, swap: p.swap, rematch: p.rematch,
+    ready: p.ready, loaded: p.loaded, swap: p.swap, rematch: p.rematch, tacticsSeq: p.tacticsSeq,
     ...(p.lineup && { lineup: p.lineup })
   }))
-  return { code, phase, settings, seats, ...(config && { matchId: config.matchId }) }
+  return { code, hostSeat, phase, settings, seats, ...(config && { matchId: config.matchId }) }
 }
 
 function broadcast(room, message) {
@@ -105,12 +105,12 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     const { code } = result.room
     if (creating) {
       if (rooms.has(code)) dispose(rooms.get(code), 'expired')
-      rooms.set(code, { code, phase: 'lobby', settings: { ...defaults }, seats: [null, null],
+      rooms.set(code, { code, hostSeat: result.seat, phase: 'lobby', settings: { ...defaults }, seats: [null, null],
         config: null, match: null, paired: false })
     }
     const room = rooms.get(code)
     const p = {
-      room, credential: result.token, creator: creating, socket: client.socket, local: client.local,
+      room, credential: result.token, socket: client.socket, local: client.local,
       nickname: result.room.seats[result.seat].nickname, clubId: clubs[result.seat].id, until: null, tacticsSeq: -1
     }
     client.player = p
@@ -176,7 +176,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     check(room.phase === 'lobby', 'LOCKED', 'Match settings are locked.')
     switch (msg.type) {
       case 'settings': {
-        check(p.creator, 'FORBIDDEN', 'Only the creator can change settings.')
+        check(room.seats[room.hostSeat] === p, 'FORBIDDEN', 'Only the creator can change settings.')
         const patch = settingsPatch(msg.settings, qa(room))
         if (Object.keys(patch).some(k => room.settings[k] !== patch[k])) resetVotes(room)
         Object.assign(room.settings, patch)
@@ -195,6 +195,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
         p.swap = !p.swap
         if (room.seats.every(player => player.swap)) {
           room.seats.reverse()
+          room.hostSeat = 1 - room.hostSeat
           resetVotes(room)
           room.seats.forEach(welcome)
         }
@@ -247,7 +248,6 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
         if (lineup) {
           // Give C17 a mutable public projection, never socket or token references.
           const view = structuredClone(publicRoom(room))
-          view.seats[seat].tacticsSeq = p.tacticsSeq
           const result = simulation.lobbyMessage?.(view, seat, msg)
           check(result?.ok !== false, 'INVALID_LINEUP', result?.reason || 'Check the starting lineup.')
           const updated = view.seats[seat]

@@ -1,7 +1,7 @@
 import { check, limiter, validateInput } from './protocol.mjs'
 
 function controls() {
-  return { seq: -1, tick: 0, ack: -1, pending: [], limit: limiter(60, 10), previous: null }
+  return { seq: -1, tick: 0, ack: -1, revision: 0, pending: [], limit: limiter(60, 10), previous: null }
 }
 
 /**
@@ -52,7 +52,9 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
       const player = seats[side]
       if (!player?.socket || (target !== null && side !== target)) return
       const packet = codec.encodeSnapshot(state, full ? null : stream.previous, stream.ack, time)
-      send(player.socket, packet)
+      // Two authoritative frames can share a tick. Reconnect preserves this
+      // seat's envelope order while a new match starts a new stream.
+      send(player.socket, { ...packet, revision: ++stream.revision })
       stream.previous = baseline
     })
   }
@@ -128,12 +130,12 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
     },
     forfeit(winner) {
       stop()
-      // C01 discards repeated ticks. Give the administrative decision its own
-      // terminal tick without running physics, consuming input or adding time.
-      state.tick++
       state.phase = 'fulltime'
+      state.winner = winner
+      state.endReason = 'forfeit'
+      state.restart = null
       state.events.push({ id: state.matchId + ':forfeit', tick: state.tick,
-        type: 'fulltime', team: winner, reason: 'forfeit' })
+        type: 'fulltime', team: winner, winner, reason: 'forfeit' })
       events()
       replicate(true)
       changed('fulltime')

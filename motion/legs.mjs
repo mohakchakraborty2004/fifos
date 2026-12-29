@@ -24,6 +24,7 @@ export function createLeg(THREE, joints, side, sign) {
   const prior = new THREE.Vector3()
   const plant = new THREE.Vector3()
   const correction = new THREE.Vector3()
+  let releasing = false
   let locked = false, lockYaw = 0
   const lockedAt = new THREE.Vector3()
   let planted = false
@@ -157,17 +158,31 @@ export function createLeg(THREE, joints, side, sign) {
   function constrain(dt, limit, reset, root, contact) {
     // Capture the loaded sole, including soft landings outside the nominal
     // gait duty phase. A correction belongs to the swing, never the plant.
+    const supporting = locked
     if (reset || contact || target.y>sole+.006 || Math.abs(pitch)>.055) locked = false
     if (locked) {
       const travel = hypot(root.position.x-lockedAt.x,root.position.z-lockedAt.z)
-      const error = target.distanceTo(lockedAt)
-      if (travel > reach*.66 || error>.17 || Math.abs(wrap(heading-lockYaw))>.72) {
+      // Swing targets can jump while the loaded ankle is still directly
+      // under the body. Release on actual travel, lift or pivot only.
+      if (travel > reach*.66 || Math.abs(wrap(heading-lockYaw))>.72) {
         locked = false
         target.y = Math.max(target.y,sole+.022)
       } else {
         target.copy(lockedAt)
         heading = lockYaw
         pitch = 0
+      }
+    }
+    // A planted foot may be far from the nominal swing path. Unload,
+    // take a short step and settle before accepting another plant.
+    if (reset || contact || target.y>sole+.04) releasing = false
+    else if (supporting && !locked && target.distanceTo(prior)>.21) releasing = true
+    if (releasing) {
+      const travel = target.distanceTo(prior)
+      if (travel<=6*dt) releasing = false
+      else {
+        limit = limit || 11
+        target.y = Math.max(target.y,sole+.052*smooth(travel/.21))
       }
     }
     if (!locked && !contact && target.y<=sole+.005 && Math.abs(pitch)<.055) {

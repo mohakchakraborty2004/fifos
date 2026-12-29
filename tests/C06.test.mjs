@@ -1313,3 +1313,45 @@ test('11v11 cuts keep the support fixed and reach the accepted tangent on either
     }
   }
 })
+
+test('both 30 Hz phases preserve the loaded support and delayed turn contacts', {
+  skip:!existsSync(new URL('../sim-qa/duel.mjs',import.meta.url))
+},async t => {
+  const {scanDuel} = await import('../sim-qa/duel.mjs')
+  const loss = await scanDuel(42,'loss',{rates:[30],phase:'both'})
+  if (!loss.tracks[0].phase) return t.skip('requires D02 draw phase support')
+  assert.deepEqual(loss.tracks.map(track=>track.phase),['even','odd'])
+  for (const {players,phase} of loss.tracks) {
+    for (const level of ['close','broadcast']) {
+      const foot = players['VGR-ven'][level].R
+      const plant = foot.windows.find(w=>w.start<=(phase==="odd" ? 135 : 140) && w.end>=160)
+      assert.ok(plant?.type==='loaded' && plant.vertexMm<1e-3)
+    }
+  }
+  for (const [route,id,tick,foot] of [
+    ['loss-late','VGR-ven',169,'L'], ['outside-late','CBA-orl',157,'R']
+  ]) {
+    const {tracks} = await scanDuel(42,route,{phase:'both'})
+    for (const track of tracks) {
+      const p = track.players[id]
+      const live = track.mode==='live'
+      for (const level of [p.close,p.broadcast]) {
+        assert.ok(level.slip.count>=2 && level.slip.max<20)
+        const hit = level.contacts.find(c=>c.tick===tick)
+        if (!live || track.phase==='even') continue
+        assert.equal(hit?.foot,foot)
+        assert.ok(Math.abs(hit.impactGapMm)<10 && hit.pointMm<10)
+        assert.ok(hit.endGapMm>0)
+      }
+      if (!live) continue
+      const i = Object.keys(track.players).indexOf(id)
+      const steps = track.frames.filter(f=>f.tick>=146 && f.tick<=tick+1)
+        .map(f=>f.players[i].jointStep)
+      for (const s of steps) {
+        const elapsed = s.tick-s.from
+        assert.ok(s.ankleMm<=250.01*elapsed,route+' ankle '+s.tick)
+        assert.ok(s.angleRad<.8*elapsed,route+' angle '+s.tick)
+      }
+    }
+  }
+})

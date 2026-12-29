@@ -79,14 +79,21 @@ function createSolver(THREE, { root, joints }) {
     const side = (point.x - origin.x) * cos(yaw) - (point.z - origin.z) * sin(yaw)
     // Anatomical L is local +X in B10, irrespective of the attack half.
     // Avoid crossing the standing leg for an incompatible far-side label.
+    const previousFoot = kicking
     const named = event.foot === 'L' ? legs[0] : event.foot === 'R' ? legs[1] : null
     kicking = named && named.sign * side >= -.1 ? named :
       Math.abs(side) > .05 ? legs[Number(side < 0)] :
       legs[Number(legs[0].target.y <= legs[1].target.y)]
     const standing = kicking === legs[0] ? legs[1] : legs[0]
     const brace = kind === 'cutback' && !reset ? carry.anchor(standing,support) : undefined
+    // A second short dribble on the same foot can arrive as the support
+    // releases. Keep the last reachable brace instead of snapping to a
+    // different point on the gait cycle on this contact.
+    const repeat = !reset && kind==='dribble' && contact?.kind==='dribble' &&
+      !contact.running && previousFoot===kicking && s.tick-contact.tick<15 &&
+      support.distanceTo(origin)<standing.reach*.5
     const planted = !reset && named===kicking && brace===undefined ? standing.anchor(support) : undefined
-    supportYaw = brace ?? planted ?? reception.anchor(standing,kicking,support)
+    if (!repeat) supportYaw = brace ?? planted ?? reception.anchor(standing,kicking,support)
     const fore = (point.x - origin.x) * sin(yaw) + (point.z - origin.z) * cos(yaw)
     const transfer = !reset && carry.ready(kicking) && named === kicking && fore < -.16
     if (transfer) {

@@ -8,6 +8,9 @@ export function createReach(THREE,legs) {
   const brace = new THREE.Vector3()
   let braceYaw, stepping, plantYaw
   const plant = new THREE.Vector3()
+  const extended = new THREE.Vector3()
+  let extendedYaw
+  let advance = 0
   let side = 0, wide = 0, hook = 0
   function approach(p,s,yaw,ahead,across,spin,speed,contact,age,reset) {
     const ball = s.ball
@@ -18,13 +21,19 @@ export function createReach(THREE,legs) {
     const low = ball.pos.y < .24 && !ball.heldBy && !p.keeper
     if (reset) stepping = undefined
     if (reset || p.impact?.kind==='slide' || p.impact?.kind==='fall') {
-      wide = hook = 0
+      wide = hook = advance = 0
+      extendedYaw = undefined
       return
     }
     const free = low && (age>.36 || contact?.missed || contact?.kind==='dribble')
     const range = hypot(ahead,across)
     const loose = free && s.possession==null && speed<2 && a>.54 && range<1.04 &&
       ahead<-.20 && ahead>-.64 && hypot(cross,forward)<3.1
+    // A quick pivot can turn a trailing ball into a lateral strike.
+    // Open the near hip as the free boot comes around the support side.
+    const wrapAround = free && age>.15 && (s.possession===p.team || wide>0) &&
+      speed<1.6 && spin*dir>4 && ahead<-.25 && range<1 && a>.22 && a<.82 &&
+      contact?.kind==='dribble'
     const turning = free && speed>1.8 && contact?.kind==='dribble' && dir*spin < -2 &&
       a>.45 && range<.83 && ahead<.16 && ahead>-.49
     if (turning && !hook) {
@@ -33,8 +42,8 @@ export function createReach(THREE,legs) {
         p.pos.z + dir*.17*sin(yaw)+p.vel.z*.078)
       braceYaw = yaw
     }
-    if (loose || turning) side = dir
-    wide = clamp(wide+(loose ? .135 : -.095),0,1)
+    if (loose || turning || wrapAround) side = dir
+    wide = clamp(wide+(wrapAround ? .21 : loose ? .135 : -.095),0,1)
     hook = clamp(hook+(turning ? .185 : -.125),0,1)
     // When pressed from behind, release the trailing support early and
     // step under the hips. Fix the new plant in world space through the cut.
@@ -78,17 +87,49 @@ export function createReach(THREE,legs) {
         }
       }
     }
+    const intercept = free && ahead>.72 && ahead<1.1 && a<.6 && spin*dir>3 &&
+      forward<0 && speed<2.5
+    advance = clamp(advance+(intercept ? .2 : -.14),0,1)
+    if (contact?.tick===s.tick) extendedYaw = undefined
     if (!free || contact?.tick===s.tick) return
+
+    // Close the step under the far hip while turning across a loose ball.
+    // The leg solver captures this landing and holds it through the strike.
+    const facingBall = dir*spin>3 && ahead>.15 && ahead<1.12 && range<1.19
+    const pivoting = contact?.kind==='dribble' && s.possession===p.team &&
+      dir*spin < -4 && ahead<0 && range<.52 && speed<2 && age>.07
+    if (pivoting || wrapAround || (facingBall && speed<2.5 && s.possession==null && age>.4)) {
+      const other = legs[Number(dir>0)]
+      const weight = pivoting ? smooth((age-.07)/.06) : wrapAround ? smooth(wide*1.6) : smooth((ahead-.15)/.35)
+      const lead = spin*clamp(a*.12,0,.08)
+      if (!pivoting && !wrapAround) {
+        const heading = yaw+lead
+        target.set(p.pos.x+cos(heading)*other.sign*.15+sin(heading)*.09,other.sole,
+          p.pos.z-sin(heading)*other.sign*.15+cos(heading)*.09)
+      } else target.copy(other.target).setY(other.sole)
+      // Lead the pivot but stop adding yaw as the ball centres.
+      other.pose(target,yaw+other.sign*.14+lead,0,weight)
+    }
 
     const leg = legs[Number(dir<0)]
     function reach(x,z,rise,angle,amount) {
       target.set(p.pos.x + cos(yaw)*dir*x + sin(yaw)*z,leg.sole+rise,
         p.pos.z - sin(yaw)*dir*x + cos(yaw)*z)
+      if (loose || wrapAround) {
+        extended.copy(target)
+        extendedYaw = yaw+dir*angle
+      }
       leg.pose(target,yaw+dir*angle,0,amount)
     }
-    if (loose) {
+    if (wrapAround) {
+      reach(Math.min(.45,a),Math.max(-.56,ahead+.045),.092,.87,smooth(wide))
+    } else if (loose) {
       const stretch = smooth((a-.685)/.119)
-      reach(a+.044*stretch,ahead+.22,.143-.096*stretch,.86+.13*stretch,smooth(wide))
+      reach(Math.min(.88,a+.044*stretch),ahead+.22,.143-.096*stretch,.86+.13*stretch,smooth(wide))
+    } else if (wide>0 && extendedYaw !== undefined && age>.15) {
+      // Retain the last world-space goal through withdrawal. A loose
+      // ball leaving reach must not send the ankle straight back to gait.
+      legs[Number(side<0)].pose(extended,extendedYaw,0,smooth(wide))
     } else if (turning) {
       reach(a-.24,Math.max(-.61,ahead-.28),.13,.79,smooth(hook))
       const support = legs[Number(dir>0)]
@@ -102,6 +143,9 @@ export function createReach(THREE,legs) {
       reach(a-.19,ahead-.18,.088,.85,smooth(age/.054))
     } else if (a>.54 && a<1.4 && dir*cross < -5 && abs(ahead)<.36 && speed<2) {
       reach(.33,ahead-.18,.095,.85,smooth((1.38-a)/.76))
+    } else if (intercept) {
+      const centre = smooth((.6-a)/.35)
+      reach(a*.42,Math.min(.6,ahead-.33),.083,.12,centre)
     } else if (ahead>.8 && ahead<1.4 && forward<-3 && forward>-7 && a<.17) {
       reach(.09,ahead-.48,.08,.08,smooth((1.34-ahead)/.43))
     }
@@ -110,7 +154,7 @@ export function createReach(THREE,legs) {
     const lunge = smooth(wide), pivot = smooth(hook)
     hips.position.x += side*(.224*lunge+.055*pivot)
     hips.position.z -= .085*lunge+.085*pivot
-    hips.position.y -= .147*lunge+.087*pivot
+    hips.position.y -= .147*lunge+.087*pivot+.048*smooth(advance)
   }
   return {approach,load}
 }

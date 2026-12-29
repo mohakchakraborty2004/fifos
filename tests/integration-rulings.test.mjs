@@ -751,6 +751,7 @@ for (const team of [0,1]) for (const kind of ['direct','indirect']) {
 for (const team of [0,1]) for (const role of ['reserve','stand-in','injured','cleared','waiting','admitted']) {
   test('changing ends places the '+role+' keeper for seat '+team+' throughout kickoff',t=>{
     const s = create({clubs:['CBA','VGR'],matchId:'period-keeper',seed:42})
+    s.competition.firstKick = team
     const keeper = effectiveKeeper(s,team)
     const reserve = team?'VGR-cor':'CBA-nor'
     const fallback = team?'VGR-blu':'CBA-dem'
@@ -807,5 +808,17 @@ for (const team of [0,1]) for (const role of ['reserve','stand-in','injured','cl
     check()
     advance(s.tick+120)
     check()
+    if (role==='stand-in' || role==='reserve') {
+      // The unguarded goal used to concede directly from this kickoff.
+      const striker = 1-team
+      host.input(striker,command(s,striker,{action:'power',edge:'release',held:.85,
+        aim:xy(.998*s.attack[striker],.04)}))
+      advance(s.tick+201)
+      for (const state of [s,...views.map(v=>v.state)]) {
+        assert.deepEqual(state.score,[0,0])
+        assert.equal(state.lastTouch.playerId,expected)
+        assert.equal(state.lastTouch.kind,role==='reserve'?'catch':'parry')
+      }
+    }
   })
 }

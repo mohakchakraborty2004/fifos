@@ -4,10 +4,11 @@ const carry = process.argv.includes('--carry')
 const reports = []
 for (const seed of [42,20260054]) reports.push(await inspectBootContacts(seed,{carry}))
 if (process.argv.includes('--json')) console.log(JSON.stringify(reports))
-else for (const {seed,contacts,score,goalTick,carry:scan} of reports) {
+else for (const {seed,contacts,score,goalTick,carry:scan,pitchside} of reports) {
   console.log('Seed',seed,'score',score.join('–'),'goal tick',goalTick)
   if (scan) {
     printCarry(scan)
+    printPitchside(pitchside)
     continue
   }
   console.log('tick t seconds player kind wire | close and broadcast (foot gap_mm estimated_mm point_mm prior_ball_mm end_ball_mm)')
@@ -34,6 +35,28 @@ function printCarry(scan) {
       const foot = data[side]
       console.log(' ',side,'support ≤'+scan.supportMm+' mm,',foot.supportTicks,'ticks,',
         'min',(Math.abs(foot.minMm)<.0005 ? 0 : foot.minMm).toFixed(3),'mm, intervals',ranges(foot.support))
+    }
+  }
+}
+
+function printPitchside(scan) {
+  console.log(scan.playerId,'Pitchside replay ticks 92–265 at',scan.fps,'FPS')
+  const ms = seconds=>(1000*seconds).toFixed(1)
+  function span(r) {
+    const ticks = r.start===r.end ? r.start : r.start+'–'+r.end
+    const samples = r.samples===1 ? '1 sample' : r.samples+' samples'
+    return ticks+' ('+samples+', '+ms(r.elapsedSeconds)+' ms elapsed, '+
+      ms(r.displaySeconds)+' ms at 30 FPS)'
+  }
+  for (const level of ['close','broadcast']) {
+    const data = scan[level]
+    console.log(level,'whole mesh above',scan.airMm,'mm')
+    if (!data.airborne.length) console.log('  none')
+    for (const r of data.airborne) console.log(' ',span(r),'peak',r.peakMm.toFixed(2),'mm at',r.peakTick)
+    for (const side of ['L','R']) {
+      const foot = data[side]
+      console.log(' ',side,'support ≤'+scan.supportMm+' mm,',foot.supportSamples,'samples')
+      for (const r of foot.support) console.log('   ',span(r))
     }
   }
 }

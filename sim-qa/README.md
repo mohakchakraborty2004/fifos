@@ -354,6 +354,30 @@ Both meshes showed left support for three ticks (147–149) and right
 support for 38 ticks (135–138, 164–170, 198–203, 229–235, 263–268,
 294–299 and 304–305). These are diagnostic observations only.
 
+#### Pitchside cutback at 30 FPS
+
+The same `--carry` command also reports D03’s Pitchside cadence.
+The JSON field `pitchside` holds a separate motion instance’s observations.
+Start on tick 0 with a 1/60 s step and update every 11 ticks through 88.
+Enable replay at 92, advance by two ticks through 108, then by one to 109
+and by two through 265. After tick 0 the motion step equals the tick
+difference divided by 60. The simulation still runs at 60 Hz.
+
+For each of the 88 replay samples, measure the whole mesh’s lowest world Y
+and each boot’s minimum independently. Group adjacent drawn samples above
+20 mm and boot support samples at or below 1 mm. `elapsedSeconds` is the
+time between the first and last sampled ticks. `displaySeconds` counts
+each displayed sample as 1/30 s. The last sample at 265 is the end of the
+observation window. There is no inference about the next pose.
+
+On clean `f2af6d0` with seed 20260054 both detail levels stayed above
+20 mm on 113–135 for 12 samples (366.7 ms elapsed, 400 ms at 30 FPS).
+The highest clearance was 109.99 mm at 227. The close mesh also cleared
+20 mm on 153–171, 185–193, 199–203, 217–235, 251–257 and 265.
+The broadcast mesh began the 251–257 interval at 249. Both levels had
+six left support samples on 96–106 and 16 right support samples on 111,
+139–147, 173–179, 209–211 and 239–245. Seed 42 matched.
+
 ### Diagnostic comparison
 
 The original `4fb2fa4` baseline passed 69/76 with the expanded harness.

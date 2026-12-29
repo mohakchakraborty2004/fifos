@@ -256,3 +256,108 @@ test('restoring shared and contextual swaps preserves the complete layout', () =
   const layout = input.getBindings()
   assert.deepEqual(seat(layout).input.getBindings(), layout)
 })
+
+// A controlled Window clock and DOM timestamps. Synthetic Event in seat()
+// deliberately has no trusted timestamps and exercises the dt fallback.
+function timedSeat() {
+  const s = seat()
+  let now = 0
+  s.target.performance = { now: () => now }
+  class PhysicalKey extends Event {
+    get isTrusted() { return true }
+  }
+  function key(code, down, time, stamp = time) {
+    now = time
+    const event = new PhysicalKey(down ? 'keydown' : 'keyup', { cancelable: true })
+    Object.defineProperty(event, 'timeStamp', { value: stamp })
+    s.target.dispatchEvent(Object.assign(event, { code }))
+  }
+  function sample(time, attacking = true, options = {}) {
+    now = time
+    return s.frame(attacking, { dt: 0.1, ...options })
+  }
+  return { ...s, key, sample }
+}
+
+test('150ms J then 250ms K between slow wakes retain their own edges and durations', () => {
+  for (const attacking of [true, false]) {
+    const s = timedSeat()
+    s.key('KeyD', true, 10)
+    s.key('KeyJ', true, 20)
+    s.key('KeyJ', false, 170)
+    s.key('KeyK', true, 171)
+    s.key('KeyK', false, 421)
+    s.key('KeyD', false, 422)
+    const actions = attacking ? ['pass', 'shot'] : ['contain', 'tackle']
+    for (let i = 0; i < 6; i++) {
+      const c = s.sample(529 + i * 635, attacking)
+      assert.deepEqual([c.seq, c.action, c.edge, c.held, c.move], [
+        i + 1, actions[Math.floor(i / 3)], ['press', 'hold', 'release'][i % 3],
+        i < 3 ? 0.15 : 0.25, zero,
+      ])
+    }
+    assert.equal(s.sample(4500, attacking).action, 'none')
+  }
+})
+
+test('short taps and untrusted or incompatible clocks never inflate into a hold', () => {
+  for (const stamp of [100, undefined, NaN, 1_800_000_000_000]) {
+    const s = timedSeat()
+    if (stamp === undefined) {
+      // Untrusted DOM event with a performance clock available.
+      for (const type of ['keydown', 'keyup']) s.target.dispatchEvent(Object.assign(new Event(type), { code: 'KeyJ' }))
+    } else {
+      s.key('KeyJ', true, 100, stamp)
+      s.key('KeyJ', false, 112, stamp + 12)
+    }
+    assert.equal(s.sample(650, true, { dt }).edge, 'press')
+    const up = s.sample(1200, true, { dt })
+    assert.deepEqual([up.edge, up.held], ['release', stamp === 100 ? 0.012 : dt])
+  }
+})
+
+test('slow samples delivering a prior release do not expire the next keyboard or pad press', () => {
+  for (const device of ['key', 'button']) {
+    const s = seat()
+    const frame = () => s.frame(true, { dt: 0.1 })
+    const [j, k] = device === 'key' ? ['KeyJ', 'KeyK'] : [0, 1]
+    s[device](j)
+    assert.equal(frame().action, 'pass')
+    s[device](j, false)
+    s[device](k)
+    assert.equal(frame().edge, 'release')
+    s[device](k, false)
+    for (const edge of ['press', 'release']) {
+      const c = frame()
+      assert.deepEqual([c.action, c.edge], ['shot', edge])
+    }
+    assert.equal(frame().action, 'none')
+  }
+})
+
+test('a physically overlapping kick beyond the game buffer expires even between polls', () => {
+  const s = timedSeat()
+  s.key('KeyJ', true, 100)
+  s.key('KeyK', true, 120)
+  s.key('KeyK', false, 130)
+  s.key('KeyJ', false, 300)
+  for (const t of [600, 1100, 1700]) assert.equal(s.sample(t).action, 'pass')
+  assert.equal(s.sample(2200).action, 'none')
+})
+
+test('turnover, cancel, blur and match reset flush a measured backlog', () => {
+  for (const stop of ['turnover', 'cancel', 'blur', 'reset']) {
+    const s = timedSeat()
+    s.key('KeyJ', true, 100)
+    s.key('KeyJ', false, 250)
+    s.key('KeyK', true, 251)
+    s.key('KeyK', false, 501)
+    assert.equal(s.sample(650).edge, 'press')
+    if (stop === 'cancel') s.key('Space', true, 700)
+    if (stop === 'blur') s.target.dispatchEvent(new Event('blur'))
+    const sample = t => s.sample(t, stop !== 'turnover', stop === 'reset' ? { matchId: 'next' } : {})
+    assert.equal(sample(1200).action, stop === 'reset' ? 'none' : 'cancel')
+    s.target.dispatchEvent(new Event('focus'))
+    for (const t of [1300, 1400, 1500]) assert.equal(sample(t).action, 'none')
+  }
+})

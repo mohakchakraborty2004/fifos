@@ -15,7 +15,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B05 | host | 4e7be986 | A02–04 C01–02 B12 | verified | 2ed129f full snapshot floor and queue tests |
 | B06 | lobby | 10b11376 | A03 B05 | verified | 68895f6 D01 two real pages through kickoff |
 | B07 | lighting | 53fb93e0 | B01 | ready for integration | e3a9eea high HDR and low settings tested in browser |
-| B08 | stadium | c860cc09 | B01–02 | ready for integration | c71e0e4 planar reflections and stadium integrated, comparison pending |
+| B08 | stadium | c860cc09 | B01–02 | ready for integration | a51469d planar reflections and stadium integrated, comparison pending |
 | B09 | identity | 93180a53 | A03 | ready for integration | a6213a6 22 players shared fabric maps, one disposal per map |
 | B10 | athlete | f0f526a5 | A03 B09 | ready for integration | aff9041 broadcast LOD and MakeHuman provenance included |
 | B11 | camera | 09dac2c5 | A01 B01 | ready for integration | 3501949 high film and low bypass integrated |
@@ -57,16 +57,16 @@ Use the same loopback environment with `node --test tests/integration-reload.tes
 
 | Owner / path | Dependencies | State | Upgrade acceptance |
 |---|---|---|---|
-| B01 pitch | B07 B11 | ready for integration | aee4e96 paint and lighting browser suites 14/14, film pending |
+| B01 pitch | B07 B11 | ready for integration | aee4e96 paint and lighting 14/14, film paint contrast passed |
 | B02 ball | B01 | ready for integration | 413a7ab world centre, spin and replay passed with HDR and tests/B02-visual.test.mjs |
 | B03 movement | C05 | verified | e980410 recovery through tick 67, no early kick |
 | B07 lighting | B01 B08 B11 | ready for integration | e3a9eea integrated, high and low rendered |
-| B08 stadium | B07 B11 | ready for integration | c71e0e4 camera and LOD intact after reflections |
+| B08 stadium | B07 B11 | ready for integration | a51469d camera and LOD intact after reflections |
 | B09 identity | B10 | verified | a6213a6 shared with both B10 levels and retired exactly once |
 | B10 athlete | B09 C06 | ready for integration | aff9041 22 models, two levels and athlete/MAKEHUMAN.md |
-| B11 camera | B07 B08 | ready for integration | 3501949 film integrated after lighting |
+| B11 camera | B07 B08 | ready for integration | 3501949 tests/B11-film.test.mjs passed including shader and paint checks |
 | C05 duels | B03 C04 | verified | a7c2a9d strike timing, pressure and live slide passed |
-| C06 motion | B10 C05 | verified | c96af2a D02 motion overlay and backwards frame seek |
+| C06 motion | B10 C05 | active | c96af2a preliminary, dual-LOD floor correction pending |
 | C07 tactics | B03 | verified | 736d8f7 strict opening tests, AI and real power shot journey |
 | C12 restarts | B03 C05 | verified | 469f0cf unplaced keeper, legal keeper and relocated outfielder clear impact and fall recovery |
 | C14 hud | B12 | verified | f093ce5 two-client summary and compact rematch |

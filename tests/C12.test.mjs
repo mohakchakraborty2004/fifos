@@ -5,6 +5,8 @@ import { clubs } from '../roster/index.mjs'
 import { stepBall } from '../ball/index.mjs'
 import { evaluateFouls } from '../discipline/index.mjs'
 import { decide } from '../referee/index.mjs'
+import { createInput } from '../input/index.mjs'
+import { create, step } from '../integration/simulation.mjs'
 import { prepareRestart, executeRestart, confirmRestart, signalDelay } from '../restarts/index.mjs'
 
 const zero = () => ({x:0,z:0})
@@ -390,6 +392,74 @@ test('penalty keeper moves along the line and cannot encroach, even on a dive',(
   stepBall(s,ctx)
   assert.equal(confirmRestart(s,ctx),true)
   assert.equal(s.lastRestart.dive,1)
+})
+
+// Sample both key-ups together, just as a keeper tapping a direction and
+// rush/tackle does. B04 emits a release with a neutral aim on the next tick.
+function penaltyTap(s,side,key='KeyI',cancel=false) {
+  const target = new EventTarget()
+  const controls = createInput({target})
+  const keys = [key]
+  if (side) keys.push(side<0 ? 'ArrowUp' : 'ArrowDown')
+  const team = s.restart.team
+  for (let tick=1;tick<=16;tick++) {
+    if (tick===11 || tick===12) for (const code of keys) {
+      target.dispatchEvent(Object.assign(new Event(tick===11 ? 'keydown' : 'keyup'),{code}))
+    }
+    if (cancel && tick===13) target.dispatchEvent(Object.assign(new Event('keydown'),{code:'Space'}))
+    const cmd = controls.sample({tick:s.tick+1,matchId:s.matchId,attacking:false})
+    if (tick===11 || tick===12) {
+      assert.equal(cmd.action,key==='KeyI' ? 'rush' : 'tackle')
+      assert.equal(cmd.edge,tick===11 ? 'press' : 'release')
+      assert.equal(cmd.aim.z,tick===11 ? side : 0)
+    }
+    const inputs = [null,null]
+    inputs[1-team] = cmd
+    if (tick===16) inputs[team] = {...cmd,action:'shot',edge:'release',held:0.5,
+      aim:{x:0.6*Math.sign(s.restart.pos.x),z:0.45}}
+    step(s,inputs)
+  }
+  controls.dispose()
+  assert.equal(s.lastRestart.dive,cancel ? undefined : side)
+  assert.equal(s.events.filter(e=>e.type==='kick' && e.tick===s.tick).length,1)
+}
+
+test('a released keeper tap commits at either end, while cancel and neutral allow automatic saves',()=>{
+  for (const team of [0,1]) for (const [side,cancel] of [[-1,false],[1,false],[0,false],[-1,true]]) {
+    const s = create({clubs:['CBA','VGR'],matchId:'tap',seed:42})
+    s.phase = 'restart'
+    s.restart = {kind:'penalty',team,pos:{x:41.5*s.attack[team],z:0}}
+    penaltyTap(s,side,'KeyI',cancel)
+    while (s.tick<60 && s.phase==='live' && !s.lastTouch.save) step(s)
+    if (side<0 && !cancel) assert.equal(s.phase,'goal')
+    else assert.equal(s.lastTouch.save,true)
+  }
+})
+
+test('a tackle tap belongs only to the current shootout kick in either order',()=>{
+  for (const first of [0,1]) {
+    const s = create({clubs:['CBA','VGR'],matchId:'tap',seed:42,settings:{halfSeconds:1,knockout:true}})
+    s.competition.shootoutKick = first
+    while (s.phase!=='shootout' && s.tick<1800) step(s,[null,null],[false,false])
+    assert.equal(s.restart.team,first)
+    const taker = s.shootout.takerId
+    penaltyTap(s,-1,'KeyK')
+    s.tick++
+    stepMatch(s,{type:'restart',team:first,reason:'encroachment',restart:{kind:'penalty',team:first}},
+      {dt:1/60,clubs,emit(){}})
+    step(s)
+    assert.equal(s.shootout.attempt,1)
+    assert.equal(s.shootout.takerId,taker)
+    assert.equal(s.restart.dive,undefined)
+    penaltyTap(s,-1,'KeyK')
+    for (let i=0;i<90 && !s.restart;i++) step(s)
+    assert.equal(s.shootout.kicks[0]?.decision,'goal')
+    step(s)
+    assert.equal(s.shootout.attempt,2)
+    assert.equal(s.restart.team,1-first)
+    assert.equal(s.restart.dive,undefined)
+    assert.equal(s.restart.keeperZ,0)
+  }
 })
 
 test('a throw entering then leaving over the goal line in one tick gets one ruling',()=>{

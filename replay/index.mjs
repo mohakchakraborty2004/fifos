@@ -73,23 +73,26 @@ export function createReplay({ send, seat }) {
   /**
    * Hold the preceding snapshot across gaps. Never simulate a missing contact
    * or interpolate across a rebound. The caller owns the returned copy.
-   * @param {number} nowMs Monotonic presentation time in milliseconds.
+   * @param {number} nowMs Presentation time in ms. May seek within an active clip.
    * @returns {State|null}
    */
   function sample(nowMs) {
     if (!clip || !Number.isFinite(nowMs)) return null
-    startMs ??= nowMs
-    // Allow a microsecond of clock roundoff at 1/60 s boundaries.
-    const tick = clip[0].tick + (nowMs - startMs + 0.001) * HZ / 1000
+    // Compare presentation deadlines directly. Rounding elapsed time up can
+    // expose the next frame's impact before its actual onset.
+    const firstMs = startMs ??= nowMs
+    const firstTick = clip[0].tick
+    /** @param {number} tick */
+    const timeAt = tick => firstMs + (tick - firstTick) * 1000 / HZ
     // A save and whistle can share a tick. Hold that last frame long enough
     // to see the contact, still yielding immediately on an actual restart.
-    const end = latest?.phase === 'stoppage' ? clip[0].tick + 2 * CLOSE_MARGIN
+    const end = latest?.phase === 'stoppage' ? firstTick + 2 * CLOSE_MARGIN
       : clip[clip.length - 1].tick
-    if (tick >= end + FRAME_TICKS) {
+    if (nowMs >= timeAt(end + FRAME_TICKS)) {
       clip = null
       return null
     }
-    return structuredClone(clip.findLast(frame => frame.tick <= tick) ?? clip[0])
+    return structuredClone(clip.findLast(frame => timeAt(frame.tick) <= nowMs) ?? clip[0])
   }
 
   function skip() {

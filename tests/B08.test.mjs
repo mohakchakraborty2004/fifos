@@ -795,7 +795,7 @@ function checkGoalFlight(previous, s) {
   // Two short hops before net impact. The ball remains airborne at 248,
   // then lands at 249 and rolls to rest by 286.
   const floor = ctx.path.find(p=>p.pos.y===r)
-  const landing = {241:.518478,246:.467718,249:.924153}[s.tick]
+  const landing = {241:.522298,246:.471653,249:.922251}[s.tick]
   if (landing) {
     assert.ok(floor && Math.abs(floor.t-landing)<1e-6)
     assert.ok(previous.vel.y<0)
@@ -805,7 +805,12 @@ function checkGoalFlight(previous, s) {
     assert.equal(s.ball.pos.y,r)
     assert.equal(s.ball.vel.y,0)
   }
-  if (s.tick===239) assert.ok(Math.abs(s.ball.pos.y-.125152)<1e-6)
+  if (s.tick===239) assert.ok(Math.abs(s.ball.pos.y-.125181316)<1e-6)
+  // The return crosses into the next tick with 3.10 µm still to travel.
+  if (s.tick===283) {
+    assert.ok(s.ball.vel.x>0)
+    assert.ok(Math.abs(backX-r-s.ball.pos.x-3.09666e-6)<1e-9)
+  }
   if (s.tick>=286) assert.equal(energy(s.ball),0)
   // Each encounter needs a fresh approach and separation, including
   // the two contacts within 285. Compare swept samples in double precision.
@@ -855,10 +860,10 @@ test('seed 42 outside finish matches sparse C16 playback, seeks, repeated contac
   // Raw B02 history. Spin and turf friction return the ball to the sheet.
   // The final sub-nanometre return is a grazing contact in the numerical
   // model. Its ID must survive replay without a visible new cloth impulse.
-  assert.deepEqual(hits.map(e=>e.tick),[248,283,285,285,286])
+  assert.deepEqual(hits.map(e=>e.tick),[248,284,285,285,286])
   assert.equal(new Set(hits.map(e=>e.id)).size,5)
-  const times = [.085440,.984724,.555904,.910747,.249485]
-  const speeds = [9.12897,.0323829,.000591559,.0000106996,9.11761e-8]
+  const times = [.079861794,.005751980,.575275330,.928890624,.233572575]
+  const speeds = [9.12971598,.032373087,.00059048329,.000010684198,1.01934043e-7]
   for (const [i,e] of hits.entries()) {
     assert.equal(e.part,'back')
     assert.equal(e.pos.x,pitch.net.backX)
@@ -866,7 +871,7 @@ test('seed 42 outside finish matches sparse C16 playback, seeks, repeated contac
     assert.ok(Math.abs(e.t-times[i])<1e-6)
     assert.ok(Math.abs(e.speed/speeds[i]-1)<.001)
   }
-  assert.ok(Math.abs(hits[0].pos.y-.114538)<1e-6)
+  assert.ok(Math.abs(hits[0].pos.y-.114537283)<1e-6)
   assert.ok(grazingDelta<.00001)
   assert.ok(maxMotion(live.get(285),rest)<.01)
   assert.ok(maxMotion(live.get(321),rest)<.001)

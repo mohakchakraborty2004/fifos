@@ -475,6 +475,66 @@ test('a lost release ages out independently of newer ordered inputs and a late r
   assert.deepEqual(client.sample().events, [])
 })
 
+for (const team of [0, 1]) {
+  test(`prepared penalty for team ${team} replaces the stand-in keeper in one draw on both seats`, () => {
+    const { live } = samples()
+    const defense = 1 - team
+    const sign = live.attack[team]
+    const before = { ...live, tick: 3, phase: 'restart',
+      restart: { kind: 'penalty', team, pos: { x: 41.5 * sign, z: 0 } } }
+    const ctx = { dt: 1 / 60, commands: {}, emit() {} }
+    before.players.find(p => p.team === defense && p.position === 'GK').red = true
+    prepareRestart(before, ctx)
+    const standIn = before.restart.keeperId
+    before.restart.charge = { action: 'shot', aim: { x: sign, z: 0 }, held: 0.3, power: 0.6, curl: 0 }
+
+    // Model C12's reassignment at t4, keeping the taker and original whistle.
+    const changed = advance(before, 1)
+    const sub = changed.players.find(p => p.team === defense && p.position === 'MF')
+    sub.id = defense ? 'VGR-cor' : 'CBA-nor'
+    sub.position = 'GK'
+    changed.restart.keeperId = sub.id
+    prepareRestart(changed, ctx)
+    const after = advance(changed, 2)
+    const onLine = s => s.players.filter(p => p.pos.x === sign * 52.5).map(p => p.id)
+    assert.deepEqual(onLine(before), [standIn])
+    assert.deepEqual(onLine(after), [sub.id])
+    assert.equal(after.restart.preparedTick, 3)
+    assert.deepEqual(after.restart.charge, before.restart.charge)
+
+    for (const seat of [0, 1]) {
+      let now = 0
+      const client = createSync({ seat, send: assert.fail, now: () => now })
+      assert.ok(client.receive(full(before)))
+      assert.deepEqual(onLine(client.sample(49)), [standIn])
+      now = 50
+      const frame = encodeSnapshot(after, before, 0, epoch + now)
+      assert.ok(client.receive(frame))
+      assert.equal(client.receive(frame), false)
+      for (const ms of [50, 50, 66, 75, 99]) {
+        const shown = client.sample(ms)
+        assert.deepEqual(onLine(shown), [sub.id])
+        assert.deepEqual(shown.players, after.players)
+        assert.deepEqual(shown.restart, after.restart)
+      }
+
+      // An unchanged assignment with normal movement still interpolates.
+      const next = advance(after)
+      next.restart.keeperZ = 0.3
+      prepareRestart(next, ctx)
+      const runner = next.players.find(p => p.position === 'DF' && p.id !== standIn)
+      runner.pos.z += 0.25
+      now = 100
+      assert.ok(client.receive(encodeSnapshot(next, after, 0, epoch + now)))
+      const middle = client.sample(125)
+      assert.deepEqual(onLine(middle), [sub.id])
+      assert.ok(Math.abs(middle.players.find(p => p.id === runner.id).pos.z - runner.pos.z + 0.125) < 1e-8)
+      if (seat === team) assert.ok(Math.abs(local(middle, defense).pos.z - 0.15) < 1e-8)
+      client.dispose()
+    }
+  })
+}
+
 // The restart is awarded before C12 moves the taker, wall and ball. The
 // placement at 151 first reaches a 20 Hz client in the delta at 153.
 function freeKickFrames() {

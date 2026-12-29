@@ -10,20 +10,22 @@ import { createMotion } from '../motion/index.mjs'
 import { clubs } from '../roster/index.mjs'
 
 /** One shared scene for the lobby, both seats, offline games and practice. */
-export function createScene(canvas) {
-  const context = canvas.getContext('webgl2',{antialias:navigator.hardwareConcurrency>4,alpha:true})
+export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
+  if (requested === 'overhead') return createOverview(canvas)
+  const context = canvas.getContext('webgl2',{antialias:requested !== 'low' && navigator.hardwareConcurrency>4,alpha:true})
   if (!context) return createOverview(canvas)
   const renderer = new THREE.WebGLRenderer({canvas,context})
   const gl = renderer.getContext()
   const debug = gl.getExtension('WEBGL_debug_renderer_info')
   const software = debug && /swiftshader|llvmpipe/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL))
-  const quality = software || innerWidth < 800 ? 'low' : 'high'
+  const quality = requested === 'auto' ? (software || innerWidth < 800 ? 'low' : 'high') : requested
+  const capped = software && requested !== 'high'
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(0x27405a)
   const camera = new THREE.PerspectiveCamera(20,1,0.2,300)
   const broadcast = createCamera(THREE,camera)
   const field = createPitch(THREE,scene)
-  const stadium = createStadium(THREE,scene,{quality})
+  const stadium = createStadium(THREE,scene,{quality,renderer})
   const lights = createLighting(THREE,scene,{renderer,grass:field.grass,quality})
   const ball = new THREE.Mesh(new THREE.SphereGeometry(pitch.ballRadius,24,16),
     new THREE.MeshStandardMaterial({color:0xffffff,roughness:.65}))
@@ -73,10 +75,11 @@ export function createScene(canvas) {
     const {x,y,z} = s.ball.pos
     ball.position.set(x,y,z)
     broadcast.update(s,dt,seat)
-    stadium.update(s,dt,camera)
     lights.update(s,dt,camera)
+    stadium.update(s,dt,camera)
     renderer.render(scene,camera)
-    if (software) submitted = performance.now()
+    onFrame?.({renderer,scene,camera,models,ball})
+    if (capped) submitted = performance.now()
   }
   function project({x,y,z}) {
     const point = new THREE.Vector3(x,y,z).project(camera)
@@ -89,11 +92,25 @@ export function createScene(canvas) {
     return {x:d.x/length,z:d.z/length}
   }
   function resize() {
-    renderer.setPixelRatio(software ? Math.min(1,960/innerWidth) : Math.min(devicePixelRatio,1.5))
+    renderer.setPixelRatio(capped ? Math.min(1,960/innerWidth) : Math.min(devicePixelRatio,quality === 'low' ? 1 : 1.5))
     renderer.setSize(innerWidth,innerHeight,false)
     camera.aspect = innerWidth/innerHeight
     camera.updateProjectionMatrix()
   }
+  let disposed = false
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    for (const id of models.keys()) remove(id)
+    broadcast.dispose()
+    ball.geometry.dispose()
+    ball.material.dispose()
+    lights.dispose()
+    stadium.dispose()
+    field.dispose()
+    renderer.dispose()
+    renderer.forceContextLoss()
+  }
   resize()
-  return {ready,draw,forward,project,resize,configure:broadcast.configure}
+  return {quality,ready,draw,forward,project,resize,configure:broadcast.configure,dispose}
 }

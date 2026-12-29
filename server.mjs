@@ -20,6 +20,7 @@ function asset(path) {
   if (['/node_modules/three/build/three.module.js','/node_modules/three/build/three.core.js'].includes(path)) {
     return path.slice(1)
   }
+  if (/^\/node_modules\/three\/examples\/jsm\/(?:[\w-]+\/)+[\w.-]+\.js$/.test(path)) return path.slice(1)
   if (/^\/[a-z]+\/[\w-]+\.(mjs|css)$/.test(path) && browserDirs.has(path.split('/')[1])) return path.slice(1)
 }
 

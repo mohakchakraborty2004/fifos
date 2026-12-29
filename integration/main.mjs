@@ -334,12 +334,17 @@ function backdrop() {
   scene.draw(preview,DT,0)
 }
 
+const cameraSettings = {}
 element('settings').oninput = ({target}) => {
   if (target.name === 'volume') {
     volume = target.valueAsNumber
     sound?.setVolume(volume)
   }
-  else scene.configure({[target.name]:target.type === 'checkbox' ? target.checked : target.valueAsNumber})
+  else if (target.name === 'quality') changeView(target.value)
+  else {
+    cameraSettings[target.name] = target.type === 'checkbox' ? target.checked : target.valueAsNumber
+    scene.configure(cameraSettings)
+  }
 }
 document.addEventListener('focusin',event => {
   if (event.target === element('field')) enableInput()
@@ -359,20 +364,38 @@ element('reset').onclick = resetLocal
 element('vote').onclick = () => send({v:1,type:'pause'})
 element('exit').onclick = () => local ? clearMatch() : send({v:1,type:'leave'})
 
-connect()
-let scene
-try {
-  scene = createScene(element('field'))
-  backdrop()
-} catch (error) {
-  // A canvas that already owns a GL context cannot acquire a 2D context.
-  console.warn('Stadium graphics unavailable',error)
-  const replacement = element('field').cloneNode()
-  element('field').replaceWith(replacement)
-  scene = createOverview(replacement)
-  backdrop()
-  notice('Stadium graphics unavailable. Using the overhead view.')
+// A canvas cannot switch between GL and 2D contexts. Replace only the
+// drawing surface, keeping the match, keyboard, replay and socket intact.
+function replaceCanvas() {
+  const canvas = element('field')
+  scene?.dispose()
+  scene = null
+  const next = canvas.cloneNode()
+  canvas.replaceWith(next)
+  return next
 }
+
+function changeView(quality) {
+  const canvas = scene ? replaceCanvas() : element('field')
+  try {
+    scene = createScene(canvas,{quality})
+    scene.configure(cameraSettings)
+    if (latest) render()
+    else backdrop()
+  } catch (error) {
+    console.warn('Stadium graphics unavailable',error)
+    scene = createOverview(replaceCanvas())
+    if (latest) render()
+    else backdrop()
+  }
+  if (quality !== 'overhead' && scene.quality === 'overhead') {
+    notice('Stadium graphics unavailable. Using the overhead view.')
+  }
+}
+
+let scene
+connect()
+changeView('auto')
 addEventListener('resize',() => {
   scene.resize()
   if (!latest) backdrop()

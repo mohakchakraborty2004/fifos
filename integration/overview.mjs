@@ -60,6 +60,6 @@ export function createOverview(canvas) {
     dot(x,z-y*.55,.51,'#ffffff','#17232f')
   }
   resize()
-  return {draw,resize,forward:()=>({x:0,z:-1}),configure(){},
+  return {quality:'overhead',draw,resize,dispose(){canvas.width = 0},forward:()=>({x:0,z:-1}),configure(){},
     project:({x,z})=>({x:innerWidth/2+x*scale,y:innerHeight/2+(z-1.6)*scale})}
 }

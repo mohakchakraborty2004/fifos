@@ -71,3 +71,5 @@ Use the same loopback environment with `node --test tests/integration-reload.tes
 | C12 restarts | B03 C05 | ready for integration | 3f91554 placement reset integrated, new duels pending |
 | C14 hud | B12 | ready for integration | f093ce5 control share, combined summary check pending |
 | D01–D05 QA | Combined upgrades | queued | Repeat integrated checks before release |
+
+In Settings, Graphics quality selects Automatic, High, Low or Overhead. The first combined browser check of B01 aee4e96, B07 ff34224 and B08 ab77616 rendered 22 athletes from both seats, sought backwards and switched all views in a paused drill. Run `tests/integration-render.test.mjs` with the loopback variables above for this coverage. Impact transport and replay have contract tests. Live impact generation and the remaining rendering revisions require separate acceptance.

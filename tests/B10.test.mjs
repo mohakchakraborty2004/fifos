@@ -240,6 +240,31 @@ test('stable A03 face, build and hair produce a repeatable model across rematche
   assert.equal(released, 1)
 })
 
+// The lower right atlas tile holds hair, including eyebrows. Restrict
+// measurements to the crown so a shaved player can still have brows.
+function checkCrown(mesh, player) {
+  const { uv, skinIndex, skinWeight, position, color } = mesh.geometry.attributes
+  const head = mesh.skeleton.bones.findIndex(b => b.name === 'head')
+  const heights = new Set()
+  let count = 0
+  for (let i = 0; i < uv.count; i++) {
+    if (uv.getX(i) <= .5 || uv.getY(i) >= .5) continue
+    const y = position.getY(i) / player.height
+    if (y < .95) continue
+    assert.equal(skinIndex.getX(i), head)
+    near(skinWeight.getX(i), 1)
+    for (let k = 0; k < 3; k++) {
+      const value = color.getComponent(i, k)
+      assert.ok(Number.isFinite(value) && value >= 0)
+    }
+    heights.add(Math.round(y * 1000))
+    count++
+  }
+  if (player.face.style === 'shaved') assert.equal(count, 0)
+  else assert.ok(count > 0, player.id)
+  return { count, heights: heights.size }
+}
+
 test('both detail levels fit every roster entry and keep one skeleton and two draw groups', t => {
   const texture = new THREE.Texture()
   const camera = new THREE.PerspectiveCamera()
@@ -248,6 +273,13 @@ test('both detail levels fit every roster entry and keep one skeleton and two dr
     const athlete = createAthlete(THREE, { player, club, texture })
     const { root } = athlete
     const [close, far] = root.levels.map(level => level.object)
+    const crown = checkCrown(close, player)
+    const broadcast = checkCrown(far, player)
+    if (player.face.style !== 'shaved') {
+      assert.ok(crown.heights >= 24, player.id + ' crown contour')
+      assert.ok(crown.count > broadcast.count * 2)
+      assert.ok(broadcast.count < 100, 'keep dense strands out of broadcast')
+    }
     assert.equal(close.skeleton, far.skeleton)
     assert.equal(close.material, far.material)
     assert.ok(far.geometry.index.count < close.geometry.index.count * .5)

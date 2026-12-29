@@ -57,7 +57,12 @@ function bootGeometry(mesh,side) {
       endBallGapMm:1000*(distance(current,endBall)-radius)
     }
   }
-  return {draw,measure}
+  function clearanceMm() {
+    let y = Infinity
+    for (const point of current) y = Math.min(y,point.y)
+    return 1000*y
+  }
+  return {draw,measure,clearanceMm}
 }
 
 function observePlayer(views,player) {
@@ -80,21 +85,65 @@ function observePlayer(views,player) {
     })
     return {close,broadcast}
   }
-  return {draw,measure,dispose:model.dispose}
+  function clearance() {
+    const [close,broadcast] = boots.map(pair=>({L:pair.L.clearanceMm(),R:pair.R.clearanceMm()}))
+    return {close,broadcast}
+  }
+  return {draw,measure,clearance,dispose:model.dispose}
+}
+
+// Count consecutive 60 Hz samples, including both endpoints. Keep ties so
+// the motion owner can inspect repeated missed steps on alternating strides.
+function intervals(frames,qualifies) {
+  const ranges = []
+  for (const frame of frames) {
+    if (!qualifies(frame)) continue
+    const last = ranges.at(-1)
+    if (last && last.end+1===frame.tick) last.end = frame.tick
+    else ranges.push({start:frame.tick,end:frame.tick})
+  }
+  return ranges.map(({start,end})=>{
+    const ticks = end-start+1
+    return {start,end,ticks,seconds:ticks*dt}
+  })
+}
+
+function summarizeCarry(frames) {
+  const airMm = 20, supportMm = 1
+  check(frames.length===171 && frames.every((f,i)=>f.tick===135+i),
+    'continuous Orlen carry from 135 through 305',frames.map(f=>f.tick))
+  function summarize(level) {
+    const lower = f=>Math.min(f[level].L,f[level].R)
+    const airborne = intervals(frames,f=>lower(f)>airMm)
+    const longestTicks = Math.max(0,...airborne.map(r=>r.ticks))
+    const peak = frames.reduce((a,b)=>lower(a)>=lower(b) ? a : b)
+    function foot(side) {
+      const support = intervals(frames,f=>f[level][side]<=supportMm)
+      return {support,supportTicks:support.reduce((sum,r)=>sum+r.ticks,0),
+        minMm:Math.min(...frames.map(f=>f[level][side]))}
+    }
+    return {airborne,longestTicks,longestSeconds:longestTicks*dt,
+      peakMm:lower(peak),peakTick:peak.tick,L:foot('L'),R:foot('R')}
+  }
+  return {playerId:'CBA-orl',airMm,supportMm,frames,
+    close:summarize('close'),broadcast:summarize('broadcast')}
 }
 
 /** Continuous, normal-input practice. Warm both detail levels from tick one
  * and keep the motion history through the opposing tackle and recovery. */
-export async function scanBootContacts(seed) {
+export async function scanBootContacts(seed,{carry=false}={}) {
   const drill = createPractice({seed})
   const views = createViews()
-  const actors = new Map(), contacts = []
+  const actors = new Map(), contacts = [], frames = []
   let priorBall = {...drill.getState().ball.pos}
   try {
     for (const p of drill.getState().players) actors.set(p.id,observePlayer(views,p))
     const trace = await playOpening(drill,'cutback',(_,s)=>{
       views.update(s,dt)
       for (const actor of actors.values()) actor.draw(s)
+      if (carry && s.tick>=135 && s.tick<=305) {
+        frames.push({tick:s.tick,...actors.get('CBA-orl').clearance()})
+      }
       // The event stream retains earlier touches on a multi-contact tick.
       for (const hit of s.events) {
         if (hit.tick!==s.tick || hit.type!=='kick' || hit.deliberate!==true ||
@@ -110,7 +159,9 @@ export async function scanBootContacts(seed) {
     })
     check(contacts.some(c=>c.hit.kind==='dribble') && contacts.some(c=>c.hit.kind==='cutback'),
       'confirmed dribble and cutback',trace)
-    return {seed,contacts,score:trace.score,goalTick:drill.getState().events.find(e=>e.type==='goal')?.tick}
+    const report = {seed,contacts,score:trace.score,goalTick:drill.getState().events.find(e=>e.type==='goal')?.tick}
+    if (carry) report.carry = summarizeCarry(frames)
+    return report
   } finally {
     for (const actor of actors.values()) actor.dispose()
     views.dispose()

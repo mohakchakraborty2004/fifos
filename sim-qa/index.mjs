@@ -59,7 +59,7 @@ export async function inspectSlide(seed=42) {
 }
 
 /** Opt-in measurements on confirmed opening-drill dribbles and cutbacks. */
-export async function inspectBootContacts(seed=42) {
+export async function inspectBootContacts(seed=42,options) {
   const {scanBootContacts} = await import('./boot-contacts.mjs')
-  return scanBootContacts(seed)
+  return scanBootContacts(seed,options)
 }

@@ -50,9 +50,11 @@ export function createGloves(THREE, root, joints) {
       // C08 commits before the save is known. Load the outside foot, then
       // spend the extra lateral reach on flight, even for a wrong guess.
       const span = (g.committed.z-p.pos.z)*g.penaltySide
-      travel = Math.max(travel,clamp((span/height-.62)/.54,0,1))
+      travel = Math.max(travel,clamp((span/height-.62)/.63,0,1))
       commitment = smooth(elapsed/.16)
-      flight = travel*smooth((elapsed-.04)/.21)
+      // Short and intermediate saves require room for a bent elbow.
+      // Roll the hips fully only near the end of the lateral envelope.
+      flight = travel**2.5*smooth((elapsed-.04)/.21)
       launchWeight = commitment
       launchFlight = flight
       recovery = 0
@@ -63,6 +65,7 @@ export function createGloves(THREE, root, joints) {
       flight = launchFlight*(1-release)
     } else travel = 0
     pose.flight = flight
+    pose.recovering = commitment>0 && recovery>0
     // Keep the launched trunk moving through a parry as C08 switches to
     // recovery. Ease back into the set position on the trailing foot.
     diving += (Number(driving) - diving) * blend
@@ -178,7 +181,26 @@ export function createGloves(THREE, root, joints) {
     bend('Toe',0)
   }
 
-  function aim(side, sign, yaw, weight) {
+  // Sample the rigid palm, fingertip and thumb in wrist space once, on
+  // the first committed save. The loft is eccentric about the wrist axis.
+  const pads = {}
+  const residual = new THREE.Vector3()
+  const ballCentre = new THREE.Vector3()
+  const local = new THREE.Vector3()
+  function pad(side,sign) {
+    const mesh=root.children.find(child=>child.isSkinnedMesh)
+    const points=[]
+    if (!mesh) return points
+    const {position,skinWeight,skinIndex}=mesh.geometry.attributes
+    for (let i=0;i<position.count;i++) {
+      if (skinWeight.getX(i)<.999 || mesh.skeleton.bones[skinIndex.getX(i)].name!==side+'Hand') continue
+      points.push(new THREE.Vector3(position.getX(i)-sign*.12*height,
+        position.getY(i)-.49*height,position.getZ(i)))
+    }
+    return points
+  }
+
+  function aim(side, sign, yaw, weight, refine=true) {
     const arm = joints[side + 'Arm']
     const forearm = joints[side + 'ForeArm']
     const hand = joints[side + 'Hand']
@@ -205,6 +227,7 @@ export function createGloves(THREE, root, joints) {
       lead.copy(palm).addScaledVector(axis,-hand.position.length()*.089/.15)
       // The side of the palm is thicker than the fingertips.
       if (contact) lead.addScaledVector(normal,contact*(.011+.017*commitment+.021*clamp(1+normal.dot(axis),0,1)))
+      if (!refine) lead.add(residual)
       direction.lerp(lead,extend)
       axis.applyQuaternion(arm.parent.getWorldQuaternion(inverse).invert())
     }
@@ -228,6 +251,24 @@ export function createGloves(THREE, root, joints) {
       q.setFromUnitVectors(down,axis)
     } else q.identity()
     hand.quaternion.slerp(q,weight)
+    if (refine && commitment && sign===struck && touch && weight>.995) {
+      // One bounded refinement in the same IK evaluation. Keep the elbow
+      // limits and bone lengths, also for oblique, near-body deflections.
+      const points=pads[side] ??= pad(side,sign)
+      ballCentre.copy(hit).addScaledVector(normal,-.11)
+      hand.worldToLocal(ballCentre)
+      let best=Infinity, closest
+      for (const point of points) {
+        const d=point.distanceToSquared(ballCentre)
+        if (d<best) { best=d; closest=point }
+      }
+      if (closest) {
+        local.copy(closest)
+        residual.copy(hit).sub(hand.localToWorld(local)).clampLength(0,.045)
+        residual.multiplyScalar(touch)
+        aim(side,sign,yaw,weight,false)
+      }
+    }
   }
 
   return pose

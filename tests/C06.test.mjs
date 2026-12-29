@@ -1524,7 +1524,7 @@ test('committed penalties launch from turf and reach the swept inner or outer gl
   const {createSync,encodeSnapshot} = await import('../sync/index.mjs')
   const {command,xy} = await import('../sim-qa/support.mjs')
   let impact = 0, surface = 0, peak = 0, streamed = 0
-  for (const team of [0,1]) for (const sign of [-1,1]) for (const width of [.45,.8]) {
+  for (const team of [0,1]) for (const sign of [-1,1]) for (const width of [.45,.60,.68,.8]) {
     for (const wrong of [false,true]) {
       const s = create({clubs:['CBA','VGR'],matchId:'test',seed:42})
       const dir = s.attack[team]
@@ -1536,7 +1536,7 @@ test('committed penalties launch from turf and reach the swept inner or outer gl
       const probes = meshes.map(gloveProbe)
       const at = name => m.joints[name].getWorldPosition(vector())
       const leading = sign===dir ? 'left' : 'right'
-      const side = width>.6 ? leading : leading==='left' ? 'right' : 'left'
+      const side = width>.45 ? leading : leading==='left' ? 'right' : 'left'
       let time, base, prior, parry, dive
       const clients = wrong ? [] : [0,1].map(seat=>({
         sync:createSync({send(){},seat,now:()=>time}), view:modelFor(p), seen:false
@@ -1576,7 +1576,7 @@ test('committed penalties launch from turf and reach the swept inner or outer gl
           assert.ok(!wrong && dive)
           parry = s.lastTouch
           const centre = prior.clone().lerp(pair,parry.t)
-          centre.z += sign*(width>.6 ? .11 : -.11)
+          centre.z += sign*(width>.45 ? .11 : -.11)
           close(centre.distanceTo(parry.pos),.235,.0001)
           const target = vector().copy(parry.pos).lerp(centre,.11/.235)
           assert.ok(at(side+'Arm').distanceTo(target)<m.root.userData.height*.409)

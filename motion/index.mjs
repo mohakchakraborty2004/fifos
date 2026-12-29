@@ -53,7 +53,7 @@ function createSolver(THREE, { root, joints }) {
   let duelActive = false
   const boot = createStrike(THREE,root)
   const matchPose = createMatcher()
-  const ground = createGround(THREE, root, joints)
+  const {ground,land} = createGround(THREE, root, joints)
   const previousArm = new THREE.Quaternion()
   const previousElbow = new THREE.Quaternion()
   const gloves = createGloves(THREE, root, joints)
@@ -405,7 +405,9 @@ function createSolver(THREE, { root, joints }) {
       const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) &&
         !(moving && dribble && gait.marking>.85 && age>.065)
       if (p.position === 'GK') gloves.brace(leg)
-      leg.constrain(dt,limit || (shortStep ? 5.7 : 0),reset,root,swing || response.down || response.slide || held)
+      const recoveryStep = gloves.recovering ? 6.4 : 0
+      leg.constrain(dt,limit || (shortStep ? 5.7 : recoveryStep),reset,root,
+        swing || response.down || response.slide || held)
     }
 
     const time = s.tick / HZ
@@ -499,6 +501,11 @@ function createSolver(THREE, { root, joints }) {
       leg.solve(root, hips, drop, timedStrike && leg===kicking ? offset : undefined)
       const { side, sign } = leg
       gloves.fold(side,sign)
+    }
+    // A landing can raise the whole body. Solve the arms only after the
+    // folded legs have cleared both boot meshes.
+    if (gloves.flight && !response.down) land()
+    for (const {side,sign} of legs) {
       const arm = joints[side + 'Arm']
       const elbow = joints[side + 'ForeArm']
       previousArm.copy(arm.quaternion)

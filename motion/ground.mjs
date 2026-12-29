@@ -12,7 +12,8 @@ function floorProbe(THREE, root) {
   const surfaces = meshes.map(mesh => mesh.geometry.attributes)
   const row = new Float64Array(4 * bones.length)
   const matrix = new THREE.Matrix4()
-  return function minimum() {
+  const lower = bones.map(b=>/Leg$|Foot$|Toe$/.test(b.name))
+  return function minimum(legsOnly=false) {
     root.updateWorldMatrix(true, true)
     for (let i = 0; i < bones.length; i++) {
       const m = matrix.multiplyMatrices(bones[i].matrixWorld, boneInverses[i]).elements
@@ -22,6 +23,7 @@ function floorProbe(THREE, root) {
     for (const {position, skinIndex, skinWeight} of surfaces) {
       const xyz = position.array
       for (let i = 0; i < position.count; i++) {
+        if (legsOnly && !lower[skinIndex.array[4*i]]) continue
         const x = xyz[3*i], y = xyz[3*i+1], z = xyz[3*i+2]
         const a = skinIndex.array[4*i] * 4, b = skinIndex.array[4*i+1] * 4
         const h = row[a]*x + row[a+1]*y + row[a+2]*z + row[a+3]
@@ -134,7 +136,7 @@ export function createGround(THREE, root, joints) {
     }
   }
 
-  return function ground(response, speed, player, players, yaw, lead, reset, compression, pushOff, flight) {
+  function ground(response, speed, player, players, yaw, lead, reset, compression, pushOff, flight) {
     const {down, rise, side, fore, slide} = response
     if (reset || !down) onset = undefined
     if (!down) {
@@ -212,4 +214,11 @@ export function createGround(THREE, root, joints) {
     }
     hips.position.y -= minimum()
   }
+
+  // The arms still have the previous pose here. Use only leg vertices
+  // when resolving the dive base before aiming either glove.
+  function land() {
+    joints.hips.position.y -= Math.min(0,minimum(true))
+  }
+  return {ground,land}
 }

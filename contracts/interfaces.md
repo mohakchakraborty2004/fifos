@@ -48,7 +48,7 @@ C17 `applyTactics(roomOrState,seat,msg,ctx)` validates lobby {matchId:null,seq,x
 | B04 | `createInput({target,bindings})` offers sample({tick,matchId,attacking,forward,dt}), getBindings, rebind, suspend, resume and dispose. Keep the attacking side stable through loose passes. |
 | B06 | `createLobby({root,clubs,send,onPractice,onSettings,onControls,onLineup})` offers update({room,seat,status,ping,error}) and setVisible. |
 | C14, C17 | `createHUD({root,clubs,seat}).update(s,{ping,status,power,seat,project,replayActive,summaryRoot})` receives CSS pixels. `createLineup({root,send,clubs,seat})` offers update(roomOrState), open and close. |
-| C15, C16 | `createSound()` offers unlock, update(s,seat) and setVolume. `createReplay({send,seat})` offers record(s), recordEvent(event), sample(nowMs) and skip. Pass event envelopes to recordEvent only after C01 accepts them. Feed both confirmed frames only. Replay never feeds live audio or match logic. |
+| C15, C16 | `createSound()` offers unlock, update(s,seat) and setVolume. `createReplay({send,seat})` offers record(s), recordEvent(event), sample(nowMs,advanceReplay?) and skip. Pass event envelopes to recordEvent only after C01 accepts them. Feed both confirmed frames only. Replay never feeds live audio or match logic. |
 
 Presentation is read-only. Dispose retired resources on replacement. `integration/main.mjs` owns the current transport and view instances. `integration/scene.mjs` owns Three.js and projections.
 
@@ -70,6 +70,10 @@ The rendering contracts below describe the upgrade interfaces. [The board](../do
 The 3D view accepts `configure({replayAngle:'broadcast'|'pitchside',reducedMotion})`. Default to Broadcast. Pass `draw(s,dt,seat,replayActive=false)` the actual C16 sample and set the fourth argument to true only while displaying that sample. A goal phase alone does not activate the replay camera. Overhead and reduced motion suspend Pitchside without losing the user's choice.
 
 B11 supplies `createPitchside(THREE,camera)` from `camera/pitchside.mjs`. Integration keeps a second perspective camera, updates Broadcast first, resets Pitchside on entry and lets B11 detect timeline cuts while active. Lighting, stadium reflections, film and HUD projections use the displayed camera. Input always reads the broadcast forward direction. Both cameras resize with the canvas. For every C16 frame, including Broadcast replays, pass the same optional `{replay:true}` to `motion.update(p,s,dt,options)` and `ball.update(s,dt,options)`. Live updates leave options undefined. No additional event, protocol field or server command is involved.
+
+Pass the stable per-scene function `scene.advanceReplay` directly to `replay.sample(now,scene.advanceReplay)`. C16 calls it with each missed confirmed state and elapsed seconds before the displayed frame. It updates only the rigs and ball with the replay flag. The displayed target still goes through one normal draw. A replacement scene has its own cursor. The overhead view can omit the callback. Hidden frames never update the match, presentation clock, cameras, lighting, stadium, HUD, audio or network.
+
+The B11 live view uses zoom 1 by default. Camera revision ef1a13b covers about 40–41 m at midfield. Use 0.85 to recover the earlier wide composition. Input stays in the broadcast basis even when Pitchside is active.
 
 ## Strike, flight and confirmed contact data
 

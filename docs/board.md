@@ -20,14 +20,14 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | B08 | stadium | c860cc09 | B01–02 | verified | 1ec1694 connected net, real goal tail seeks and kickoff reset |
 | B09 | identity | 93180a53 | A03 | verified | a6213a6 22 players shared fabric maps, one disposal per map |
 | B10 | athlete | f0f526a5 | A03 B09 | verified | aff9041 broadcast LOD and MakeHuman provenance included |
-| B11 | camera | 09dac2c5 | A01 B01 B07 B08 | verified | c3559a2 cleared a late goal obstruction, all four replay rates passed |
+| B11 | camera | 09dac2c5 | A01 B01 B07 B08 | verified | ef1a13b live framing with c3559a2 Pitchside, control and strict tests |
 | B12 | match | b8591aa0 | A03 C11 | verified | d528248 D02, official passes, fresh rematch stats and control-share audit |
 | C01 | sync | a148b098 | B03 B05 | verified | 38ee6a4 predicted impacts and both seats confirmed |
 | C02 | recovery | 95f049b6 | A04 B05 | verified | c98685e 45 s timeout on 4fb2fa4, reload sequence floor and stale tick checks passed |
 | C03 | dribble | 681cbc9b | B02–03 C04–05 | verified | 8c08492 reset gaps at tick 60 were 0.305 m and 1.203 m |
 | C04 | strike | 2b559c51 | B02–04 | verified | e4f0ae8 shared charge transfer and linear chip, both seats checked |
 | C05 | duels | 33d1cb4e | B02–03 | verified | a7c2a9d live slide and interrupted strikes, D02 strict |
-| C06 | motion | 1057dae0 | B03 B10 | verified | 9625c44 exact hand and toe revisits, strict D02 and actual C16 |
+| C06 | motion | 1057dae0 | B03 B10 | verified | d6a70cb swing, wrist and de17429 slide. No scan crossings on aff9041 |
 | C07 | tactics | 9fc7342a | C13 B03 C12 | verified | 82be763 nominated keeper included, AI shootout complete |
 | C08 | keeper | 5089bfa9 | B02–03 | verified | 0285072 tests on 2ca5090 receding rebound and real penalty checks |
 | C09 | offside | 875d05ba | B02 C12 | verified | e26a7b4 D02 timing and exemptions |
@@ -37,7 +37,7 @@ The shared branch is `ao/1851dcb0`. Owner branches are `ao/` plus the suffix bel
 | C13 | selection | 9319ce03 | A03 B12 | verified | 2c1ff11 D01 controls on both seats |
 | C14 | hud | f63ae291 | A03 B11 | verified | f093ce5 D03 replay and ping accepted, compact rematch hit test passed |
 | C15 | sound | bc450213 | B02 B12 | verified | 818c101 audio lifecycle verified on 0a6d17f |
-| C16 | replay | e6a84264 | B12 C01 | verified | 3e4a4b0 impact history and confirmed post-goal tail, seek and restart passed |
+| C16 | replay | e6a84264 | B12 C01 | verified | 44571e5 confirmed poses through missed frames, 22 rigs and ball matched |
 | C17 | lineup | 628d3d87 | A03 B12 B05 | verified | 639d1ae live substitution and reload at 0a6d17f, HT Escape and kickoff checked at 628540b |
 | D01 | online-qa | d0de3e67 | B04–06 C01–02 | verified | 93114b9 evidence, all five open-play profiles passed at 4cb5116 |
 | D02 | sim-qa | 3090021a | B02–03 B12 C03–13 | verified | 1a5704b all 102 strict tests passed, including goals at 189 and 415 |
@@ -168,6 +168,16 @@ D01 ran the other five profiles on this pin. Direct sockets finished 5–0, Chro
 
 From a Git checkout with 4cb5116 available, run `env -u DISPLAY FIFOS_QA_CHROMIUM=$(command -v chromium) node tests/integration-broadcast.mjs <candidate-commit>`. Omitting the argument captures just the baseline. This QA tool reads clean Git archives and writes full-frame PNGs and a manifest to a temporary directory. It does not modify either checkout. It requires the Git history and is separate from the distributable game.
 
-The driver generates each timeline once using 4cb5116. It supplies both renderers with identical 20 Hz snapshots and full-size 1920 × 1080 High, seat 0, default Broadcast height 25 m, zoom 1, speed 1 and reduced motion off. Both receive the same live clock and HUD. The manifest records actual lens, pose, ball, state hash and image hash. The baseline uses normal offline kickoff into midfield at ticks 336 and 360, the seed 42 slide at 97 and 115, and the parry and rebound at 183 and 198. No Pitchside camera is used. A same-runtime dry run against 3991d18 had identical midfield and slide PNGs. Save frames differed by 72 and 24 pixels respectively out of 2,073,600, despite identical game states. This measures rendering noise only. The visual pass is pending.
+The driver generates each timeline once using 4cb5116. It supplies both renderers with identical 20 Hz snapshots and full-size 1920 × 1080 High, seat 0, default Broadcast height 25 m, zoom 1, speed 1 and reduced motion off. Both receive the same live clock and HUD. The manifest records actual lens, pose, ball, state hash and image hash. The baseline uses normal offline kickoff into midfield at ticks 336 and 360, the seed 42 slide at 97 and 115, and the parry and rebound at 183 and 198. No Pitchside camera is used. A same-runtime dry run against 3991d18 had identical midfield and slide PNGs. Save frames differed by 72 and 24 pixels respectively out of 2,073,600, despite identical game states. This measures rendering noise only. This baseline check predates the new live framing.
+
+Set `FIFOS_BROADCAST_CONTROL=d57ee2b` for the pre-visual control renderer. All game states still come from 4cb5116. The manifest includes head-to-root distances in screen pixels and distinguishes the input camera settings from the resulting camera pose and field of view.
 
 D02 bb7cbc3 adds `node sim-qa/slide-report.mjs` for the combined motion and athlete update. D02 measured baseline broadcast and close shin depths of 45.98 and 66.12 mm at 110 and hand depths of 23.44 and 32.54 mm at 114. The existing strict suite remained 102/102.
+
+## Visual and replay integration after the freeze
+
+- D05 16331b1 and D01 93114b9 were packaged together. A fresh export of d57ee2b produced two byte-identical 215-file ZIPs. The extracted evidence link resolves and the offline production install passed. The two packaging tests passed.
+- At 8dca87c slow online High steps down first to a 960-pixel buffer, then temporarily to Low for sustained frame gaps. A notice and Settings indicate the change. The choice remains intact. Four of eight intervals above 200 ms or two of four above 650 ms trigger each step. Practice and direct capture are outside this policy. In a separate 30 s SwiftShader J/K/K check the High side sent 15 releases on 19 keys with two cancellations and three probes. The Auto side sent 32 on 34. Both reached live with focus on the field and zero transport errors. Some inputs still did not reach release. Use Automatic for software play.
+- d57ee2b is the pre-visual control. The C16 44571e5 browser test covered a forward seek from 204 to 264 on a previously unseen timeline. All 22 rigs and the ball matched sequential playback with zero error. There were no extra draws. In eight Chromium measurements the hidden steps for a one-second jump took 42.6–67 ms on the fast approach and 19.2–30.4 ms on the goal tail. This is a material cost on a slow client.
+- B11 ef1a13b was first tested alone against d57ee2b. All 133 checks passed. It changes live framing and its own tests. The default 720p kickoff projected Bando at 56.8 pixels tall. The earlier midfield span is available at zoom 0.85. Pitchside remains unchanged.
+- 16e3733 combines that camera with C06 d6a70cb over de17429. The combined run passed 177/177, including the 102 strict D02 checks. The D02 slide scan reported zero crossing ticks on both levels of detail between 97 and 154 with B10 aff9041. Hip height at 104 was 0.5500 m. Rerun on the next athlete mesh. Follow-up carrier contact, lighting and final visuals remain separate.

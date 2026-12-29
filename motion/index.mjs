@@ -523,7 +523,8 @@ function createSolver(THREE, { root, joints }) {
         (contact?.running && age<.57) ? 15 : firstStep ? 3.4 :
         pivot.stance>.018 && speed<5.4 && !strike ? (speed<3.6 ? 5.7 : 9.6) : 0
       const replant = moving && dribble && ((gait.marking>.85 && age>.065) ||
-        (contact.named && (carry.planted===leg || (speed>3 && age>.04 && age<.11))))
+        (contact.named && (carry.planted===leg || (speed>3 && age>.04 &&
+          (age<.11 || leg.target.y-leg.sole<.009)))))
       const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) && !replant
       if (p.position === 'GK') gloves.brace(leg)
       const settling = s.phase==='shootout' && gloves.returning && p.keeper?.mode==='set' && !p.keeper.penaltySide && !s.restart

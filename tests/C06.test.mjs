@@ -2256,3 +2256,32 @@ test('after a foul the recovering foot clears the frozen ball until actual place
     assert.ok(clearance>=0 && ground>=2*(stopped-4))
   }
 })
+
+test('releasing sprint early lets a cushioning boot become the next support',{
+  skip:!existsSync(new URL('../sim-qa/turn-display.mjs',import.meta.url))
+},async t=>{
+  const {playTurn}=await import('../sim-qa/turn-inputs.mjs')
+  const {createPractice}=await import('../integration/practice.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  const game=createPractice({seed:42})
+  const s=game.getState()
+  const p=s.players.find(q=>q.id==='CBA-orl')
+  const m=modelFor(p)
+  t.after(()=>m.dispose())
+  const boots=surfaces(m.root).map(mesh=>bootGeometry(mesh,'left'))
+  let anchor,loaded=0,slip=0
+  playTurn({angle:-135,gear:'sprint',cut:201},(_,c)=>{
+    if (s.tick>=221) return
+    if (c) game.step({...c,sprint:c.sprint && c.tick<189})
+    m.draw(s,60,{tickFraction:1})
+    if (s.tick<213 || s.tick>220) return
+    if (boots.every(boot=>{boot.draw();return boot.clearanceMm()<1})) {
+      const foot=m.joints.leftFoot.getWorldPosition(vector())
+      anchor??=foot
+      loaded++
+      slip=Math.max(slip,anchor.distanceTo(foot))
+    } else anchor=undefined
+  })
+  t.diagnostic(JSON.stringify({loaded,slip}))
+  assert.ok(loaded>=4 && slip<.02)
+})

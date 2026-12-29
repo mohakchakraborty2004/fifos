@@ -8,6 +8,7 @@ import { clubs, rosterVersion } from '../roster/index.mjs'
 import { samples } from '../contracts/samples.mjs'
 import { createSync, encodeSnapshot } from '../sync/index.mjs'
 import { createMatch } from '../match/index.mjs'
+import { applyTactics } from '../lineup/index.mjs'
 
 // In-process WebSocket boundary. Exercise A02 via advance() and A04 with real
 // credentials. The simulation is a fixture, the wire codec is C01.
@@ -211,6 +212,36 @@ test('a fresh connection learns creator authority after a swap from the public r
   }
 })
 
+test('C17 lobby sequence follows its owner through a swap and a fresh resume', t => {
+  const { pair, connect, simulation } = setup(t)
+  simulation.lobbyMessage = (room, seat, msg) => applyTactics(room, seat, msg, { clubs })
+  const { a, b } = pair()
+  const { xi, formation } = clubs[0]
+  const edit = { matchId: null, xi, formation, seq: 2, width: 'wide' }
+  a.post('tactics', { ...edit, seq: 1, width: 'compact' })
+  a.post('tactics', edit)
+  assert.equal(b.last('lobby').room.seats[0].tacticsSeq, 2)
+  a.post('swap')
+  b.post('swap')
+  const { token, room } = a.last('welcome')
+  assert.deepEqual(room.seats.map(p => p.tacticsSeq), [-1, 2])
+  a.close()
+  const fresh = connect()
+  fresh.post('resume', { token })
+  const welcome = fresh.last('welcome')
+  const seat = welcome.room.seats[welcome.seat]
+  assert.equal(seat.tacticsSeq, 2)
+  assert.equal(fresh.post('tactics', edit).code, 'STALE_SEQ')
+  fresh.post('tactics', { ...edit, seq: seat.tacticsSeq + 1, width: 'balanced' })
+  for (const peer of [fresh, b]) {
+    const updated = peer.last('lobby').room.seats[1]
+    assert.equal(updated.tacticsSeq, 3)
+    assert.equal(updated.lineup.width, 'balanced')
+    assert.doesNotMatch(JSON.stringify(peer.last('lobby').room), /token|credential|socket/i)
+  }
+  assert.ok(!JSON.stringify(b.received).includes(welcome.token))
+})
+
 test('two successive drops delegate to AI, rotate tokens, and restore only the original seat', t => {
   const { pair, connect, loops, steps } = setup(t)
   const room = pair()
@@ -294,7 +325,7 @@ test('lineups use the seat roster, clear ready and club preferences, and stay di
   assert.equal(configs[0].room.matchId, matchId)
   assert.deepEqual(configs[0].room.seats[0].lineup, lineup)
   assert.deepEqual(Object.keys(configs[0].room.seats[0]).sort(),
-    ['clubId', 'connected', 'lineup', 'loaded', 'nickname', 'ready', 'rematch', 'swap'])
+    ['clubId', 'connected', 'lineup', 'loaded', 'nickname', 'ready', 'rematch', 'swap', 'tacticsSeq'])
   assert.ok(configs[0].room.seats.every(seat => seat.loaded))
   const update = { matchId, seq: 1, formation, width: 'wide' }
   assert.equal(a.post('tactics', { ...update, matchId: 'old' }).code, 'STALE_MATCH')

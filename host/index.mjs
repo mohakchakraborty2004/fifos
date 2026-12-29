@@ -18,7 +18,7 @@ function publicRoom(room) {
   const { code, hostSeat, phase, settings, config } = room
   const seats = room.seats.map(p => p && ({
     nickname: p.nickname, connected: Boolean(p.socket), clubId: p.clubId,
-    ready: p.ready, loaded: p.loaded, swap: p.swap, rematch: p.rematch,
+    ready: p.ready, loaded: p.loaded, swap: p.swap, rematch: p.rematch, tacticsSeq: p.tacticsSeq,
     ...(p.lineup && { lineup: p.lineup })
   }))
   return { code, hostSeat, phase, settings, seats, ...(config && { matchId: config.matchId }) }
@@ -248,7 +248,6 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
         if (lineup) {
           // Give C17 a mutable public projection, never socket or token references.
           const view = structuredClone(publicRoom(room))
-          view.seats[seat].tacticsSeq = p.tacticsSeq
           const result = simulation.lobbyMessage?.(view, seat, msg)
           check(result?.ok !== false, 'INVALID_LINEUP', result?.reason || 'Check the starting lineup.')
           const updated = view.seats[seat]

@@ -44,11 +44,118 @@ export function createGround(THREE, root, joints) {
     bone.quaternion.slerp(rotation, weight)
   }
 
-  return function ground(response, speed, player, players, yaw) {
+  const inverse = new THREE.Quaternion()
+  const anchor = new THREE.Vector3()
+  const offset = new THREE.Vector3()
+  let onset, foot, away, avoidance, deflection, planted
+
+  // Keep the accepted touch. Once through the ball, extend that boot into
+  // free space and fold the braking leg rather than scissoring the pair.
+  function slidePose(response, player, players, lead) {
+    const {progress:u, side, fore} = response
+    const {hips, spine, chest, neck, head} = joints
+    const {dx,dz} = player.impact
+    let across = 0, danger = 0
+    for (const q of players) {
+      if (q.id === player.id || q.red) continue
+      const x = q.pos.x - player.pos.x, z = q.pos.z - player.pos.z
+      const forward = x*dx + z*dz, lateral = x*dz - z*dx
+      const weight = smooth((1.42-forward)/.7) * smooth((forward+.24)/.42) *
+        smooth((.85-Math.abs(lateral))/.44)
+      if (weight > danger) {
+        danger = weight
+        across = lateral
+      }
+    }
+    // Keep the side throughout a challenge even if the ball changes hands
+    // or the other player crosses the midline during the slide.
+    const bendAway = danger * (.87 - .82*Math.abs(across))
+    if (onset !== player.impact.tick) {
+      onset = player.impact.tick
+      planted = false
+      foot = lead || (side < -.001 ? -1 : 1)
+      away = Math.abs(across) < .02 ? foot : -Math.sign(across)
+      avoidance = danger
+      deflection = bendAway
+    }
+    avoidance += clamp(danger-avoidance,-.055,.12)
+    deflection += clamp(bendAway-deflection,-.04,.08)
+    const enter = smooth(u / .248)
+    const release = smooth((u-.77)/.23)
+    const weight = smooth(u/.133) * (1-release)
+    const brake = smooth((u-.22)/.29)
+    const gather = smooth((u-.43)/.28)
+    const stand = smooth((u-.55)/.41)
+    const drop = enter * (1-stand)
+    const steer = smooth(u/.122) * (1-gather)
+    const turn = (clamp(Math.atan2(side,fore),-1.42,1.42) +
+      away * deflection) * steer
+    const bank = foot * drop * (.15-.1*gather)
+    const recline = enter * (1-gather*.48) * (1-stand)
+    const drive = gather * (1-stand)
+    bend(hips, weight, -1.32*recline + .75*drive, turn, -bank)
+    const shift = away * avoidance * .135 * steer
+    const sit = -(drop*.082 + .06*drive + .072*avoidance*steer*(1-enter))
+    hips.position.x += (shift*Math.cos(turn) + sit*Math.sin(turn) - hips.position.x)*weight
+    hips.position.z += (sit*Math.cos(turn) - shift*Math.sin(turn) - hips.position.z)*weight
+    bend(spine, weight, .21*drop + .29*drive, 0, .08*bank)
+    bend(chest, weight, .16*drop + .17*drive, -.17*foot*drop, 0)
+    bend(neck, weight, .29*recline - .14*drive, 0, 0)
+    bend(head, weight, .15*recline - .14*drive, -.22*turn, 0)
+    inverse.copy(hips.quaternion).invert()
+    for (const sign of [-1,1]) {
+      const name = sign > 0 ? 'left' : 'right'
+      const front = sign === foot
+      // Solve each leg in the slide plane, in fractions of the B10 bind
+      // height. The rear heel comes under the hip before the lead retracts.
+      const distance = (front ? .06 + (.40-.026*brake)*enter*(1-gather) :
+        .045 + .135*enter*(1-smooth((u-.38)/.34))) - .044*stand
+      const height = .439 - .397*drop + .077*drive + (front ? 0 : .012*recline)
+      const length = clamp(Math.hypot(distance,height),.155,.469)
+      const flex = Math.acos(clamp((length**2-.24**2-.235**2)/(2*.24*.235),-1,1))
+      const pitch = -Math.atan2(distance,height) - Math.atan2(.235*Math.sin(flex),.24+.235*Math.cos(flex))
+      rotation.setFromEuler(euler.set(pitch,turn+sign*.09,sign*.08,'YZX')).premultiply(inverse)
+      joints[name+'UpLeg'].quaternion.slerp(rotation,weight)
+      bend(joints[name+'Leg'],weight,flex,0,0)
+      bend(joints[name+'Foot'],weight,clamp(-pitch-flex,-.62,.45),0,0)
+      bend(joints[name+'Toe'],weight,0,0,0)
+      // Sweep one arm back for a hand brace. Free it as weight transfers
+      // over the heels and bring the other arm forward for balance.
+      const brace = front ? .63 : 1
+      bend(joints[name+'Arm'],weight, .63 + brace*.8*recline - 1.24*drive,0,
+        sign*(.52+.55*recline))
+      bend(joints[name+'ForeArm'],weight,-.75-.59*recline-.48*drive,0,-sign*.12)
+      bend(joints[name+'Hand'],weight,-.8*drop,0,0)
+    }
+  }
+
+  return function ground(response, speed, player, players, yaw, lead, reset) {
     const {down, rise, side, fore, slide} = response
+    if (reset || !down) onset = undefined
     if (!down) return
-    const back = slide || fore < -.45
-    const facing = back && !slide ? -1 : 1
+    if (slide) {
+      slidePose(response, player, players, lead)
+      joints.hips.position.y -= minimum()
+      // As the runner pushes up the ankle rolls over the ball of the foot.
+      // Keep that toe fixed while loaded. Give up the anchor if B03 carries
+      // the body beyond a small pelvis adjustment.
+      const u = response.progress
+      if (u >= .66) {
+        const toe = foot > 0 ? joints.rightToe : joints.leftToe
+        toe.getWorldPosition(offset)
+        if (!planted) {
+          anchor.copy(offset)
+          planted = true
+        }
+        offset.subVectors(anchor,offset)
+        offset.y = 0
+        offset.clampLength(0,.068).applyQuaternion(inverse.copy(root.quaternion).invert())
+        joints.hips.position.addScaledVector(offset,1-smooth((u-.8)/.2))
+      }
+      return
+    }
+    const back = fore < -.45
+    const facing = back ? -1 : 1
     let turn = Math.atan2(side * facing, fore * facing)
     // Keep an oncoming pair's legs in adjacent lanes. Both bodies turn in
     // the same sense, since one lands feet first and one head first.

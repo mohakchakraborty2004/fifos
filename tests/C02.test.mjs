@@ -11,6 +11,7 @@ function tab() {
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
     removeItem: key => values.delete(key),
+    read: () => JSON.parse(values.values().next().value ?? 'null'),
     get size() { return values.size }
   }
 }
@@ -82,6 +83,98 @@ test('resume races retry on the open socket, stale credentials are forgotten', t
   assert.equal(a.storage.size, 0)
   assert.doesNotMatch(JSON.stringify(a.statuses), /previous|rotated|token/)
 })
+
+test('a lost welcome retries the original token until a new welcome is stored and receipted', t => {
+  const clock = t.mock.timers
+  clock.enable({ apis: ['Date', 'setTimeout'] })
+  const storage = tab()
+  const order = []
+  const a = createRecovery({
+    storage, connect() {},
+    send(msg) {
+      if (msg.type === 'resume') assert.equal(msg.token, 'first')
+      if (msg.type === 'resumed') {
+        assert.deepEqual(msg, { v: 1, type: 'resumed', resumeId: 'Opaque/Case-Sensitive' })
+        assert.deepEqual(storage.read(), { token: 'second', seat: 1, until: 45_000 })
+      }
+      order.push(msg.type)
+    },
+    onStatus(status) { order.push(status.type) }
+  })
+  t.after(a.dispose)
+  a.onOpen()
+  a.receive(welcome('first'))
+  a.onClose()
+  a.onOpen()
+  a.onClose() // Server accepted the resume but its welcome never arrived.
+  a.receive({ ...welcome('late'), resumeId: 'retired' })
+  assert.equal(storage.read().token, 'first')
+  a.onOpen()
+  a.receive({ v: 1, type: 'error', code: 'ALREADY_CONNECTED' })
+  clock.tick(1000)
+  assert.equal(order.filter(type => type === 'resume').length, 3)
+  assert.ok(!order.includes('resumed'))
+  const fresh = { ...welcome('second'), resumeId: 'Opaque/Case-Sensitive' }
+  a.receive(fresh)
+  assert.deepEqual(order.slice(-2), ['resumed', 'connected'])
+  a.receive(fresh)
+  assert.equal(order.filter(type => type === 'resumed').length, 1)
+  clock.tick(45_000)
+  assert.deepEqual(storage.read(), { token: 'second', seat: 1, until: null })
+})
+
+test('a lost receipt resumes only with the rotated credential and never replays the receipt', t => {
+  const a = client(t)
+  a.receive(welcome('first'))
+  a.onClose()
+  a.onOpen()
+  a.receive({ ...welcome('second'), resumeId: 'opaque' })
+  a.onClose() // Receipt queued locally but lost before server confirmation.
+  a.dispose()
+  const b = client(t, a.storage)
+  a.receive({ ...welcome('stale'), resumeId: 'late' })
+  assert.deepEqual(b.sent, [{ v: 1, type: 'resume', token: 'second' }])
+  b.receive({ ...welcome('third'), resumeId: 'another' })
+  assert.deepEqual(b.sent[1], { v: 1, type: 'resumed', resumeId: 'another' })
+  b.onClose()
+  b.onOpen()
+  b.receive(welcome('legacy'))
+  assert.deepEqual(b.sent.slice(2), [{ v: 1, type: 'resume', token: 'third' }])
+  assert.equal(b.storage.read().token, 'legacy')
+  assert.doesNotMatch(JSON.stringify([...a.statuses, ...b.statuses]), /opaque|another|resumeId|token/)
+})
+
+for (const failure of ['throws', 'returns false']) {
+  test('receipt send ' + failure + ' keeps the rotated token and original expiry', t => {
+    const clock = t.mock.timers
+    clock.enable({ apis: ['Date', 'setTimeout'] })
+    const storage = tab()
+    const statuses = []
+    const a = createRecovery({
+      storage, connect() {}, onStatus: s => statuses.push(s),
+      send(msg) {
+        if (msg.type !== 'resumed') return
+        if (failure === 'throws') throw new Error('socket closed')
+        return false
+      }
+    })
+    t.after(a.dispose)
+    a.receive(welcome('first'))
+    a.onClose()
+    clock.tick(43_000)
+    a.onOpen()
+    assert.equal(a.receive({ ...welcome('second'), resumeId: 'receipt' }), false)
+    assert.deepEqual(statuses.at(-1), { type: 'reconnecting', seat: 1, until: 45_000 })
+    a.onClose()
+    a.dispose()
+    const b = client(t, storage)
+    assert.deepEqual(b.sent, [{ v: 1, type: 'resume', token: 'second' }])
+    b.receive({ v: 1, type: 'error', code: 'ALREADY_CONNECTED' })
+    clock.tick(2000)
+    assert.equal(b.statuses.at(-1).type, 'expired')
+    assert.equal(storage.size, 0)
+  })
+}
 
 test('confirmed leave, server closure and disposal cancel recovery', t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
@@ -192,19 +285,30 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
     wss.close()
   })
 
-  async function dial() {
+  async function dial(interrupt = []) {
     const queue = []
     let socket, waiting, sync
-    const send = msg => socket.send(JSON.stringify({ v: 1, ...msg }))
+    function send(msg) {
+      if (msg.type === 'resumed' && interrupt[0] === 'resumed') {
+        interrupt.shift()
+        return false
+      }
+      socket.send(JSON.stringify({ v: 1, ...msg }))
+    }
     const statuses = []
     const control = createRecovery({ send, connect, storage: tab(), onStatus: s => statuses.push(s) })
     function connect() {
-      socket = new WebSocket('ws://127.0.0.1:' + wss.address().port + '/ws')
-      socket.on('open', control.onOpen)
-      socket.on('close', control.onClose)
-      socket.on('message', data => {
+      const ws = socket = new WebSocket('ws://127.0.0.1:' + wss.address().port + '/ws')
+      ws.on('open', () => { if (ws === socket) control.onOpen() })
+      ws.on('close', () => { if (ws === socket) control.onClose() })
+      ws.on('message', data => {
+        if (ws !== socket || ws.readyState !== WebSocket.OPEN) return
         const msg = JSON.parse(data)
-        control.receive(msg)
+        if (msg.type === 'welcome' && msg.resumeId && interrupt[0] === 'welcome') {
+          interrupt.shift()
+          return ws.terminate()
+        }
+        if (control.receive(msg) === false) return ws.terminate()
         // Keep the seat's sync history across sockets. Welcome resets prediction
         // on recovery and load retires the previous match on rematch.
         if (msg.type === 'welcome') sync ??= codec.createSync({ send, seat: msg.seat })
@@ -243,7 +347,10 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
   const home = await dial()
   home.send({ type: 'create', nickname: 'Ada' })
   const { room: { code } } = await home.next('welcome')
-  const away = await dial()
+  // On receipt-capable hosts, lose the first resume welcome before delivery,
+  // then lose the next connection between credential storage and receipt.
+  const interrupt = ['welcome', 'resumed']
+  const away = await dial(interrupt)
   away.send({ type: 'join', nickname: 'Paz', code })
   const joined = await away.next('welcome')
   home.send({ type: 'ready', ready: true })
@@ -263,6 +370,12 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
   assert.equal(directory.get(code).seats[1].connected, false)
   assert.throws(() => directory.join(code, 'Third'), { code: 'ROOM_FULL' })
   const returned = await away.next('welcome')
+  if (returned.resumeId) {
+    assert.deepEqual(interrupt, [])
+    // Both failed attempts belong to the same original grace period.
+    assert.equal((await home.next('disconnect')).until, notice.until)
+    assert.equal((await home.next('disconnect')).until, notice.until)
+  }
   assert.equal(returned.seat, 1)
   assert.ok(returned.token !== joined.token)
   const restored = await away.next('snapshot')
@@ -290,7 +403,7 @@ test('live WebSockets recover a seat, reject pre-rematch tokens and expire absen
 
   const stale = await dial()
   away.drop()
-  await home.next('disconnect')
+  assert.ok((await home.next('disconnect')).until > notice.until)
   assert.equal(directory.get(code).seats[1].connected, false)
   stale.send({ type: 'resume', token: returned.token })
   assert.equal((await stale.next('error')).code, 'INVALID_TOKEN')

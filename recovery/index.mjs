@@ -3,6 +3,7 @@ const GRACE_MS = 45_000
 
 /** @typedef {0|1} Seat */
 /** @typedef {{token:string,seat:Seat,until:number|null}} Session */
+/** @typedef {{v:1,type:'resumed',resumeId:string}} Receipt */
 /**
  * @typedef {object} RecoveryStatus
  * @property {'connected'|'reconnecting'|'resuming'|'expired'|'rejected'|'left'|'closed'|'opponent-disconnected'|'opponent-reconnected'|'opponent-timeout'} type
@@ -14,10 +15,11 @@ const GRACE_MS = 45_000
  * One instance per seat and server. Forward only the current socket's callbacks.
  * Call onOpen on initial connection too, so a reload can recover the session.
  * Forward snapshots to sync as usual. "connected" confirms seat ownership, and
- * the server's full snapshot supplies the state to resume playing from.
+ * the server's full snapshot supplies the state to resume playing from. If
+ * receive returns false, retire that socket and skip handling the welcome.
  *
  * @param {object} options
- * @param {(message:import('../contracts/index.mjs').ClientMessage)=>void} options.send
+ * @param {(message:import('../contracts/index.mjs').ClientMessage|Receipt)=>void|boolean} options.send
  * @param {()=>void|Promise<void>} options.connect Reopen transport, forwarding open/close.
  * @param {Pick<Storage,'getItem'|'setItem'|'removeItem'>} [options.storage] Per-tab, server-scoped session storage.
  * @param {(status:RecoveryStatus)=>void} [options.onStatus] Never includes a token.
@@ -149,11 +151,31 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
     onStatus({ type: 'opponent-disconnected', seat, until })
   }
 
-  /** @param {import('../contracts/index.mjs').ServerMessage} msg */
+  /** @param {import('../contracts/index.mjs').ServerMessage & {resumeId?:string}} msg */
   function receive(msg) {
     if (disposed || open === false || msg?.v !== 1) return
     if (msg.type === 'welcome') {
       if ((msg.seat !== 0 && msg.seat !== 1) || typeof msg.token !== 'string' || !msg.token) return
+      if (msg.resumeId !== undefined) {
+        if (!open || session?.until == null || session.seat !== msg.seat ||
+            typeof msg.resumeId !== 'string' || !msg.resumeId) return
+        // The server can retire our previous credential as soon as it sees
+        // this receipt. Save its replacement first, retaining the deadline
+        // in case this socket fails mid-handoff. Never replay a receipt.
+        session.token = msg.token
+        persist()
+        let sent
+        try {
+          sent = send({ v: 1, type: 'resumed', resumeId: msg.resumeId })
+        } catch {
+          sent = false
+        }
+        if (sent === false) {
+          onClose()
+          return false
+        }
+        if (!open || disposed) return false
+      }
       open = true
       cancelRetries()
       session = { token: msg.token, seat: msg.seat, until: null }

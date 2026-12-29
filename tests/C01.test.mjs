@@ -5,6 +5,7 @@ import { createInput } from '../input/index.mjs'
 import { createDirectory } from '../rooms/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
 import { movePlayer } from '../movement/index.mjs'
+import { createReplay } from '../replay/index.mjs'
 import { createSync, encodeSnapshot } from '../sync/index.mjs'
 
 const epoch = 1800000000000
@@ -39,6 +40,136 @@ test('codec detaches plain JSON, replaces whole arrays, omits unchanged data and
   for (const prior of [null, before]) {
     assert.doesNotMatch(JSON.stringify(encodeSnapshot(next, prior, 2, epoch)), /private/)
   }
+})
+
+test('player impacts survive JSON snapshots, deltas and unchanged frames until authoritative deletion', () => {
+  const { live } = samples()
+  const wire = msg => JSON.parse(JSON.stringify(msg))
+  for (const kind of ['pressure', 'stumble', 'fall', 'slide']) {
+    const client = createSync({ seat: 0, send() {} })
+    const onset = advance(live)
+    const impact = { tick: onset.tick, dx: 0.6, dz: -0.8, strength: 0.75, kind, durationTicks: 6 }
+    for (const seat of [0, 1]) local(onset, seat).impact = { ...impact }
+    assert.deepEqual(wire(full(onset)).state, onset)
+    client.receive(wire(full(live)))
+    const hit = wire(encodeSnapshot(onset, live, 0, epoch + 50))
+    assert.equal(hit.type, 'delta')
+    assert.ok(client.receive(hit))
+    const shown = client.sample()
+    for (const seat of [0, 1]) {
+      assert.deepEqual(local(shown, seat).impact, impact)
+      local(shown, seat).impact.strength = 0
+    }
+    const held = advance(onset)
+    const unchanged = wire(encodeSnapshot(held, onset, 0, epoch + 100))
+    assert.ok(!Object.hasOwn(unchanged.patch, 'players'))
+    assert.ok(client.receive(unchanged))
+    assert.deepEqual(client.sample(), held)
+    const ended = advance(held)
+    for (const seat of [0, 1]) delete local(ended, seat).impact
+    const cleared = wire(encodeSnapshot(ended, held, 0, epoch + 150))
+    assert.equal(cleared.type, 'delta')
+    assert.deepEqual(cleared.patch.players, ended.players)
+    assert.ok(client.receive(cleared))
+    assert.equal(client.receive(hit), false)
+    assert.deepEqual(client.sample(), ended)
+    client.dispose()
+  }
+})
+
+test('both seats and replay keep world-space impact direction and authoritative onset across interpolation', () => {
+  const { live } = samples()
+  live.period = 2
+  live.attack = [-1, 1]
+  const hit = advance(live)
+  const impact = { tick: hit.tick, dx: -0.6, dz: 0.8, strength: 1, kind: 'fall', durationTicks: 6 }
+  const away = local(hit, 1)
+  away.impact = { ...impact }
+  away.pos.x -= 0.3
+  away.pos.z += 0.4
+  const held = advance(hit)
+  const goal = advance(held)
+  goal.phase = 'goal'
+  goal.score = [1, 0]
+  delete local(goal, 1).impact
+
+  for (const seat of [0, 1]) {
+    let time = 0
+    const client = createSync({ seat, send() {}, now: () => time })
+    const replay = createReplay({ seat, send() {} })
+    let previous = null
+    for (const state of [live, hit, held, goal]) {
+      time = (state.tick - live.tick) * 1000 / 60
+      const frame = encodeSnapshot(state, previous, 0, epoch + time)
+      assert.ok(client.receive(frame))
+      previous = frame.type === 'snapshot' ? frame.state : { ...previous, ...frame.patch }
+      replay.record(previous)
+      const shown = client.sample(time + 25)
+      assert.equal(shown.tick, state.tick)
+      assert.deepEqual(local(shown, 1).impact, local(state, 1).impact)
+      if (state === hit && seat === 0) {
+        const { x, z } = local(shown, 1).pos
+        assert.ok(x > away.pos.x && x < local(live, 1).pos.x)
+        assert.ok(z < away.pos.z && z > local(live, 1).pos.z)
+      }
+    }
+    assert.deepEqual(replay.sample(0), live)
+    assert.deepEqual(replay.sample(50), hit)
+    assert.deepEqual(replay.sample(100), held)
+    assert.deepEqual(replay.sample(150), goal)
+    replay.dispose()
+    client.dispose()
+  }
+})
+
+test('B03 predicts from post-impact velocity and rebases pending steps on the new server tick', () => {
+  const { live, command } = samples()
+  const player = local(live)
+  player.impact = { tick: live.tick, dx: 0, dz: 1, strength: 0.9, kind: 'stumble', durationTicks: 5 }
+  player.vel = { x: 0.4, z: 2.8 } // C05 already applied the impulse at onset.
+  player.recovery = 2 / 60
+  const initial = structuredClone(live)
+  const sent = []
+  let time = 0
+  const client = createSync({ seat: 0, send: msg => sent.push(msg.command), now: () => time })
+  const baseline = published(full(live, 3), 1)
+  client.receive(baseline)
+  // Inputs between frames can share a wire tick. Sequence gaps are not elapsed steps.
+  const inputs = [command, ...[6, 8, 9].map(seq => ({ ...command, seq, action: 'none', edge: 'hold' }))]
+  const step = (p, c, tick) => movePlayer(p, c && { ...c, tick }, { dt: 1 / 60, tick })
+  function check(state, commands) {
+    const expected = structuredClone(local(state))
+    let tick = state.tick
+    for (const c of commands) step(expected, c, ++tick)
+    const shown = client.sample(time + 100)
+    assert.equal(shown.tick, state.tick)
+    assert.deepEqual(local(shown).impact, local(state).impact)
+    assert.equal(local(shown).predictedKick, undefined)
+    for (const key of ['vel', 'pos', 'facing', 'stride']) {
+      assert.deepEqual(local(shown)[key], expected[key], key)
+    }
+  }
+  assert.ok(client.input(command))
+  const locked = local(client.sample())
+  assert.equal(locked.predictedKick, undefined)
+  assert.deepEqual(locked.facing, player.facing)
+  assert.ok(Math.hypot(locked.vel.x, locked.vel.z) < Math.hypot(player.vel.x, player.vel.z))
+  for (const c of inputs.slice(1)) assert.ok(client.input(c))
+  check(live, inputs)
+  const next = advance(live)
+  for (let i = 1; i <= 3; i++) step(local(next), i === 1 ? inputs[0] : null, live.tick + i)
+  const frame = published(encodeSnapshot(next, live, 4, epoch + 50), 2)
+  time = 50
+  assert.ok(client.receive(frame))
+  check(next, inputs.slice(1))
+  assert.equal(client.receive(frame), false)
+  const extra = { ...inputs[1], tick: next.tick + 1, seq: 10 }
+  assert.ok(client.input(extra))
+  check(next, [...inputs.slice(1), extra])
+  assert.deepEqual(sent, [...inputs, extra])
+  assert.deepEqual(baseline.state, initial)
+  assert.deepEqual(live, initial)
+  assert.deepEqual(frame.patch.players, next.players)
 })
 
 test('independent baselines for match, phase, score, bookings, lineup, period and periodic recovery', () => {

@@ -1,9 +1,10 @@
 const clamp = (x, min, max) => Math.min(max, Math.max(min, x))
 const height = 1.44
+const clearance = 1.25
 
 // Stay on the near side of play, inside the advertising boards and in
 // front of both goal lines. Slide along an arc to see past nearby players.
-function chooseEye(s, previous, side) {
+function chooseEye(s, previous, side, eye) {
   const b = s.ball.pos
   const wing = clamp((b.z - 29) / 5, 0, 1)
   const box = clamp((Math.abs(b.x) - 47) / 6, 0, 1)
@@ -17,8 +18,18 @@ function chooseEye(s, previous, side) {
     if (range < 4.2) continue
     let cost = 0.2 * (offset - ideal) ** 2
     if (previous != null) cost += 0.18 * (offset - previous) ** 2
+    const tx = eye ? x - eye.x : 0, tz = eye ? z - eye.z : 0
+    const travelSq = tx * tx + tz * tz
     for (const p of s.players) {
       if (p.red) continue
+      // A clear endpoint can still take the damped camera through a player.
+      // Score the closest approach along the move, including on held frames.
+      if (travelSq > 0) {
+        const ex = eye.x - p.pos.x, ez = eye.z - p.pos.z
+        const t = clamp(-(ex * tx + ez * tz) / travelSq, 0, 1)
+        const gapSq = (ex + t * tx) ** 2 + (ez + t * tz) ** 2
+        cost += 10 * Math.max(0, clearance ** 2 - gapSq) ** 2
+      }
       const px = p.pos.x - b.x, pz = p.pos.z - b.z
       const along = (px * dx + pz * dz) / range
       if (along < 0 || along > range + 2) continue
@@ -89,7 +100,7 @@ export function createPitchside(THREE, camera) {
     }
     const step = clamp(dt, 0, 0.1)
     lastEye.copy(eye)
-    const desired = chooseEye(s, offset, side)
+    const desired = chooseEye(s, offset, side, cut ? null : eye)
     offset = desired.offset
     const velocity = s.ball.vel
     // Lead compensates for the 20 Hz sample hold. The replay clock can
@@ -111,8 +122,8 @@ export function createPitchside(THREE, camera) {
       if (p.red) continue
       const dx = eye.x - p.pos.x, dz = eye.z - p.pos.z
       const gap = Math.hypot(dx, dz)
-      if (gap < 1.25) {
-        const push = 1.25 - gap
+      if (gap < clearance) {
+        const push = clearance - gap
         eye.x += gap ? dx / gap * push : -side * push
         eye.z += gap ? dz / gap * push : 0
       }

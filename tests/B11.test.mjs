@@ -269,6 +269,38 @@ test('A01 proposed 30 m switch measures horizontal coverage at halfway', t => {
   band(gain, 1, 10)
 })
 
+test('far-side buildup settles on the short options and releases for a switch', () => {
+  for (const hz of [20, 30, 60, 120]) {
+    const { camera, update, stature } = view(1280, 720)
+    const options = [player('server', 0, -15), player('left', -14, -15), player('right', 14, -15)]
+    const receiver = player('receiver', 0, 15)
+    const s = scene(0, -15, [...options, receiver])
+    update(s, 1 / hz)
+    const initial = camera.fov
+    for (let i = 0; i < 3 * hz; i++) {
+      s.tick++
+      const before = camera.fov
+      update(s, 1 / hz)
+      band(Math.abs(camera.fov - before) * hz, 0, 0.08 * 60)
+      for (const p of options) {
+        visible(camera, p.pos, 0)
+        visible(camera, p.pos, 1.8)
+      }
+    }
+    band(stature(0, -15), 56, 72)
+    s.ball.vel.z = 24
+    for (let i = 1; i <= Math.ceil(1.25 * hz); i++) {
+      s.tick++
+      s.ball.pos.z = Math.min(15, -15 + 24 * i / hz)
+      update(s, 1 / hz)
+      visible(camera, s.ball.pos, s.ball.pos.y)
+      visible(camera, receiver.pos, 0)
+      visible(camera, receiver.pos, 1.8)
+    }
+    assert.ok(camera.fov > initial)
+  }
+})
+
 test('pitchside is opt-in, leaves snapshots alone and starts fresh on seeks and reset', () => {
   const { camera, update } = view()
   const s = scene(42, 4)
@@ -420,6 +452,47 @@ test('pitchside tracks the real tackle, shot, goal and rebound across replay rat
         t.diagnostic(`${route} ${nearest.toFixed(2)}–${farthest.toFixed(2)} m, ${samples.join(', ')}`)
       }
     }
+  }
+})
+
+test('automatic Pitchside keeps foreground bodies off the ball on held cutback frames', {
+  skip: !integrated && 'Requires the integrated practice simulation'
+}, async () => {
+  const { createReplay } = await import('../replay/index.mjs')
+  // Local practice confirms every third tick, including the first goal frame.
+  const frames = (await captureOpening('cutback', 42)).filter(s => s.tick % 3 === 0)
+  for (const hz of [20, 30, 60, 120]) for (const jitter of [0, 1]) {
+    const replay = createReplay({ seat: 0, send: assert.fail })
+    for (const s of frames) replay.record(s)
+    const { camera } = view(1280, 720)
+    const close = createPitchside(THREE, camera)
+    let last = 0, tick, held = 0
+    for (let i = 0; ; i++) {
+      const now = i * 1000 / hz - (i > 0 && i % 2 === 0 ? jitter : 0)
+      const s = replay.sample(now)
+      assert.ok(s, 'replay ended before the goal')
+      if (s.phase === 'goal') break
+      close.update(s, i ? (now - last) / 1000 : 1 / hz)
+      last = now
+      if (s.tick === tick) held++
+      tick = s.tick
+      const b = s.ball.pos, eye = camera.position
+      visible(camera, b, b.y)
+      const dx = b.x - eye.x, dz = b.z - eye.z
+      const length = Math.hypot(dx, dz)
+      for (const p of s.players) {
+        if (p.red) continue
+        const x = p.pos.x - eye.x, z = p.pos.z - eye.z
+        assert.ok(Math.hypot(x, z) > 0.8, `too close to ${p.id} at ${s.tick}, ${hz} Hz`)
+        // A body within two metres of the lens can fill most of the picture.
+        const along = (x * dx + z * dz) / length
+        if (along <= 0 || along >= 2) continue
+        const gap = Math.abs(x * dz - z * dx) / length
+        assert.ok(gap > 0.35, `${p.id} blocks the ball at ${s.tick}, ${hz} Hz`)
+      }
+    }
+    assert.ok(tick !== undefined && (hz < 60 || held > 0))
+    replay.dispose()
   }
 })
 

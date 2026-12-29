@@ -11,6 +11,8 @@ C10 owns the countdown and proposes any turnover. C12 never awards a turnover.
 4. Call `confirmRestart(s,ctx)` after B02 and before C09, C10 and C11. A true result clears `s.restart` and enters live play on clear movement, throw entry or ground contact. C11 reads the origin tick, fraction and taker from `s.lastRestart` to enforce second touches and direct scoring. Run C10 `evaluateFouls` on every tick, including dead balls. Pass that candidate to C11 `decide`, then use C10 `finalizeSanctions` on the ruling before B12 `stepMatch`. Preserve `s.advantage` and `s.discipline` in snapshots.
 5. During a shoot-out the phase stays `shootout`. A null restart means the kick is in flight. Both teams attack +X. Keep running physics, keeper, referee and lifecycle until B12 supplies another restart or ends the match. C12 never changes totals, rotation, attempts or `penaltyExtended`.
 
+After an accepted substitution, call `refreshPenaltyKeeper(s)` before publishing or restoring a snapshot. It returns true only when the defending keeper changes on a prepared, unreleased penalty in the restart phase. It updates selection and placement immediately without advancing the tick, consuming inputs or emitting events.
+
 ## Commands and feedback
 
 - Use B04 world-space `aim` and standard pass, cross or shot actions. Press and hold update `restart.charge.power` from zero to one over 0.85 s. Release commits, including a short tap. Cancel clears the charge. Lateral movement adds curl, amplified by shield. A penalty uses aim Z for placement and always travels forward. Throws point inward.

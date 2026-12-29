@@ -7,7 +7,7 @@ import { evaluateFouls } from '../discipline/index.mjs'
 import { decide } from '../referee/index.mjs'
 import { createInput } from '../input/index.mjs'
 import { create, step } from '../integration/simulation.mjs'
-import { prepareRestart, executeRestart, confirmRestart, signalDelay } from '../restarts/index.mjs'
+import { prepareRestart, executeRestart, confirmRestart, refreshPenaltyKeeper, signalDelay } from '../restarts/index.mjs'
 
 const zero = () => ({x:0,z:0})
 const copy = obj => JSON.parse(JSON.stringify(obj))
@@ -394,12 +394,12 @@ test('penalty keeper moves along the line and cannot encroach, even on a dive',(
   assert.equal(s.lastRestart.dive,1)
 })
 
-function vacantGoal(team) {
+function penaltySetup(team,dismissed=true) {
   const s = create({clubs:['CBA','VGR'],matchId:'replacement',seed:42})
   s.lifecycle.started = true
   s.phase = 'restart'
   s.restart = {kind:'penalty',team,pos:{x:41.5*s.attack[team],z:0}}
-  s.players.find(p=>p.team!==team && p.position==='GK').red = true
+  if (dismissed) s.players.find(p=>p.team!==team && p.position==='GK').red = true
   return s
 }
 
@@ -413,7 +413,7 @@ function bringOnKeeper(s) {
 
 test('a reserve keeper catches the same penalty before or after a stand-in was prepared',()=>{
   for (const team of [0,1]) for (const late of [false,true]) {
-    const s = vacantGoal(team)
+    const s = penaltySetup(team)
     const standIn = s.players.find(p=>p.team!==team && p.position==='DF')
     if (!late) bringOnKeeper(s)
     step(s)
@@ -439,7 +439,7 @@ test('a reserve keeper catches the same penalty before or after a stand-in was p
 })
 
 test('replacing a penalty stand-in clears only that keeper’s commitment once',()=>{
-  const s = vacantGoal(0)
+  const s = penaltySetup(0)
   let ctx = frame(s)
   const r = s.restart
   const {takerId,preparedTick} = r
@@ -473,8 +473,68 @@ test('replacing a penalty stand-in clears only that keeper’s commitment once',
   assert.equal(s.lastRestart.dive,1)
 })
 
+test('a same-tick substitution refreshes only the defending keeper and displaced stand-in',()=>{
+  for (const team of [0,1]) for (const dismissed of [false,true]) {
+    const s = penaltySetup(team,dismissed)
+    s.tick = 604
+    step(s)
+    const ctx = frame(s)
+    const r = s.restart
+    const old = r.keeperId
+    input(s,ctx,'rush',{edge:'press',aim:{x:0,z:-1}},old)
+    input(s,ctx,'shot',{edge:'press',held:0.05})
+    executeRestart(s,ctx)
+    while (s.tick<609) step(s)
+    assert.equal(r.dive,-1)
+    assert.equal(r.charge.action,'shot')
+    const unchanged = structuredClone(s)
+    assert.equal(refreshPenaltyKeeper(s),false)
+    assert.deepEqual(s,unchanged)
+
+    const reserve = team ? 'CBA-nor' : 'VGR-cor'
+    const outId = dismissed ? (team ? 'CBA-ban' : 'VGR-ves') : old
+    assert.equal(substitute(s,1-team,outId,reserve,ctx).ok,true)
+    const expected = structuredClone(s)
+    assert.equal(refreshPenaltyKeeper(s),true)
+    expected.restart.keeperId = reserve
+    expected.restart.keeperZ = 0
+    delete expected.restart.dive
+    expected.selected[1-team] = reserve
+    for (const p of s.players) {
+      if (p.id===reserve) assert.deepEqual(p.pos,{x:52.5*s.attack[team],z:0})
+      else if (p.id===old) assert.ok(p.pos.x*s.attack[team]<36 && dist(p.pos,r.pos)>=9.15)
+      else continue
+      Object.assign(expected.players.find(q=>q.id===p.id),{pos:p.pos,vel:p.vel,facing:p.facing})
+    }
+    assert.deepEqual(s,expected)
+    const restored = copy(s)
+    assert.equal(refreshPenaltyKeeper(restored),false)
+    assert.deepEqual(restored,copy(s))
+    step(s)
+    assert.equal(s.restart.keeperId,reserve)
+    assert.equal(s.restart.preparedTick,605)
+    assert.deepEqual(s.restart.charge,expected.restart.charge)
+  }
+})
+
+test('a substitution refresh leaves other restarts and inactive penalties untouched',()=>{
+  const s = penaltySetup(0)
+  frame(s)
+  bringOnKeeper(s)
+  for (const patch of [{released:true},{preparedTick:undefined},{kind:'direct'}]) {
+    const current = structuredClone(s)
+    Object.assign(current.restart,patch)
+    const before = structuredClone(current)
+    assert.equal(refreshPenaltyKeeper(current),false)
+    assert.deepEqual(current,before)
+  }
+  s.phase = 'live'
+  s.restart = null
+  assert.equal(refreshPenaltyKeeper(s),false)
+})
+
 test('a released penalty cannot move players or select a replacement',()=>{
-  const s = vacantGoal(0)
+  const s = penaltySetup(0)
   frame(s)
   bringOnKeeper(s)
   s.restart.released = true

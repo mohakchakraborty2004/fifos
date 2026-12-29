@@ -105,12 +105,12 @@ export function assign(s,r,sign) {
 }
 
 /** Project both before input and after movement so even a sprint cannot encroach. */
-export function arrange(s,r,sign) {
+export function arrange(s,r,sign,players=s.players) {
   const {pos,kind,team} = r
   const free = kind === 'direct' || kind === 'indirect'
   const flag = {x:52.5*sign,z:side(pos.z)*34}
   let seat = 0
-  for (const p of s.players) {
+  for (const p of players) {
     if (!available(s,p)) continue
     const opponent = p.team !== team
     if (p.id === r.takerId) {

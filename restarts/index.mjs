@@ -42,6 +42,23 @@ function resetBall(s,r) {
 }
 
 /**
+ * After an accepted substitution, refresh a prepared penalty before a
+ * same-tick snapshot. B12 does not permit substitutions during a shootout.
+ * @param {State} s
+ * @returns {boolean} Whether a different keeper took over.
+ */
+export function refreshPenaltyKeeper(s) {
+  const r = s.restart
+  if (s.phase !== 'restart' || r?.kind !== 'penalty' || r.preparedTick == null || r.released) return false
+  const previous = r.keeperId
+  if (!assignPenaltyKeeper(s,r) || r.keeperId === previous) return false
+  s.selected[1-r.team] = r.keeperId
+  const changed = s.players.filter(p => p.id === previous || p.id === r.keeperId)
+  arrange(s,r,end(s,r),changed)
+  return true
+}
+
+/**
  * Called before selection, commands and movement. Awarded restarts stay dormant
  * through stoppage, goal and countdown. A drop in flight must never be re-spotted.
  * @param {State} s

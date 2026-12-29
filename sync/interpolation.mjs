@@ -26,7 +26,7 @@ function interpolateBody(out, a, b, weight) {
  * The server can pause. Never run beyond the newest observed position.
  */
 export function createBuffer() {
-  /** @type {{state:Pick<State,'players'|'ball'|'lastTouch'>,time:number,serverTime:number,arrival:number}[]} */
+  /** @type {{state:Pick<State,'tick'|'players'|'ball'|'lastTouch'>,time:number,serverTime:number,arrival:number}[]} */
   const frames = []
   let offset = Infinity
   let jitter = 0
@@ -54,14 +54,16 @@ export function createBuffer() {
     }
     // Follow the earliest arrival, drifting slowly towards a higher latency.
     offset = Math.min(offset + 1, arrival - time)
-    const { players, ball, lastTouch } = state
-    frames.push({ state: { players, ball, lastTouch }, time, serverTime, arrival })
+    const { tick, players, ball, lastTouch } = state
+    frames.push({ state: { tick, players, ball, lastTouch }, time, serverTime, arrival })
     if (frames.length > MAX_FRAMES) frames.shift()
   }
 
-  /** @param {State} out @param {0|1} seat @param {number} now */
+  /** @param {State} out @param {0|1} seat @param {number} now
+   * @returns {number|undefined} Simulation tick of the ball actually displayed.
+   */
   function apply(out, seat, now) {
-    if (frames.length < 2) return
+    if (frames.length < 2) return out.tick
     const delay = FRAME_MS + Math.min(100, 2 * jitter)
     cursor = Math.max(cursor, Math.min(frames[frames.length - 1].time, now - offset - delay))
     let i = 1
@@ -80,9 +82,12 @@ export function createBuffer() {
     // when the rest of the delayed scene catches up.
     if (a.time >= ballStart) {
       interpolateBody(out.ball, a.state.ball, b.state.ball, weight)
-    } else {
-      const contact = frames.find(f => f.time === ballStart)
-      if (contact) interpolateBody(out.ball, contact.state.ball, contact.state.ball, 0)
+      return a.state.tick + (b.state.tick - a.state.tick) * weight
+    }
+    const contact = frames.find(f => f.time === ballStart)
+    if (contact) {
+      interpolateBody(out.ball, contact.state.ball, contact.state.ball, 0)
+      return contact.state.tick
     }
   }
 

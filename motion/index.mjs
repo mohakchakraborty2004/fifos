@@ -499,7 +499,9 @@ function createSolver(THREE, { root, joints }) {
         const support=lateralLoad*(1-smooth((age-.05)/.05))*
           smooth((.37-range)/.085)*smooth((speed-2.7)/.7)
         if (support) {
-          const x=leg.sign*.153
+          // Leave room for the toe when the ball is crossing into
+          // this lane and the other instep is still recovering.
+          const x=leg.sign*(front>0 ? Math.max(.153,leg.sign*across+.19) : .153)
           if (front<0) {
             const arc=smooth((-front-.05)/.12)*support
             const follow=smooth((age-.012)/.05)

@@ -2292,7 +2292,8 @@ test('the opposite heel clears a short roll through a sprint reversal',{
   const {inspectTurnContacts}=await import('../sim-qa/turn-display.mjs')
   if (!inspectTurnContacts) return t.skip('requires skinned contact probe')
   let samples=0
-  for (const [cut,angle,rate] of [[201,180,{fps:30}],[202,180,{fps:60}],
+  for (const [cut,angle,rate] of [[201,-180,{fps:60}],[201,-180,{fps:120}],
+      [201,180,{fps:30}],[202,180,{fps:60}],
       [203,180,{fps:120}],[201,135,{fps:60}]]) {
     const [hit]=inspectTurnContacts({mode:'practice',gear:'sprint',cut,angle,from:234,to:234},rate)
     if (!hit?.foot) continue

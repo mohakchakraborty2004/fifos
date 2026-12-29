@@ -27,6 +27,10 @@ const GRACE_MS = 45_000
 export function createRecovery({ send, connect, storage, onStatus = () => {} }) {
   /** @type {Session|null} */
   let session = null
+  // Only the current transport can confirm its latest rotation. Never save
+  // this ID or an older credential across connections.
+  /** @type {string|null} */
+  let pendingReceipt = null
   /** @type {boolean|null} */
   let open = null
   let disposed = false
@@ -73,6 +77,7 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
   function finish(type) {
     cancelRetries()
     clearOpponent()
+    pendingReceipt = null
     const previous = session
     session = null
     persist()
@@ -136,6 +141,7 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
   function onClose() {
     if (disposed) return
     open = false
+    pendingReceipt = null
     scheduleRetry()
   }
 
@@ -151,22 +157,34 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
     onStatus({ type: 'opponent-disconnected', seat, until })
   }
 
-  /** @param {import('../contracts/index.mjs').ServerMessage & {resumeId?:string}} msg */
+  /** @param {import('../contracts/index.mjs').ServerMessage|Receipt} msg */
   function receive(msg) {
     if (disposed || open === false || msg?.v !== 1) return
+    if (msg.type === 'resumed') {
+      if (session && pendingReceipt !== null && msg.resumeId === pendingReceipt) {
+        pendingReceipt = null
+        session.until = null
+        persist()
+      }
+      return
+    }
     if (msg.type === 'welcome') {
       if ((msg.seat !== 0 && msg.seat !== 1) || typeof msg.token !== 'string' || !msg.token) return
-      if (msg.resumeId !== undefined) {
-        if (!open || session?.until == null || session.seat !== msg.seat ||
-            typeof msg.resumeId !== 'string' || !msg.resumeId) return
-        // The server can retire our previous credential as soon as it sees
-        // this receipt. Save its replacement first, retaining the deadline
-        // in case this socket fails mid-handoff. Never replay a receipt.
-        session.token = msg.token
-        persist()
+      const { resumeId, seat, token } = msg
+      if (resumeId !== undefined) {
+        if (!open || !session || typeof resumeId !== 'string' || !resumeId) return false
+        if (resumeId === pendingReceipt) return
+      }
+      if (session && session.seat !== seat) clearOpponent()
+      // The owner can change sides. A second rotation may reuse the token
+      // with a new receipt ID. Store the complete assignment before sending.
+      pendingReceipt = resumeId ?? null
+      session = { token, seat, until: pendingReceipt ? session?.until ?? null : null }
+      persist()
+      if (pendingReceipt) {
         let sent
         try {
-          sent = send({ v: 1, type: 'resumed', resumeId: msg.resumeId })
+          sent = send({ v: 1, type: 'resumed', resumeId: pendingReceipt })
         } catch {
           sent = false
         }
@@ -177,14 +195,14 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
         if (!open || disposed) return false
       }
       open = true
+      // A queued receipt can still be lost. Suspend expiry while connected,
+      // but retain the retry deadline for a drop or reload until the echo.
       cancelRetries()
-      session = { token: msg.token, seat: msg.seat, until: null }
-      persist()
-      onStatus({ type: 'connected', seat: msg.seat })
+      onStatus({ type: 'connected', seat })
     }
     if (!open || !session) return
     if (msg.type === 'closed') return finish('closed')
-    if (session.until !== null) {
+    if (session.until !== null && !pendingReceipt) {
       if (msg.type !== 'error') return
       if (msg.code === 'ALREADY_CONNECTED' || msg.code === 'RATE_LIMITED') return scheduleRetry()
       return finish('rejected')
@@ -216,6 +234,7 @@ export function createRecovery({ send, connect, storage, onStatus = () => {} }) 
   /** Stop observing the socket, preserving the credential for a tab reload. */
   function dispose() {
     disposed = true
+    pendingReceipt = null
     cancelRetries()
     clearOpponent()
     session = null

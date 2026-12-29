@@ -517,6 +517,22 @@ test('a same-tick substitution refreshes only the defending keeper and displaced
   }
 })
 
+test('a replaced preview leaves the former stand-in selectable without keeper state',()=>{
+  const s = penaltySetup(0)
+  step(s)
+  const old = s.players.find(p=>p.id===s.restart.keeperId)
+  old.keeper = {mode:'set',penaltySide:-1}
+  s.nextSelected[1] = 'VGR-ves'
+  const reserve = bringOnKeeper(s)
+  assert.equal(s.nextSelected[1],reserve)
+  assert.equal(refreshPenaltyKeeper(s),true)
+  assert.equal(old.keeper,undefined)
+  assert.equal(old.position,'DF')
+  assert.equal(s.selected[1],reserve)
+  assert.equal(s.nextSelected[1],old.id)
+  assert.equal(refreshPenaltyKeeper(s),false)
+})
+
 test('a substitution refresh leaves other restarts and inactive penalties untouched',()=>{
   const s = penaltySetup(0)
   frame(s)

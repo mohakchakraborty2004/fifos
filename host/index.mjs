@@ -118,11 +118,26 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     return options.testMode === true && room.seats.every(p => !p || p.local)
   }
 
-  function welcome(p) {
+  function retirePrevious(p) {
+    if (!p.pendingResume) return
+    tokens.delete(p.pendingResume.token)
+    p.pendingResume = null
+  }
+
+  function welcome(p, retryToken) {
+    // Keep only the credential actually presented. Retrying it supersedes
+    // an undelivered welcome. Using the newer one proves it was received.
+    retirePrevious(p)
     tokens.delete(p.token)
+    if (retryToken) {
+      p.pendingResume = { token: retryToken, id: randomUUID(), until: p.until }
+      tokens.set(retryToken, p)
+    }
+    p.until = null
     p.token = randomBytes(32).toString('base64url')
     tokens.set(p.token, p)
     send(p.socket, { v: 1, type: 'welcome', token: p.token,
+      ...(p.pendingResume && { resumeId: p.pendingResume.id }),
       seat: p.room.seats.indexOf(p), room: publicRoom(p.room) })
   }
 
@@ -130,16 +145,17 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     if (msg.type === 'resume') {
       const p = tokens.get(msg.token)
       // The directory can expire an idle room before the next host sweep.
-      check(p && (p.socket ? directory.get(p.room.code) : Date.now() < p.until),
+      const now = Date.now()
+      check(p && (msg.token === p.token || now < p.pendingResume?.until) &&
+        (p.socket ? directory.get(p.room.code) : now < p.until),
         'INVALID_TOKEN', 'Request a fresh invite.')
       check(!p.socket, 'ALREADY_CONNECTED', 'This seat is already connected.')
       check(client.local || p.room.settings.halfSeconds >= 60, 'LOCAL_ONLY', 'Use the loopback server.')
       p.credential = directory.resume(p.credential).token
-      p.until = null
       p.local = client.local
       p.socket = client.socket
       client.player = p
-      welcome(p)
+      welcome(p, msg.token)
       const room = p.room
       if (room.match) room.match.restore(room.seats.indexOf(p))
       if (room.phase === 'loading') send(p.socket, loadMessage(room))
@@ -190,7 +206,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
       p.ready = true
       p.loaded = p.rematch = p.swap = p.pause = false
     }
-    if (rematch) room.seats.forEach(welcome)
+    if (rematch) room.seats.forEach(p => welcome(p))
     broadcast(room, loadMessage(room))
   }
 
@@ -248,7 +264,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
           room.seats.reverse()
           room.hostSeat = 1 - room.hostSeat
           resetVotes(room)
-          room.seats.forEach(welcome)
+          room.seats.forEach(p => welcome(p))
         }
         break
       case 'ready':
@@ -282,6 +298,10 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     const { match, phase } = room
     const active = match && phase !== 'fulltime' && phase !== 'forfeit'
     switch (msg.type) {
+      case 'resumed':
+        check(typeof msg.resumeId === 'string' && msg.resumeId.length === 36)
+        if (p.socket === client.socket && p.pendingResume?.id === msg.resumeId) retirePrevious(p)
+        return
       case 'settings': case 'choose': case 'swap': case 'ready':
         return configure(room, p, msg)
       case 'loaded':
@@ -354,6 +374,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
   }
 
   function forget(p) {
+    retirePrevious(p)
     tokens.delete(p.token)
     detach(p)
     try { directory.leave(p.credential) } catch (error) {
@@ -389,7 +410,8 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     const room = p.room
     const seat = room.seats.indexOf(p)
     detach(p)
-    p.until = Date.now() + graceMs
+    // A provisional transport failure is still the original interruption.
+    p.until = p.pendingResume?.until ?? Date.now() + graceMs
     try { directory.disconnect(p.credential) } catch (error) {
       if (error.code !== 'INVALID_TOKEN') throw error
       return release(p, false)
@@ -416,7 +438,15 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
         dispose(room, 'expired')
         continue
       }
-      for (const p of room.seats) if (p?.until && p.until <= now) release(p, false)
+      for (const p of room.seats) {
+        if (p?.until && p.until <= now) release(p, false)
+        else if (p?.pendingResume?.token && p.pendingResume.until <= now) {
+          // A still-open socket may send a late receipt. Keep the ID and
+          // original deadline, but never let the old token recover again.
+          tokens.delete(p.pendingResume.token)
+          p.pendingResume.token = null
+        }
+      }
       if (room.phase === 'loading' && room.deadline <= now) {
         broadcast(room, { v: 1, type: 'error', code: 'LOAD_TIMEOUT', message: 'Load timed out. Ready up again.' })
         reset(room)

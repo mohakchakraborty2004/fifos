@@ -34,6 +34,29 @@ function chooseEye(s, previous, side) {
   return best
 }
 
+// A keeper at the rail can fill the frame just as the ball passes the
+// post. Go around the outside of that body before turning into the goal.
+// Otherwise advance a little after the rebound to see past stationary legs.
+function clearGoal(s, target) {
+  const b = s.ball.pos
+  const end = Math.sign(b.x)
+  const x = Math.abs(b.x)
+  if (x <= 48 || Math.abs(b.z) >= 8) return
+  const blocked = s.players.some(p => !p.red && Math.abs(end * p.pos.x - 47.5) < 1.4 &&
+    p.pos.z > 2 && p.pos.z < 7)
+  const reach = blocked ? 49.65 : 48.35
+  const blend = blocked ? clamp((x - 48) / 4, 0, 1)
+    : clamp(2.4 - b.z, 0, 1) * clamp(x - 52.5, 0, 1)
+  target.x += (end * reach - target.x) * blend
+  target.z += (b.z + (blocked ? 3.7 : 4.65) - target.z) * blend
+  // Similar triangles bound the sightline at the plane of the posts.
+  if (x > 52.5 && Math.abs(b.z) < 3.66) {
+    const depth = x - 52.5
+    const limit = Math.max(0, 3.33 - b.z) * (x - end * target.x) / depth
+    target.z = Math.min(target.z, b.z + limit)
+  }
+}
+
 /**
  * Opt-in replay lens. Call update only on selected replay frames. Reset
  * between clips, then let the normal broadcast rig write the live pose.
@@ -69,10 +92,14 @@ export function createPitchside(THREE, camera) {
     const desired = chooseEye(s, offset, side)
     offset = desired.offset
     const velocity = s.ball.vel
+    // Lead compensates for the 20 Hz sample hold. The replay clock can
+    // run at twice match speed before the finish. Bound travel and turn
+    // by presentation time even when a snapshot arrives late.
     const lead = cut ? 0 : 0.055
     const dx = clamp(velocity.x * lead, -1.3, 1.3)
     const dz = clamp(velocity.z * lead, -1.3, 1.3)
     target.set(clamp(desired.x + dx, -47.5, 47.5), height, Math.min(35, desired.z + dz))
+    clearGoal(s, target)
     if (cut) eye.copy(target)
     else {
       target.sub(eye).multiplyScalar(1 - Math.exp(-16 * step))
@@ -90,7 +117,7 @@ export function createPitchside(THREE, camera) {
         eye.z += gap ? dz / gap * push : 0
       }
     }
-    eye.x = clamp(eye.x, -48, 48)
+    eye.x = clamp(eye.x, -50, 50)
     eye.z = clamp(eye.z, -35, 35)
     if (!cut) eye.sub(lastEye).clampLength(0, 47 * step).add(lastEye)
     target.set(b.x, 0.67 + 0.7 * Math.max(0, b.y - 0.7), b.z)

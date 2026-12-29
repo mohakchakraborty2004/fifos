@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { createPitchside } from '../camera/pitchside.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
@@ -265,4 +267,158 @@ test('A01 proposed 30 m switch measures horizontal coverage at halfway', t => {
   const gain = (widest / initial - 1) * 100
   t.diagnostic(`centre coverage ${initial.toFixed(1)} → ${widest.toFixed(1)} m (+${gain.toFixed(1)}%)`)
   band(gain, 1, 10)
+})
+
+test('pitchside is opt-in, leaves snapshots alone and starts fresh on seeks and reset', () => {
+  const { camera, update } = view()
+  const s = scene(42, 4)
+  update(s, dt)
+  const pose = () => [...camera.matrixWorld.elements, ...camera.projectionMatrix.elements]
+  const live = pose()
+  const close = createPitchside(THREE, camera)
+  assert.deepEqual(pose(), live)
+  const before = structuredClone(s)
+  close.update(s, dt)
+  const start = pose()
+  assert.deepEqual(s, before)
+  assert.equal(camera.aspect, 16 / 9)
+  assert.equal(camera.fov, 42)
+  band(camera.position.y, 1.4, 2.2)
+  close.update({ ...scene(52, 1), tick: 20 }, dt)
+  close.update(s, dt)
+  assert.deepEqual(pose(), start)
+  close.reset()
+  assert.deepEqual(pose(), start)
+  update(s, dt)
+  assert.deepEqual(pose(), live)
+  for (const sign of [-1, 1]) {
+    for (const [x, z] of [[52.5, 34], [52.5, -34], [54.4, 2.8]]) {
+      close.reset()
+      close.update(scene(x * sign, z), 0)
+      const point = new THREE.Vector3(x * sign, 0.11, z).project(camera)
+      band(Math.max(Math.abs(point.x), Math.abs(point.y)), 0, 0.75)
+      band(Math.abs(camera.position.x), 0, 50)
+      band(Math.abs(camera.position.z), 0, 35)
+    }
+  }
+})
+
+const integrated = existsSync(new URL('../integration/practice.mjs', import.meta.url))
+
+// Record the actual 20 Hz feed plus the phase transition. The tackle is an
+// explicitly selected excerpt from live history, before the goal lookback.
+async function captureOpening(route, seed) {
+  const { createPractice } = await import('../integration/practice.mjs')
+  const { playOpening } = await import('../sim-qa/opening.mjs')
+  const { encodeSnapshot } = await import('../sync/index.mjs')
+  const drill = createPractice({ seed })
+  const frames = []
+  function capture(s) {
+    if (s.tick % 3 && s.phase === frames.at(-1)?.phase) return
+    const packet = encodeSnapshot(s, null, -1, s.tick * 1000 / 60)
+    frames.push(JSON.parse(JSON.stringify(packet)).state)
+  }
+  await playOpening(drill, route, (_, s) => capture(s))
+  assert.equal(drill.getState().phase, 'goal')
+  for (let i = 0; i < 84; i++) capture(drill.step(null))
+  return frames
+}
+
+function visible(camera, { x, z }, y) {
+  const point = new THREE.Vector3(x, y, z).project(camera)
+  band(point.z, -1, 1)
+  band(Math.max(Math.abs(point.x), Math.abs(point.y)), 0, 0.85)
+}
+
+function netSightline(camera, s) {
+  const b = s.ball.pos, eye = camera.position
+  const dx = eye.x - b.x, dz = eye.z - b.z
+  const t = (52.5 * Math.sign(b.x) - b.x) / dx
+  band(t, 0, 1)
+  band(Math.abs(b.z + dz * t), 0, 3.66 - 0.06 - 0.11)
+  for (const p of s.players) {
+    const x = p.pos.x - b.x, z = p.pos.z - b.z
+    const along = (x * dx + z * dz) / (dx * dx + dz * dz)
+    if (along <= 0 || along >= 1 || p.red) continue
+    const gap = Math.abs(x * dz - z * dx) / Math.hypot(dx, dz)
+    assert.ok(gap > 0.22, `${p.id} blocks the ball at tick ${s.tick}`)
+  }
+}
+
+test('pitchside tracks the real tackle, shot, goal and rebound across replay rates', {
+  skip: !integrated && 'Requires the integrated practice simulation'
+}, async t => {
+  const { createReplay } = await import('../replay/index.mjs')
+  const { createBlades } = await import('../lighting/blades.mjs')
+  const blades = createBlades(THREE, new THREE.MeshBasicMaterial(), false)
+  t.after(blades.dispose)
+  const camera = new THREE.PerspectiveCamera(20, 16 / 9, 0.2, 300)
+  const close = createPitchside(THREE, camera)
+  for (const [route, seed] of [['cutback', 20260054], ['shot', 20260056]]) {
+    const frames = await captureOpening(route, seed)
+    const landmarks = route === 'cutback' ? [267, 381, 415, 423] : [54, 120, 189, 192, 195]
+    if (route === 'cutback') {
+      const excerpt = frames.filter(s => s.tick >= 105 && s.tick <= 132)
+      const contact = excerpt.at(-1)
+      assert.ok(contact.events.some(e => e.type === 'tackle' && e.tick === contact.tick))
+      for (const s of excerpt) {
+        close.update(s, dt)
+        visible(camera, s.ball.pos, s.ball.pos.y)
+        if (s !== contact) {
+          close.update(s, dt)
+          close.update(s, dt)
+        }
+      }
+      for (const id of ['CBA-orl', 'VGR-ven']) {
+        const { pos } = contact.players.find(p => p.id === id)
+        visible(camera, pos, 0)
+        visible(camera, pos, 1.9)
+        assert.ok(camera.position.distanceTo(new THREE.Vector3(pos.x, 0, pos.z)) < 28)
+      }
+      blades.update(camera)
+      assert.ok(blades.mesh.visible && blades.mesh.count > 0)
+    }
+    for (const fps of [20, 30, 60, 120]) {
+      const replay = createReplay({ seat: 0, send: assert.fail })
+      for (const s of frames) replay.record(s)
+      close.reset()
+      let nearest = Infinity, farthest = 0, hit = false
+      const ranges = new Map()
+      for (let i = 0; ; i++) {
+        const s = replay.sample(i * 1000 / fps)
+        if (!s) break
+        const eye = camera.position.clone(), rotation = camera.quaternion.clone()
+        close.update(s, 1 / fps)
+        if (i) {
+          band(camera.position.distanceTo(eye) * fps, 0, 47.001)
+          band(camera.quaternion.angleTo(rotation) * fps, 0, 3.501)
+        }
+        const b = s.ball.pos
+        visible(camera, b, b.y)
+        assert.ok(camera.getWorldDirection(new THREE.Vector3()).z < 0, `reversed at ${s.tick}`)
+        const distance = camera.position.distanceTo(b)
+        nearest = Math.min(nearest, distance)
+        farthest = Math.max(farthest, distance)
+        band(distance, 4, 8)
+        for (const p of s.players) {
+          const gap = Math.hypot(p.pos.x - camera.position.x, p.pos.z - camera.position.z)
+          assert.ok(gap > 0.8, `camera too close to ${p.id} at ${s.tick}`)
+        }
+        if (s.phase === 'goal') netSightline(camera, s)
+        if (s.events.some(e => e.type === 'net')) hit = true
+        if (fps === 60 && landmarks.includes(s.tick) && !ranges.has(s.tick)) {
+          ranges.set(s.tick, distance.toFixed(2))
+          blades.update(camera)
+          assert.ok(blades.mesh.visible && blades.mesh.count > 0)
+        }
+      }
+      assert.ok(hit)
+      replay.dispose()
+      if (fps === 60) {
+        assert.deepEqual([...ranges.keys()], landmarks)
+        const samples = [...ranges].map(([tick, d]) => `tick ${tick} ${d} m`)
+        t.diagnostic(`${route} ${nearest.toFixed(2)}–${farthest.toFixed(2)} m, ${samples.join(', ')}`)
+      }
+    }
+  }
 })

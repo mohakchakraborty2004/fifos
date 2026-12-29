@@ -49,7 +49,9 @@ export function scenarioClips(simulation) {
   const clips = { fastCounter: [], crowdedCorner: [] }
   // 10 lead-in and 40 measured frames at 20 Hz per sequence.
   const history = []
-  for (let i = 0; i < 3600; i++) {
+  // Later movement and duel revisions can put the first sustained counter
+  // beyond minute two. Keep the original inputs and stop at first coverage.
+  for (let i = 0; i < 180 * 60; i++) {
     const inputs = [command(state, 0), command(state, 1)]
     const start = performance.now()
     simulation.step(state, inputs, [true, true])

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { stepBall } from '../ball/index.mjs'
 import { DT as dt, DEFAULT_SETTINGS } from '../contracts/index.mjs'
 import { createInput } from '../input/index.mjs'
+import { createMatch, stepMatch } from '../match/index.mjs'
 import { movePlayer } from '../movement/index.mjs'
 import { pitch } from '../pitch/index.mjs'
 import { clubs } from '../roster/index.mjs'
@@ -188,15 +189,15 @@ test('manual early release and idle-controller deadline both produce a throw', (
 })
 
 test('shootout attempts alternate keepers at +X even after a change of ends', () => {
-  for (const attempt of [1,2]) {
+  for (const [team,attempt] of [[0,1],[1,2],[1,1],[0,2]]) {
     const s = fixture({keeperX:52.5, x:41.5, vx:16, vy:3})
     s.phase = 'shootout'
-    s.shootout = {attempt}
+    s.shootout = {team,attempt}
     s.attack = attempt === 1 ? [-1,1] : [1,-1]
     s.players.push({...s.players[0],id:'GK1',team:1})
     const c = flight(s)
     assert.equal(c.kind,'catch')
-    assert.equal(c.team,attempt % 2)
+    assert.equal(c.team,1-team)
     assert.ok(c.pos.x < 52.5 && c.pos.x > 52)
     confirm(s,c)
     const release = {action:'pass',edge:'release',aim:{x:-1,z:0}}
@@ -618,6 +619,69 @@ for (const team of [0,1]) {
   })
 }
 
+for (const shootoutKick of [0,1]) {
+  test(`shootout starting with team ${shootoutKick} keeps the assigned keeper through retakes and handover`, () => {
+    const s = createMatch({matchId:'order',seed:42,clubs:['CBA','VGR'],
+      settings:{knockout:true},competition:{shootoutKick}})
+    s.players = [0,1].flatMap(team => clubs[team].xi.map((_,i)=>starter(team,i,0,0,1)))
+    Object.assign(s,{period:4,clock:900,phase:'live',restart:null,attack:[-1,1]})
+    const frame = () => ({tick:++s.tick,dt,clubs,commands:{},contacts:[],touches:[],
+      evidence:[],prevBall:{...s.ball.pos},path:[],emit() {}})
+    stepMatch(s,null,frame())
+    assert.equal(s.phase,'shootout')
+
+    for (const team of [shootoutKick,1-shootoutKick]) {
+      const {attempt,takerId} = s.shootout
+      assert.equal(s.shootout.team,team)
+      const keeper = s.players.find(p=>p.team!==team && p.position==='GK')
+      const side = team ? -1 : 1
+      function advance(held=0, choice=0) {
+        const ctx = frame()
+        prepareRestart(s,ctx)
+        const idle = {tick:s.tick,seq:s.tick,matchId:s.matchId,move:feet(),aim:feet(),edge:'hold',action:'none'}
+        if (s.restart) {
+          assert.equal(s.restart.keeperId,keeper.id)
+          ctx.commands[keeper.id] = choice ?
+            {...idle,action:'rush',edge:'press',aim:{x:0,z:choice}} : idle
+          if (held) ctx.commands[takerId] = {...idle,action:'shot',edge:'release',held,aim:{x:1,z:0}}
+        }
+        planKeepers(s,ctx)
+        assert.deepEqual(s.players.filter(p=>p.keeper).map(p=>p.id),[keeper.id])
+        assert.equal(keeper.keeper.sign,-1)
+        for (const p of s.players) movePlayer(p,ctx.commands[p.id],ctx)
+        executeRestart(s,ctx)
+        keeperContacts(s,ctx)
+        stepBall(s,ctx)
+        confirmRestart(s,ctx)
+        if (held) assert.equal(s.restart,null)
+      }
+
+      // Commit the defender on the first delivery, before the retake.
+      advance(0,side)
+      advance(0.5)
+      assert.equal(s.lastRestart.dive,side)
+      for (let i=0;i<20 && !keeper.keeper.dive;i++) advance()
+      assert.equal(keeper.keeper.mode,'dive')
+      assert.equal(keeper.keeper.side,side)
+      assert.ok(side*keeper.keeper.hand.z>0)
+
+      // An ordered retake must clear the old choice without rotating the taker.
+      stepMatch(s,{type:'restart',team,reason:'retake',restart:{kind:'penalty',team,pos:{x:41.5,z:0}}},frame())
+      assert.equal(s.shootout.attempt,attempt)
+      assert.equal(s.restart.takerId,takerId)
+      advance()
+      assert.equal(keeper.keeper.mode,'set')
+      assert.equal(keeper.keeper.penaltySide,0)
+      advance(0.01)
+      for (let i=0;i<50 && !s.ball.heldBy;i++) advance()
+      assert.equal(s.lastTouch.kind,'catch')
+      assert.equal(s.ball.heldBy,keeper.id)
+      stepMatch(s,{type:'miss',shootout:true,team,attempt,reason:'caught'},frame())
+      assert.equal(s.shootout.attempt,attempt+1)
+    }
+  })
+}
+
 function penaltyDive(team, side, aimZ, options={}) {
   const {shootout=false, action='rush', cancel=false, releaseTick=16} = options
   const sign = shootout || !team ? 1 : -1
@@ -722,7 +786,7 @@ for (const team of [0,1]) {
     const p = s.players[0]
     p.team = 1-team
     s.phase = 'shootout'
-    s.shootout = {attempt:team+1}
+    s.shootout = {team,attempt:team+1}
     s.tick = r.tick
     s.lastRestart = r.lastRestart
     p.keeper = structuredClone(r.frames.find(f=>f.mode==='dive'))

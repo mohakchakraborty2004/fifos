@@ -109,7 +109,20 @@ test('the first line crossed on a diagonal determines throw or corner', () => {
   const corner = decide(...frame([a, point(1, 52.9, -34.22)], defender))
   assert.equal(corner.restart.kind, 'corner')
   assert.equal(corner.team, 0)
-  assert.ok(Math.hypot(corner.restart.pos.x - 52.5, corner.restart.pos.z + 34) < 1)
+  assert.deepEqual(corner.restart.pos, pitch.restartAnchors.corner[2])
+})
+
+test('boundary and disciplinary corners preserve all four B01 anchors', () => {
+  for (const pos of pitch.restartAnchors.corner) {
+    const sign = Math.sign(pos.x)
+    const team = sign === 1 ? 0 : 1
+    const path = [point(0, sign * 52.4, pos.z), point(1, sign * 52.8, pos.z)]
+    const [s, ctx] = frame(path, touch(1 - team, 0, 'block'))
+    const restart = { kind: 'corner', team, pos }
+    assert.deepEqual(decide(s, ctx).restart, restart)
+    const delay = { type: 'restart', team, restart, t: 0, reason: 'keeper delay', cards: [] }
+    assert.deepEqual(decide(s, ctx, null, delay), delay)
+  }
 })
 
 test('throw uses the last eligible touch and crossing location, even after a return', () => {
@@ -159,6 +172,46 @@ test('direct restart restrictions use the originating restart, even for generic 
     assert.equal(decide(...restarted(kind, 1)).restart.kind, 'corner')
   }
   assert.equal(decide(...frame(shot, touch(0, 0, 'keeperThrow'))).restart.kind, 'goalKick')
+})
+
+test('a throw from open play can score an own goal, a direct throw-in cannot', () => {
+  const [s, ctx] = restarted('throw', 1)
+  s.lastTouch.kind = 'throw'
+  assert.equal(decide(s, ctx).restart.kind, 'corner')
+  s.lastRestart.otherTouched = true
+  assert.equal(decide(s, ctx).type, 'goal')
+  const [keeper, flight] = frame(shot, touch(0, 0, 'throw'))
+  assert.equal(decide(keeper, flight).restart.kind, 'goalKick')
+  flight.touches.push(touch(1, 0.3, 'save'))
+  assert.equal(decide(keeper, flight).type, 'goal')
+})
+
+test('restart delays change the award without adjudicating an inactive ball path', () => {
+  for (const kind of ['throw', 'goalKick']) {
+    const [s, ctx] = frame()
+    s.phase = 'restart'
+    s.restart = { kind, team: 0, pos: { x: 0, z: 34 } }
+    const delay = {
+      type: 'restart', team: 1, t: 1, reason: 'restart delay', cards: foul.cards,
+      restart: { kind: kind === 'throw' ? 'throw' : 'corner', team: 1, pos: { x: 0, z: 34 } }
+    }
+    assert.equal(decide(s, ctx), null)
+    assert.deepEqual(decide(s, ctx, null, delay), delay)
+    assert.equal(s.restart.team, 0)
+  }
+})
+
+test('pass on a standalone delayed sanction during a stoppage, ignoring a dead crossing', () => {
+  const [s, ctx] = frame()
+  const card = { type: 'card', team: 1, t: 0, cards: foul.cards, reason: 'delayed sanction' }
+  for (const phase of ['stoppage', 'goal', 'restart', 'kickoff']) {
+    s.phase = phase
+    assert.equal(decide(s, ctx, null, card), card)
+    assert.equal(decide(s, ctx, null, foul), foul)
+    assert.equal(decide(s, ctx), null)
+  }
+  s.phase = 'extra' // B12 interval before period three
+  assert.equal(decide(s, ctx), null)
 })
 
 test('same-tick second touch awards indirect before the goal, ignoring the original contact', () => {
@@ -256,6 +309,22 @@ test('shootout penalty retake passes through without consuming the attempt', () 
     restart: { kind: 'penalty', team: 1, takerId: 'away-1', pos: { x: 41.5, z: 0 } } }
   assert.deepEqual(decide(s, ctx, null, retake), retake)
   assert.equal(s.shootout.attempt, 2)
+})
+
+test('a pending penalty retake keeps the current taker over the previous opposing penalty', () => {
+  const [s, ctx] = shootout()
+  const retake = { type: 'restart', team: 1, t: 0, reason: 'encroachment', attempt: 2,
+    restart: { kind: 'penalty', team: 1, takerId: 'away-1', pos: { x: 41.5, z: 0 } } }
+  s.restart = structuredClone(retake.restart)
+  s.lastRestart = { ...s.lastRestart, tick: 60, team: 0, takerId: 'home-9' }
+  const before = structuredClone(s)
+  assert.equal(decide(s, ctx), null)
+  assert.deepEqual(decide(s, ctx, null, retake), retake)
+  assert.deepEqual(s, before)
+  s.phase = 'restart'
+  s.shootout = null
+  delete retake.attempt
+  assert.deepEqual(decide(s, ctx, null, retake), retake)
 })
 
 test('shootout always uses +X, even if the kicking team normally attacks the other end', () => {

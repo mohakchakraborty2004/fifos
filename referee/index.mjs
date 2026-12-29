@@ -83,7 +83,10 @@ function boundary(s, ctx, exit) {
   const inside = inOpening(pos)
   const corner = lastTeam === defending
   const excluded = direct && (corner || ['throw', 'indirect', 'drop'].includes(direct.kind))
-  if (inside && !excluded && (corner || touch?.kind !== 'keeperThrow')) {
+  // A keeper release and a throw-in share the touch kind. Only a throw-in
+  // also excludes a direct own goal, via the active restart above.
+  const keeperThrow = touch?.kind === 'keeperThrow' || (touch?.kind === 'throw' && direct?.kind !== 'throw')
+  if (inside && !excluded && (corner || !keeperThrow)) {
     return {
       type: 'goal', team: attacking, reason: 'goal', t, pos,
       ...(touch && !touch.save ? { playerId: touch.playerId } : {}),
@@ -218,9 +221,14 @@ function finishPeriodPenalty(s, decision) {
  * @returns {Decision|KickResult|null}
  */
 export function decide(s, ctx, offsideDecision = null, foulDecision = null) {
-  if (s.phase !== 'live' && s.phase !== 'extra' && s.phase !== 'shootout') return null
   const kick = s.phase === 'shootout' ? s.shootout : null
-  if (s.phase === 'shootout' && (!kick || s.restart)) return null
+  // C12 clears restart on legal contact. Until then C10 can still order a
+  // turnover or retake, but the ball path cannot decide a goal or miss.
+  if (s.phase === 'restart' || s.phase === 'kickoff' || s.phase === 'stoppage' ||
+      s.phase === 'goal' || (kick && s.restart)) {
+    return foulDecision?.type === 'restart' || foulDecision?.type === 'card' ? foulDecision : null
+  }
+  if (s.phase !== 'live' && !kick) return null
 
   let exit = firstExit(ctx.path)
   let until = exit?.t ?? 1

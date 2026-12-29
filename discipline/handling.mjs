@@ -1,8 +1,9 @@
-import { corner, freeKick, inArea } from './offences.mjs'
+import { pitch } from '../pitch/index.mjs'
+import { corner, freeKick } from './offences.mjs'
 
 /**
  * @import {Team, Touch, V2, Player, State, Context, Restart} from '../contracts/index.mjs'
- * @import {Call, Memory} from './index.mjs'
+ * @import {Call, Match, Memory} from './index.mjs'
  * @typedef {Touch & {targetId?:string, attemptedClearance?:boolean}} KeeperTouch
  */
 
@@ -21,9 +22,27 @@ function delivery(touch, throwTeam) {
   return null
 }
 
+/**
+ * B02 tests the ball against the closest point of the penalty area, including
+ * at corners. C11 owns whole-ball exits. Player foul locations stay points.
+ * @param {State} s @param {Team} team @param {V2} pos
+ */
+function handLocation(s, team, pos) {
+  const { halfLength, halfWidth, penaltyArea, ballRadius } = pitch
+  if (Math.abs(pos.x) > halfLength + ballRadius || Math.abs(pos.z) > halfWidth + ballRadius) {
+    return 'out'
+  }
+  const x = -s.attack[team] * pos.x
+  const dx = Math.max(0, penaltyArea.frontX - x, x - halfLength)
+  const dz = Math.max(0, Math.abs(pos.z) - penaltyArea.halfWidth)
+  return dx * dx + dz * dz <= ballRadius * ballRadius ? 'area' : 'field'
+}
+
 /** @param {State} s @param {Memory} m @param {Player} player @param {V2} pos @param {number} t */
 function illegalHandling(s, m, player, pos, t) {
-  if (!inArea(s, player.team, pos)) return freeKick(s, player, pos, t, 'handball')
+  const location = handLocation(s, player.team, pos)
+  if (location === 'out') return null
+  if (location === 'field') return freeKick(s, player, pos, t, 'handball')
   if (m.released === player.id) return freeKick(s, player, pos, t, 'keeper rehandling', true)
   const from = m.delivery
   if (from && from.team === player.team && from.playerId !== player.id &&
@@ -48,7 +67,9 @@ function checkControl(s, ctx, m, until, pos) {
     return { type: 'restart', team, reason: 'keeper delay', playerId: id, cards: [],
       t, restart: corner(s, team, keeper.pos.z) }
   }
-  if (!inArea(s, keeper.team, pos)) return freeKick(s, keeper, pos, until, 'handball')
+  const location = handLocation(s, keeper.team, pos)
+  if (location === 'out') return null
+  if (location === 'field') return freeKick(s, keeper, pos, until, 'handball')
   if (left <= 5 + EPS) {
     m.countdown = { kind: 'keeper', team: keeper.team, seconds: Math.max(0, Math.ceil(left - EPS)) }
   }
@@ -56,12 +77,15 @@ function checkControl(s, ctx, m, until, pos) {
 }
 
 /** Consume only confirmed touches, never speculative planned contacts.
- * @param {State} s @param {Context} ctx @param {Memory} m @param {KeeperTouch[]} touches */
+ * @param {Match} s @param {Context} ctx @param {Memory} m @param {KeeperTouch[]} touches */
 export function handling(s, ctx, m, touches) {
   const held = s.ball.heldBy
-  let throwTeam = s.restart?.kind === 'throw' ? s.restart.team : m.throwTeam
+  const origin = s.lastRestart
+  let throwTeam = origin?.kind === 'throw' && origin.tick === s.tick ? origin.team : m.throwTeam
   if (m.delivery === undefined && s.lastTouch && s.lastTouch.tick < s.tick) {
-    m.delivery = delivery(s.lastTouch, throwTeam)
+    const previousThrow = origin?.kind === 'throw' && origin.tick === s.lastTouch.tick &&
+      origin.takerId === s.lastTouch.playerId
+    m.delivery = delivery(s.lastTouch, previousThrow ? origin.team : throwTeam)
   }
   if (m.control && m.control.id !== held) {
     const release = touches.find(t => t.playerId === m.control?.id)
@@ -87,7 +111,8 @@ export function handling(s, ctx, m, touches) {
       // Trapping a teammate's pass with the foot does not lift the restriction.
       const trap = player?.position === 'GK' && m.delivery?.team === player.team &&
         !PASSES.has(kind) && !touch.attemptedClearance
-      if (!trap) m.delivery = delivery(touch, throwTeam)
+      const taker = origin?.kind === 'throw' && origin.tick === s.tick ? origin.takerId : null
+      if (!trap) m.delivery = delivery(touch, taker && taker !== playerId ? null : throwTeam)
     }
     throwTeam = m.throwTeam = null
   }
@@ -106,7 +131,7 @@ export function handling(s, ctx, m, touches) {
 /** The five-second clock needs an explicit referee signal, never mere inactivity.
  * @param {State} s @param {Context} ctx @param {Memory} m @returns {Call|null} */
 export function restartDelay(s, ctx, m) {
-  /** @type {(Restart & {taking?:boolean, delaySignalled?:boolean})|null} */
+  /** @type {(Restart & {taking?:boolean, delaySignalled?:boolean, preparedTick?:number, released?:boolean})|null} */
   const r = s.restart
   m.throwTeam = r?.kind === 'throw' ? r.team : null
   if (s.phase !== 'restart' || !r || (r.kind !== 'throw' && r.kind !== 'goalKick')) {
@@ -121,12 +146,19 @@ export function restartDelay(s, ctx, m) {
     m.throwTeam = m.delay = null
     return null
   }
-  if (m.delay?.kind !== kind || m.delay.team !== team) m.delay = null
+  const preparedTick = r.preparedTick ?? null
+  if (m.delay && (m.delay.kind !== kind || m.delay.team !== team || m.delay.preparedTick !== preparedTick ||
+      m.delay.x !== pos.x || m.delay.z !== pos.z)) m.delay = null
+  if (r.released) {
+    m.delay = null
+    return null
+  }
   /** @type {{type?:string,t?:number}[]} */
   const evidence = ctx.evidence
   const signal = evidence.find(e => e.type === 'delay')
   if (!m.delay && (signal || r.delaySignalled)) {
-    m.delay = { kind, team, start: s.tick - 1 + (signal?.t ?? 0) }
+    const start = s.tick - 1 + (signal?.t ?? 0)
+    m.delay = { kind, team, start, preparedTick, x: pos.x, z: pos.z }
   }
   if (!m.delay) return null
   const left = 5 - (s.tick - m.delay.start) * ctx.dt

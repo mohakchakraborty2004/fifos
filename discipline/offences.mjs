@@ -1,3 +1,5 @@
+import { pitch, restartPosition } from '../pitch/index.mjs'
+
 /**
  * @import {V2, Team, State, Context, Player, Restart, Card} from '../contracts/index.mjs'
  * @import {Call, Foul} from './index.mjs'
@@ -21,8 +23,7 @@
  *   'promisingAttack'|'spa'|'clearChance'|'advantage',boolean>>} Evidence
  */
 
-const GOAL = 52.5
-const WIDTH = 34
+const { halfLength: GOAL, halfWidth: WIDTH, penaltyArea, goalArea } = pitch
 /** @param {number} n @param {number} limit */
 const clamp = (n, limit) => Math.min(limit, Math.max(-limit, n))
 
@@ -30,12 +31,12 @@ const clamp = (n, limit) => Math.min(limit, Math.max(-limit, n))
  * @param {State} s @param {Team} team @param {V2} pos */
 export function inArea(s, team, pos) {
   const depth = -s.attack[team] * pos.x
-  return depth >= GOAL - 16.5 && depth <= GOAL && Math.abs(pos.z) <= 20.16
+  return depth >= penaltyArea.frontX && depth <= GOAL && Math.abs(pos.z) <= penaltyArea.halfWidth
 }
 
 /** @param {State} s @param {Team} team @param {number} z @returns {Restart} */
 export function corner(s, team, z) {
-  return { kind: 'corner', team, pos: { x: s.attack[team] * GOAL, z: z < 0 ? -WIDTH : WIDTH } }
+  return { kind: 'corner', team, pos: restartPosition('corner', { x: s.attack[team], z }) }
 }
 
 /** Law 13 placement, including the attacking indirect kick goal-area exception.
@@ -49,9 +50,9 @@ export function freeKick(s, player, spot, t, reason, indirect = false) {
   const restart = { kind: indirect ? 'indirect' : 'direct', team, pos: { ...pos } }
   if (!indirect && inArea(s, player.team, pos)) {
     restart.kind = 'penalty'
-    restart.pos = { x: side * (GOAL - 11), z: 0 }
-  } else if (indirect && pos.x * side > GOAL - 5.5 && Math.abs(pos.z) <= 9.16) {
-    restart.pos.x = side * (GOAL - 5.5)
+    restart.pos = restartPosition('penalty', { x: side, z: 0 })
+  } else if (indirect && pos.x * side > goalArea.frontX && Math.abs(pos.z) <= goalArea.halfWidth) {
+    restart.pos.x = side * goalArea.frontX
   }
   return { type: 'restart', team, reason, playerId: player.id, pos, t, restart, cards: [] }
 }

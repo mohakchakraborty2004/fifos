@@ -7,6 +7,7 @@ import { createReach } from './reach.mjs'
 import { createDuel, createRelease } from './duel.mjs'
 import { createDynamics } from './dynamics.mjs'
 import { createGround } from './ground.mjs'
+import { createTurn } from './turn.mjs'
 import { createStride } from './stride.mjs'
 import { createGloves } from './gloves.mjs'
 import { createLanding } from './landing.mjs'
@@ -46,6 +47,7 @@ function createSolver(THREE, { root, joints }) {
   const { hips, spine, chest, neck, head } = joints
   const rest = hips.position.clone()
   const legs = [createLeg(THREE, joints, 'left', 1), createLeg(THREE, joints, 'right', -1)]
+  const pivot = createTurn(joints,legs)
   const gait = createStride(THREE,joints,legs)
   const dynamics = createDynamics()
   const reach = createReach(THREE,legs)
@@ -462,13 +464,15 @@ function createSolver(THREE, { root, joints }) {
     const moving = p.position!=='GK' && !hands && !header && !throwing && !p.impact
     if (moving) gait.sample(p,s,yaw,cadence,dt,reset,activity,forward,lateral,turn,brake,range,age,contact)
     carry.backstep(p,s.ball,yaw,forward,lateral,front,across,age,reset || !moving,contact)
+    pivot.sample(p,yaw,spin,dt,reset,moving,gait.room,range,age,contact)
     const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
     for (const leg of legs) {
       if (preparing && !response.down && contact?.tick !== s.tick) leg.clearBall(ball)
       const firstStep = releasing(leg)
       const recoverMiss = contact?.missed && age<.1
       const limit = recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||
-        (contact?.running && age<.57) ? 15 : firstStep ? 3.4 : 0
+        (contact?.running && age<.57) ? 15 : firstStep ? 3.4 :
+        pivot.stance>.018 && speed<5.4 && !strike ? (speed<3.6 ? 5.7 : 9.6) : 0
       const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) &&
         !(moving && dribble && gait.marking>.85 && age>.065)
       if (p.position === 'GK') gloves.brace(leg)
@@ -554,6 +558,7 @@ function createSolver(THREE, { root, joints }) {
       duel.sample(p,s,yaw,dt,reset || !duelActive,forward,lateral,spin,phase,front,across,contact,age,kickSide)
       duel.body()
       if (moving) gait.body()
+      if (moving) pivot.body()
       reach.load(hips)
     }
     const compression = response.slide ? duel.transfer(response.progress,reset) : 0
@@ -602,6 +607,7 @@ function createSolver(THREE, { root, joints }) {
         sign*(.1 + .26*relaxed),sign*(.06*load - .18*relaxed))
       if (upright) duel.arm(side,sign)
       if (moving) gait.arm(side,sign)
+      if (moving) pivot.arm(side,sign)
       if (hands > .001) gloves.aim(side, sign, yaw, hands)
       if (!reset && hands > .001) {
         arm.quaternion.copy(previousArm.rotateTowards(arm.quaternion, 27 * dt))

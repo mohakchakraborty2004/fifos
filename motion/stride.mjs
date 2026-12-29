@@ -23,6 +23,7 @@ export function createStride(THREE,joints,legs) {
   const height = hips.position.y/.53
   const point = new THREE.Vector3()
   const stop = new THREE.Vector3()
+  let room=0
   let offset=0, bias=0, rhythm=0, step=0, checking=0, settle=0, landing
   let weight=0, compression=0, drive=0, balance=0, steer=0, glance=0
   let swing=0, wrist=0, breath=0, effort=0, shuffle=0, brake=0, idle=0
@@ -73,7 +74,7 @@ export function createStride(THREE,joints,legs) {
         pass=clamp(Math.atan2(side,f),-1,1)
       }
     }
-    const room = smooth((clearance-.66)/.66)
+    room = smooth((clearance-.66)/.66)
     free = noBall*room*hit
     const blend = rate=>reset ? 1 : 1-exp(-rate*dt)
     const back = smooth((-forward-.3)/1.36)
@@ -95,17 +96,18 @@ export function createStride(THREE,joints,legs) {
     const orient = age<=1/60 ? 0 : smooth((clearance-.72)/.28)*(carry ? smooth(age/.088) : hit)*(1-smooth((abs(turn)-1)/2))
     if (shuffle<.06) shufflePhase=abs(lateral)>.42 ? (lateral>0 ? .43 : .93) : phase
     else shufflePhase=(shufflePhase+dt*speed/(1.59-.36*flank))%1
-    marking = orient*shuffle
+    marking = orient*(shuffle+flank*(smooth(shuffle/.80)-shuffle))
     if (marking>.001) {
       for (const leg of legs) {
         const u=(shufflePhase+(leg.sign<0 ? .5 : 0))%1
-        const rise=clamp((u-.36)/.64,0,1)
+        const stance=.36-.15*flank
+        const rise=clamp((u-stance)/(1-stance),0,1)
         const arc=sin(PI*rise)**2
-        const t=(.18-u+smooth(rise)) / Math.max(1.1,speed/(1.59-.36*flank))
+        const t=(.5*stance-u+smooth(rise)) / Math.max(1.1,speed/(1.59-.36*flank))
         const lane=leg.sign*(.162+.09*flank+.02*arc)
-        const across=lane+clamp(lateral*t,-.122,.122)
-        const along=clamp(forward*t,-.22,.22)+leg.sign*.146*flank
-        point.set(p.pos.x+c*across+z*along,leg.sole+.079*arc,p.pos.z-z*across+c*along)
+        const across=lane+clamp(lateral*t,-.14,.14)
+        const along=clamp(forward*t,-.22,.22)+leg.sign*.086*flank
+        point.set(p.pos.x+c*across+z*along,leg.sole+(.079+.04*flank)*arc,p.pos.z-z*across+c*along)
         leg.pose(point,yaw+leg.sign*.18,.12*arc,marking)
       }
     }
@@ -113,14 +115,14 @@ export function createStride(THREE,joints,legs) {
     // Estimate stopping distance from the observed loss of speed. Catch
     // the weight on the forward foot, then bring the trailing foot under
     // the hip. Never chase a corrected stopping point with a loaded foot.
-    if (!landing && check>.55 && speed<3.35 && free>.85 && abs(turn)<1 && shuffle<.1) {
+    if (!landing && check>.55 && abs(lateral)<.28 && speed<3.35 && free>.85 && abs(turn)<1 && shuffle<.1) {
       const lead = legs[0].target.y-legs[1].target.y
       landing = lead>0 ? legs[0] : legs[1]
       const distance = clamp(speed*speed/Math.max(8,-20*decel),.12,.65)
       stop.set(p.pos.x+z*distance,0,p.pos.z+c*distance)
       checking = tick
     }
-    if (landing && (speed>3.6 || abs(turn)>2 || free<.4 || tick-checking>33)) landing=undefined
+    if (landing && (abs(lateral)>.42 || forward<-.1 || speed>3.6 || abs(turn)>2 || free<.4 || tick-checking>33)) landing=undefined
     settle += (Number(!!landing)-settle)*blend(14)
     if (landing) for (const leg of legs) {
       const first=leg===landing
@@ -208,5 +210,5 @@ export function createStride(THREE,joints,legs) {
     hand.x+=w*(.27*lag-.08*timing+.04*breath)
     hand.z+=w*sign*(.14*lag-.095)
   }
-  return {cadence,sample,body,arm, get marking(){return marking}, get stepping() {return (shuffle>.18 && (flank>.2 || rear>.2)) || settle>.035}}
+  return {cadence,sample,body,arm,get room(){return room}, get marking(){return marking}, get stepping() {return (shuffle>.18 && (flank>.2 || rear>.2)) || settle>.035}}
 }

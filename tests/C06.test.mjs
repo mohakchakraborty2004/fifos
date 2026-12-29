@@ -2040,3 +2040,45 @@ test('live player clocks turn prediction and fractional interpolation independen
   a.dispose()
   b.dispose()
 })
+
+test('a closing shuffle keeps distinct lanes, alternates support and tracks hip heading',async t=>{
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  for (const z of [-1,1]) for (const [hz,phase] of [[30,0],[30,1],[60,0],[120,0]]) {
+    const s=samples().live
+    const p=s.players.find(q=>q.id==='CBA-ban')
+    Object.assign(p,{pos:{x:0,z:0},vel:{x:0,z:0},facing:{x:1,z:0}})
+    Object.assign(s,{players:[p],possession:null,lastTouch:null,selected:[p.id,null]})
+    s.ball.pos={x:20,y:.11,z:25}
+    const m=modelFor(p)
+    const boots=surfaces(m.root).map(mesh=>['left','right'].map(name=>bootGeometry(mesh,name)))
+    const at=k=>m.joints[k].getWorldPosition(vector())
+    const step=hz===30 ? 2 : 1
+    let gap=0,flight=0,span=Infinity,slip=0,last
+    const support=[0,0]
+    for(s.tick=79;s.tick<=290;s.tick++) {
+      if(s.tick>79) {
+        const move=s.tick<201 ? {x:1,z:0} : {x:0,z}
+        movePlayer(p,{move,shield:true,sprint:false,aim:{x:1,z:0}},{dt:DT})
+      }
+      if(s.tick%step!==phase) continue
+      m.draw(s,hz)
+      if(s.tick<201) continue
+      close(m.root.rotation.y,Math.PI/2)
+      const feet=[at('leftFoot'),at('rightFoot')]
+      span=Math.min(span,feet[1].z-feet[0].z)
+      const heights=boots.map(pair=>pair.map(boot=>{boot.draw();return boot.clearanceMm()}))
+      gap=heights.some(pair=>Math.min(...pair)>20) ? gap+step : 0
+      flight=Math.max(flight,gap)
+      for(let i=0;i<2;i++) {
+        if(heights.every(pair=>pair[i]<1) && last?.heights.every(pair=>pair[i]<1)) {
+          support[i]+=step
+          slip=Math.max(slip,feet[i].distanceTo(last.feet[i]))
+        }
+      }
+      last={heights,feet}
+    }
+    m.dispose()
+    t.diagnostic(JSON.stringify({z,hz,phase,flight,span,slip,support}))
+    assert.ok(flight<=5 && span>.07 && slip<.02 && Math.min(...support)>10)
+  }
+})

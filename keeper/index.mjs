@@ -105,7 +105,10 @@ function readPlay(s, p, g, dt, path) {
   // Allow for the push-off, current hand position and travel to full stretch.
   const travel = target ? Math.hypot(lateral-g.hand.z,target.y-g.hand.y) : 0
   const lead = clamp(0.14+travel/7.5,0.23,0.36)
-  if (active && !g.dive && !target.wide && target.t < lead && Math.abs(lateral) > 0.85 && target.y < 2.8) {
+  // A rebound can already be past its closest approach. Keep the current
+  // glove sweep, but only launch a new dive for a future intercept.
+  if (active && !g.dive && !target.wide && target.t > 0 && target.t < lead &&
+      Math.abs(lateral) > 0.85 && target.y < 2.8) {
     g.committed = {z:target.z,y:target.y}
     g.dive = 0.48
     g.side = Math.sign(lateral)

@@ -51,7 +51,7 @@ export function createContacts(T, scene, key, low) {
   const stamp = new T.Object3D()
   const a = new T.Vector3(), b = new T.Vector3()
   const cache = new WeakMap()
-  let wide = 0
+  let projection = 0, contact = 0
 
   function project(x, z, alongX, alongZ, length, width, alpha) {
     if (alpha < 0.002 || players.count === opacity.count) return
@@ -88,10 +88,11 @@ export function createContacts(T, scene, key, low) {
     const lift = Math.max(0, Math.min(a.y - 0.075, b.y - 0.032))
     const weight = Math.max(0, 1 - lift / 0.35) ** 2
     project((a.x + b.x) / 2, (a.z + b.z) / 2, b.x - a.x, b.z - a.z,
-      0.65 + lift + 0.24 * wide, 0.4 + lift + 0.18 * wide, weight * ((low ? 0.46 : 0.58) + 0.12 * wide))
+      0.65 + lift + 0.24 * contact, 0.4 + lift + 0.18 * contact,
+      weight * ((low ? 0.46 : 0.58) + 0.12 * contact))
   }
 
-  // At broadcast scale the lower legs occupy only a few shadow texels.
+  // The lower legs occupy only a few full-field shadow texels.
   // Connect each boot to the projected hip using the same filtered mask.
   function leg(ankle, x, z, strength) {
     const m = ankle.matrixWorld.elements
@@ -111,24 +112,31 @@ export function createContacts(T, scene, key, low) {
     const height = Math.max(0, (a.y + b.y) / 2)
     // Blend between an upright projection and the grounded torso.
     // High adds only the broad penumbra around its actual directional
-    // shadow. Blend in projected legs as camera height increases.
+    // shadow. The torso meets the turf as the player falls.
     const up = T.MathUtils.smoothstep(height, 0.2, 0.92)
-    const offset = up * height * (low ? 0.74 + 0.29 * wide : wide)
-    const contact = 0.36 * (1 - up)
-    const cast = (low ? 0.22 + 0.16 * wide : 0.44 * wide) * up / Math.max(1, height)
+    const offset = up * height * (low ? 0.74 + 0.29 * projection : projection)
+    const grounded = 0.36 * (1 - up)
+    const cast = (low ? 0.22 + 0.16 * projection : 0.44 * projection) * up / Math.max(1, height)
     project((a.x + b.x) / 2 + dx * offset, (a.z + b.z) / 2 + dz * offset,
       b.x - a.x + dx * offset, b.z - a.z + dz * offset,
-      1.52 + 0.62 * offset, 0.91 + 0.4 * offset, contact + cast)
-    if (wide && up) {
+      1.52 + 0.62 * offset, 0.91 + 0.4 * offset, grounded + cast)
+    if (projection && up) {
       const x = a.x + dx * a.y, z = a.z + dz * a.y
-      const strength = wide * up * (low ? 0.22 : 0.28)
+      const strength = projection * up * (low ? 0.22 : 0.28)
       leg(left, x, z, strength)
       leg(right, x, z, strength)
     }
   }
 
   function update(s, camera) {
-    wide = T.MathUtils.smoothstep(camera?.position.y ?? 0, 4, 17)
+    const eye = camera?.position.y
+    const wide = T.MathUtils.smoothstep(eye ?? 0, 4, 17)
+    // At pitchside the projected soles hide most of their own contact
+    // masks. Carry the soft cast past the boot in the key direction.
+    // Low blends directly into the display buffer, so needs less density.
+    const close = eye == null ? 0 : 1 - T.MathUtils.smoothstep(eye, 2.4, 4)
+    projection = wide + close * (low ? 0.54 : 0.84)
+    contact = wide + close * (low ? 0 : 0.72)
     players.count = 0
     if (s.players) {
       for (const p of s.players) {
@@ -146,8 +154,8 @@ export function createContacts(T, scene, key, low) {
     const offset = low ? lift : 0
     const spread = 1 + Math.min(1.25, lift * 1.5)
     ball.position.set(x + dx * offset, 0.012, z + dz * offset)
-    ball.scale.set((0.58 + 0.09 * wide) * spread, (0.72 + 0.17 * wide) * spread, 1)
-    const touch = 0.63 * Math.max(0, 1 - lift / (low ? 1.5 : 0.8)) ** 2 / spread
+    ball.scale.set((0.58 + 0.09 * contact) * spread, (0.72 + 0.17 * contact) * spread, 1)
+    const touch = (0.63 + (low ? 0 : 0.13 * close)) * Math.max(0, 1 - lift / (low ? 1.5 : 0.8)) ** 2 / spread
     // Keep a single faint projected landing cue beyond contact on low.
     ball.material.opacity = low ? Math.max(touch, 0.18 / (1 + lift * 0.28)) : touch
     ball.visible = ball.material.opacity > 0.002

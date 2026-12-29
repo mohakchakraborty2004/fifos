@@ -1,7 +1,7 @@
 import { icon, wordmark } from './artwork.mjs'
-import { view } from './view.mjs'
+import { STADIUM, view } from './view.mjs'
 
-const defaults = {halfSeconds: 360, knockout: false, weather: 'dry', stadium: 'Harbour'}
+const defaults = {halfSeconds: 360, knockout: false, weather: 'dry', stadium: STADIUM}
 const recovery = {
   INVALID_CODE: 'Invalid room code. Check all six characters. Codes never contain I, L, O, 0 or 1.',
   ROOM_EXPIRED: 'Room unavailable or expired. Ask for a fresh invite or create a room.',
@@ -172,7 +172,7 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
         graceEnd = null
       }
       model.room = room
-      model.settings = {...defaults, ...room?.settings}
+      model.settings = {...defaults, ...room?.settings, stadium: STADIUM}
       if (room) model.code = ''
       // A load timeout is immediately followed by the server's lobby reset.
       if (!model.loadTimeout || !room) model.error = ''
@@ -267,7 +267,12 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     }
   }
 
-  function change({target: {name, value}}) {
+  function change({target}) {
+    const {name, value} = target
+    if (name === 'stadium') {
+      target.value = STADIUM
+      return
+    }
     const local = !model.room
     if (name === 'mode') model.practice.mode = value
     else if (name.startsWith('club')) {

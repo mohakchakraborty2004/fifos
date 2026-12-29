@@ -43,6 +43,16 @@ test('all supplied practice pairings render two strips and preserve roster data'
   assert.deepEqual(clubs, before)
 })
 
+test('only Harbour appears even with a former club stadium in the saved settings', () => {
+  const stale = {...settings,stadium:clubs[0].stadium}
+  const practice = {clubs:['CBA','VGR'],settings:stale,mode:'offline'}
+  for (const model of [fixture(), {...fixture(),settings:stale}, {...fixture(),seat:1,settings:stale},
+    {clubs,screen:'practice',practice}]) {
+    const stadium = view(model).match(/<select name="stadium"[^>]*>(.*?)<\/select>/)[1]
+    assert.equal(stadium,'<option value="Harbour" selected>Harbour</option>')
+  }
+})
+
 test('ready lock, loading, forfeit and rematch menus follow authority', () => {
   const model = fixture()
   model.room.seats.forEach(p => { p.ready = true })
@@ -293,6 +303,48 @@ test('a fresh lobby restores Change Teams for either survivor and resets on room
     assert.ok(await button('Copy Code').isVisible())
     assert.equal(await button('Change Teams').count(),0)
   }
+})
+
+test('fixed Stadium preserves readiness and canonical settings in rooms and practice', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  const c = await client(browser)
+  const stadium = c.field('Stadium')
+  const checkVenue = async () => {
+    assert.ok(await stadium.isVisible())
+    assert.ok(await stadium.isDisabled())
+    assert.deepEqual(await stadium.locator('option').allTextContents(),['Harbour'])
+    // A restored field may try to select a venue that is no longer available.
+    await stadium.evaluate((field,old) => {
+      field.value = old
+      field.dispatchEvent(new Event('change',{bubbles:true}))
+    },clubs[0].stadium)
+    assert.equal(await stadium.inputValue(),'Harbour')
+    assert.equal(await c.next(),undefined)
+  }
+  await c.click('Practice')
+  await checkVenue()
+  await c.click('Start Practice')
+  assert.deepEqual(await c.page.evaluate(()=>result.settings),settings)
+  await c.field('Practice mode').selectOption('offline')
+  await c.field('Conditions').selectOption('rain')
+  await c.field('Half duration').selectOption('180')
+  await c.field('Rules').selectOption('true')
+  await c.click('Start Practice')
+  assert.deepEqual(await c.page.evaluate(()=>result.settings),
+    {...settings,weather:'rain',halfSeconds:180,knockout:true})
+
+  const {room} = fixture()
+  room.settings = {...settings,stadium:clubs[1].stadium}
+  room.seats[1].ready = true
+  for (const seat of [1,0]) {
+    await c.update({room:{...room,hostSeat:0},seat})
+    await checkVenue()
+    assert.equal(await c.field('Conditions').isDisabled(),seat === 1)
+    assert.equal(await c.page.locator('.team').last().locator('.accent').textContent(),'Ready')
+  }
+  await c.field('Conditions').selectOption('rain')
+  assert.deepEqual(await c.next(),{v:1,type:'settings',settings:{...settings,weather:'rain'}})
 })
 
 test('invite, recovery messages, local options, visibility and disposal', async t => {

@@ -1,6 +1,9 @@
 import { selectKits } from '../roster/index.mjs'
 import { icon, strip, wordmark } from './artwork.mjs'
 
+// Club grounds are roster details. Only Harbour has a playable scene.
+export const STADIUM = 'Harbour'
+
 const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 
@@ -42,14 +45,13 @@ function entry({screen, nickname, code, pending}, alert) {
   </form>`
 }
 
-function rules(clubs, settings, locked) {
-  const {halfSeconds, stadium, weather, knockout} = settings
+function rules(settings, locked) {
+  const {halfSeconds, weather, knockout} = settings
   const options = values => [...new Set(values)].map(value => [value, value])
   const lengths = [...new Set([180, 300, 360, 480, 600, halfSeconds])].sort((a,b) => a-b)
-  const venues = ['Harbour', ...clubs.map(c => c.stadium).filter(Boolean), stadium]
   return `<div class="rules">
     ${select('halfSeconds', 'Half duration', halfSeconds, lengths.map(s => [s, s % 60 ? s + ' sec' : s / 60 + ' min']), locked)}
-    ${select('stadium', 'Stadium', stadium, options(venues), locked)}
+    ${select('stadium', 'Stadium', STADIUM, [[STADIUM, STADIUM]], true)}
     ${select('weather', 'Conditions', weather, options(['dry', 'rain', weather]), locked)}
     ${select('knockout', 'Rules', knockout, [[false, 'Draw allowed'], [true, 'Knockout']], locked)}
   </div>`
@@ -95,17 +97,17 @@ function duel({clubs, room, seat, practice, phase, paired}, selecting) {
 }
 
 function practiceView(model) {
-  const {practice, clubs} = model
+  const {practice} = model
   return `<div class="row">${back}<h1>Practice</h1>
     ${select('mode', 'Practice mode', practice.mode, [['drill', 'Training drill'], ['offline', 'Offline match']])}</div>
     ${duel(model, true)}
-    ${rules(clubs, practice.settings, false)}
+    ${rules(practice.settings, false)}
     <div class="row actions">${button('controls', 'Controls', 'controls')}
     ${button('play', 'Start Practice', 'arrow', 'primary')}</div>`
 }
 
 function roomView(model, alert) {
-  const {room, clubs, seat, phase, settings, clipboard, confirming, interruption, status} = model
+  const {room, seat, phase, settings, clipboard, confirming, interruption, status} = model
   const me = room.seats[seat]
   const other = room.seats[1-seat]
   const paired = me?.connected && other?.connected && !interruption
@@ -157,7 +159,7 @@ function roomView(model, alert) {
     ${phase === 'fulltime'
       ? '<section data-match-summary tabindex="0" aria-label="Match summary"></section>'
       : duel(model, selecting && !interruption)}
-    ${selecting ? rules(clubs, settings, !host || !!interruption) : ''}
+    ${selecting ? rules(settings, !host || !!interruption) : ''}
     <footer>${alert}
     <div class="row actions">${confirming ?
       `<strong>Leave this room?</strong>${button('stay', 'Stay')}${button('leave', 'Confirm leave', 'arrow', 'paper')}` :

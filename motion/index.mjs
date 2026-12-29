@@ -267,7 +267,12 @@ function createSolver(THREE, { root, joints }) {
       const sweep = follow * contact.power * (tackle ? .29 : 1)
       const angle = boot.sweep(target,kicking,sweep)
       target.sub(origin).clampLength(0, kicking.reach * 1.03).add(origin)
-      kicking.pose(target, angle, -.24 * sweep, envelope * (1 - smooth((travel - .26) / .72)))
+      // When the runner overtakes a short dribble, recover the trailing
+      // heel. Preserve the boot orientation through the actual ball touch.
+      const behind = (p.pos.x-target.x)*sin(yaw) + (p.pos.z-target.z)*cos(yaw)
+      const recover = contact.kind === 'dribble' ? smooth((age-.05)/.1) *
+        smooth(behind/.32) * smooth((target.y-kicking.sole)/.14) * smooth(forward/3) : 0
+      kicking.pose(target, angle, -.24*sweep + .68*recover, envelope * (1 - smooth((travel - .26) / .72)))
       reception.clear()
     } else if (!held && hands < .01) {
       wind = reception.prepareFeet(p,ball,s.ball.vel,yaw,speed,forward,lateral,ahead,sideBall,
@@ -347,7 +352,11 @@ function createSolver(THREE, { root, joints }) {
       arm.rotation.set(.16 + pump + response.swing - Math.abs(save) * 1.75 + sign * twist * 1.35,
         -.19 * sign * run, sign * clamp(spread + sign * (response.spread + .15 * stumble), .105, 1.48))
       elbow.rotation.set(-.31 - .94 * run - .31 * guard - .16 * pump, 0, -.09 * sign)
-      joints[side + 'Hand'].rotation.set(.08 * pump, sign * .1, sign * .06 * load)
+      // Let the running wrist drop and turn in as the elbow drives forward.
+      // Leave the glove solver and the weight-bearing hand brace independent.
+      const relaxed = run * (1 - response.brace) * (1 - hands) * (1 - strike)
+      joints[side + 'Hand'].rotation.set(.08*pump + relaxed*(.23 - .13*pump),
+        sign*(.1 + .26*relaxed),sign*(.06*load - .18*relaxed))
       if (hands > .001) gloves.aim(side, sign, yaw, hands)
       if (!reset && hands > .001) {
         arm.quaternion.copy(previousArm.rotateTowards(arm.quaternion, 27 * dt))

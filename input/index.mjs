@@ -2,7 +2,10 @@
 /** @typedef {import('../contracts/index.mjs').Command} Command */
 /** @typedef {Command['action']} Action */
 /** @typedef {string|number} Code */
-/** @typedef {{code:Code, age:number, held:number, finesse:boolean, lob:boolean, aerial:boolean}} Tap */
+/**
+ * @typedef {{code:Code, overlap:number, held:number, start?:number, end?:number,
+ *   sentHold?:boolean, finesse:boolean, lob:boolean, aerial:boolean}} Tap
+ */
 /** @typedef {{key:string,button?:number,axis?:number}} Binding */
 
 // Signed axes are one-based so that both halves of axis zero can be bound.
@@ -39,6 +42,7 @@ const attack = ['pass', 'shot', 'cross', 'through', 'run']
 /** @type {Action[]} */
 const defence = ['contain', 'tackle', 'slide', 'rush', 'switch']
 const bufferSeconds = 0.15
+const stepSeconds = 1 / 60
 const deadZone = 0.15
 
 /** @param {string} name */
@@ -129,21 +133,30 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   }
 
   // Each press has a unique identity, even for two taps between samples.
-  /** @param {Code} code */
-  function press(code) {
+  /** @param {Code} code @param {number} [start] */
+  function press(code, start) {
     down.set(code, null)
     if (matches('cancel', code)) {
       cancel()
       cancelling = true
     } else if (attack.some(name => matches(name, code)) || defence.some(name => matches(name, code))) {
       const token = {
-        code, age: 0, held: 0,
+        code, start, overlap: 0, held: 0,
         finesse: pressed('finesse'), lob: pressed('lob'), aerial: pressed('aerial'),
       }
       down.set(code, token)
       if (pending.length === 8) pending.shift()
       pending.push(token)
     }
+  }
+
+  /** @param {Code} code @param {number} [end] */
+  function release(code, end) {
+    const tap = down.get(code)
+    if (tap && tap.start !== undefined && end !== undefined && end >= tap.start) {
+      tap.end = end
+    }
+    down.delete(code)
   }
 
   function cancel() {
@@ -202,6 +215,15 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   for (const [action, key] of Object.entries(bindings)) rebind(action, key)
   restoring = false
 
+  // Only mix DOM timestamps with the same window's monotonic clock. Older
+  // epoch-based events, synthetic events and headless hosts use sampled dt.
+  /** @param {KeyboardEvent} event */
+  function eventTime(event) {
+    const now = target?.performance?.now()
+    const stamp = event.timeStamp
+    if (event.isTrusted && now !== undefined && stamp > 0 && stamp <= now) return stamp
+  }
+
   /** @param {KeyboardEvent} event */
   function keydown(event) {
     if (blurred || event.isComposing || event.defaultPrevented || event.metaKey ||
@@ -209,13 +231,13 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     const code = event.code
     if (!Object.values(controls).some(binding => binding.key === code)) return
     event.preventDefault?.()
-    if (!event.repeat && !down.has(code)) press(code)
+    if (!event.repeat && !down.has(code)) press(code, eventTime(event))
   }
 
   const handlers = {
     keydown,
     /** @param {KeyboardEvent} event */
-    keyup: event => down.delete(event.code),
+    keyup: event => release(event.code, eventTime(event)),
     /** @param {FocusEvent} event */
     focusin: event => { if (editing(event.target)) clearKeys() },
     blur: () => { blurred = true; clearKeys() },
@@ -224,8 +246,8 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   const listeners = /** @type {[string, EventListener][]} */ (Object.entries(handlers))
   for (const [type, handler] of listeners) target?.addEventListener(type, handler)
 
-  /** @param {boolean} muted */
-  function pollPad(muted) {
+  /** @param {boolean} muted @param {number} [now] */
+  function pollPad(muted, now) {
     const nav = target?.navigator ?? globalThis.navigator
     let pad
     try {
@@ -237,7 +259,7 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     for (const code of down.keys()) {
       if (typeof code !== 'number') continue
       const b = buttons[code]
-      if (!b?.pressed && !(b?.value >= 0.5)) down.delete(code)
+      if (!b?.pressed && !(b?.value >= 0.5)) release(code, now)
     }
     // Read modifiers before face buttons even when both change on this tick.
     const fresh = []
@@ -247,7 +269,7 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
         fresh.push(i)
       }
     }
-    if (!muted) for (const code of fresh) press(code)
+    if (!muted) for (const code of fresh) press(code, now)
     if (!pad) {
       if (typeof active?.tap.code === 'number') cancel()
       for (let i = pending.length - 1; i >= 0; i--) {
@@ -258,22 +280,20 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   }
 
   /**
-   * @param {boolean} attacking @param {number} dt
+   * @param {boolean} attacking @param {number} dt @param {number} [now]
    * @returns {Pick<Command, 'action'|'edge'|'held'>}
    */
-  function actionEdge(attacking, dt) {
+  function actionEdge(attacking, dt, now) {
     if (cancelling) {
       cancelling = false
       return { action: 'cancel', edge: 'press', held: 0 }
     }
-    for (const tap of pending) tap.age += dt
-    while (pending[0]?.age > bufferSeconds) pending.shift()
-
     /** @type {Command['edge']} */
     let edge = 'hold'
     while (!active && pending.length) {
       const tap = pending[0]
       pending.shift()
+      if (tap.overlap > bufferSeconds) continue
       const name = (attacking ? attack : defence).find(name => matches(name, tap.code))
       if (name) {
         active = { tap, action: modified(name, tap) }
@@ -282,12 +302,32 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     }
     if (!active) return { action: 'none', edge, held: 0 }
     const { tap, action } = active
-    if (edge === 'hold' && down.get(tap.code) !== tap) {
-      edge = 'release'
-      active = undefined
-    } else {
-      tap.held += dt
+    const released = down.get(tap.code) !== tap
+    const end = released ? tap.end : now
+    const measured = tap.start !== undefined && end !== undefined && end >= tap.start
+      ? (end - tap.start) / 1000 : undefined
+
+    // Only physical overlap spends the game buffer. Delivering an earlier
+    // completed press/hold/release on separate wakes must not age its successor.
+    for (const next of pending) {
+      if (tap.end !== undefined && next.start !== undefined) {
+        next.overlap = Math.max(next.overlap, (tap.end - next.start) / 1000)
+      } else if (!released && (tap.start === undefined || next.start === undefined)) {
+        next.overlap += dt
+      }
     }
+
+    // A real hold can begin and end between two polls. Represent it once,
+    // without synthesizing a stream of catch-up samples or stretching a tap.
+    if (edge === 'hold') {
+      if (released && (tap.sentHold || measured === undefined || measured < 2 * stepSeconds)) {
+        edge = 'release'
+        active = undefined
+      } else {
+        tap.sentHold = true
+      }
+    }
+    tap.held = Math.min(60, measured ?? (edge === 'release' ? tap.held : tap.held + dt))
     return { action, edge, held: tap.held }
   }
 
@@ -297,7 +337,8 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
    */
   function sample({ tick, matchId, attacking, forward = { x: 0, z: -1 }, dt = 1 / 60 }) {
     const muted = disposed || blurred || editing(target?.document?.activeElement)
-    const axes = disposed ? [] : pollPad(muted)
+    const now = target?.performance?.now()
+    const axes = disposed ? [] : pollPad(muted, now)
     // Invalidate queued presses BEFORE resolving their contextual meaning.
     // Keep down identities until physical release, including on a second flip.
     if (muted || (context !== undefined && context !== attacking)) cancel()
@@ -327,7 +368,7 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
       move: world(right, up, forward, false),
       aim: Math.hypot(aimX, aimY) > deadZone
         ? world(aimX, aimY, forward, true) : world(right, up, forward, true),
-      ...actionEdge(attacking, dt),
+      ...actionEdge(attacking, dt, now),
       sprint: !!amount('sprint'), shield: !!amount('shield'), assist: 0.5,
     }
   }

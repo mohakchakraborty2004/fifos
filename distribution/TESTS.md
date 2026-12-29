@@ -1,5 +1,22 @@
 # FIFOS release checks
 
+## Performance on ba1e068
+
+D04 reported two separate measurements for `ba1e068`. These results
+apply to that revision and test environment only.
+
+**Browser rendering** missed the 60 fps target. Two Chromium 159 clients
+ran with tracing off on four AMD EPYC cores using SwiftShader and
+Automatic quality. At 960 × 540, the measured rate was **13.37 fps**.
+The median frame interval was 66.7 ms and the 95th percentile was 100 ms.
+Hardware GPU performance and sustained 60 fps on a 60 Hz display remain
+untested.
+
+**Server simulation** averaged **60.015 Hz** in isolation. Over 1,200
+ticks, median processing time was 0.434 ms and the 95th percentile was
+2.001 ms. No tick exceeded the [server's](../host/match.mjs) fixed
+1/60-second time budget.
+
 ## Software rendering and kickoff input
 
 Integration reported these results for two SwiftShader clients on `328164b`.
@@ -10,11 +27,7 @@ Integration reported these results for two SwiftShader clients on `328164b`.
 | Forced High · 3D | 1920 × 1080 | Rendering dropped below 1 fps and kickoff input was missed. |
 
 Use **Automatic** or **Overhead · 2D** on software renderers. The forced
-High input failure needs a retest after the input changes. Hardware GPU
-performance and sustained 60 fps rendering on a 60 Hz display are unverified.
-
-The [match server](../host/match.mjs) uses a fixed simulation step of
-1/60 second. Browser frame rates are measured separately.
+High input failure needs a retest after the input changes.
 
 ## Replay coverage
 

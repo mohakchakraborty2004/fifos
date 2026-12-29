@@ -53,8 +53,8 @@ terminal to restore the defaults after setting PowerShell variables.
 
 **Using software rendering?** Before kickoff, open **Settings → Graphics
 quality** and leave it on **Automatic**. If controls feel delayed, switch
-to **Overhead · 2D**. Forcing **High · 3D** at 1080p caused missed
-kickoff input in a two-player SwiftShader test.
+to **Overhead · 2D**. In the two-player SwiftShader test on `328164b`,
+forcing **High · 3D** at 1080p caused missed kickoff input.
 
 1. **Host** · Keep the terminal running. Open the game URL, click **Create
    Room**, enter a nickname and click **Create Room** again.
@@ -185,9 +185,14 @@ a virtual LAN. Physical devices, internet play and TLS hosting remain
 unverified. Career mode, card collecting, shops and public matchmaking
 are outside this release.
 
-The server simulates the match in 60 fixed steps per game second.
-Each browser draws frames at its own rate. Hardware GPU performance
-and sustained 60 fps rendering on a 60 Hz display remain unverified.
+**Browser rendering** missed the 60 fps target in a two-client test on
+`ba1e068`. Chromium 159 with SwiftShader and Automatic quality rendered
+13.37 fps at 960 × 540. Hardware GPU performance, including sustained
+60 fps on a 60 Hz display, remains untested.
+
+**Server simulation** uses 60 fixed steps per game second. In a separate
+[isolated server test](distribution/TESTS.md#performance-on-ba1e068),
+the server averaged 60.015 ticks per second over 1,200 ticks.
 
 ## What's included
 

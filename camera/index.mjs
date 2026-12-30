@@ -86,7 +86,7 @@ export function createCamera(THREE, camera, options = {}) {
   const rail = spring(), lens = spring(), truck = spring(), farSide = spring()
   let height = 25, zoom = 1, speed = 1, steady = false
   let matchId, tick, anchorX, anchorZ, lastX, lastZ
-  let vx = 0, vz = 0, disposed = false
+  let vx = 0, vz = 0, retreatWeight = 0, disposed = false
 
   /** @param {CameraOptions} settings */
   function configure(settings) {
@@ -140,7 +140,11 @@ export function createCamera(THREE, camera, options = {}) {
     // When playing out from the back leave space for the outlet upfield.
     const team = s.possession ?? s.lastTouch?.team
     const retreat = team != null && s.attack[team] * anchorX < 0
-    const lead = Math.sign(anchorX) * 5.4 * zone * (retreat ? ramp(25, 36, distance) : 1)
+    // An interception can reverse the lead by five metres in one tick.
+    // Ease only that handoff (50 ms time constant), never the control aim.
+    const handoff = cut || !zone ? 1 : 1 - Math.exp(-20 * dt)
+    retreatWeight = mix(retreatWeight, retreat ? 1 : 0, handoff)
+    const lead = Math.sign(anchorX) * 5.4 * zone * mix(1, ramp(25, 36, distance), retreatWeight)
     // At kickoff the taker stands behind the centre spot. Leave a little
     // room in front of the ball instead of centring on the taker's heels.
     const focus = s.restart?.kind === 'kickoff' && (s.phase === 'kickoff' || s.phase === 'countdown')

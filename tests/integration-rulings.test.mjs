@@ -3257,7 +3257,9 @@ for (const team of /** @type {const} */ ([0,1])) {
       }
       let held=20/60
       if (source==='teammate') held=.7
-      if (source==='queued') held=23/60
+      // The simulated receipt clock reads milliseconds. Converting that
+      // reading to seconds rounds one ULP below the tick duration here.
+      if (source==='queued') held=(23*1000/60)/1000
       if (source==='switch'||source==='lost again'||source==='queued interception') held=0
       const expected=structuredClone(s)
       const reference=command(s,team,{action:'shot',edge:'release',held})

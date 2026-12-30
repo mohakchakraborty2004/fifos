@@ -524,7 +524,10 @@ test('free kicks respect wall clearance, goal-line exception and penalty area ex
   }
 })
 
-for (const team of [0,1]) {
+/** @import {Player, State, Touch} from '../contracts/index.mjs' */
+/** @import {PendingRestart} from '../restarts/index.mjs' */
+/** @typedef {NonNullable<State['lastRestart']>} TakenRestart */
+for (const team of /** @type {const} */ ([0,1])) {
   const sign = team ? -1 : 1
   for (const kind of ['direct','indirect']) {
     test(kind+' in the own box keeps the assigned taker clear of teammates for team '+team,()=>{
@@ -538,10 +541,11 @@ for (const team of [0,1]) {
         const other = s.players.find(p=>p.team===team && p.position==='FW')
         const before = structuredClone(other)
         for (let tick=1;tick<=61;tick++) {
-          const ctx = frame(s)
-          assert.deepEqual(s.restart.pos,mark)
-          assert.equal(s.restart.preparedTick,1)
-          assert.equal(s.restart.takerId,taker.id)
+          const ctx = Object.assign(frame(s),{tick:s.tick})
+          const pending = /** @type {PendingRestart} */ (s.restart)
+          assert.deepEqual(pending.pos,mark)
+          assert.equal(pending.preparedTick,1)
+          assert.equal(pending.takerId,taker.id)
           assert.ok(Math.abs(dist(taker.pos,mark)-0.52)<1e-9)
           assert.ok(dist(taker.pos,keeper.pos)>=0.56)
           // Movement between prepare and execute can bring a teammate back in.
@@ -555,9 +559,10 @@ for (const team of [0,1]) {
           if (tick===61) {
             stepBall(s,ctx)
             assert.equal(confirmRestart(s,ctx),true)
-            assert.equal(s.lastTouch.playerId,taker.id)
-            assert.equal(s.lastRestart.tick,61)
-            assert.deepEqual(s.lastRestart.pos,mark)
+            const taken = /** @type {TakenRestart} */ (s.lastRestart)
+            assert.equal(/** @type {Touch} */ (s.lastTouch).playerId,taker.id)
+            assert.equal(taken.tick,61)
+            assert.deepEqual(taken.pos,mark)
           }
         }
       }
@@ -577,12 +582,13 @@ for (const team of [0,1]) {
       while (s.tick<release) {
         step(s,[null,null],[false,false])
         assert.ok(dist(keeper.pos,defender.pos)>=0.56)
-        if (s.tick<release) assert.equal(s.restart.takerId,taker.id)
+        if (s.tick<release) assert.equal(/** @type {PendingRestart} */ (s.restart).takerId,taker.id)
       }
       assert.equal(s.phase,'live')
-      assert.deepEqual(s.lastRestart.pos,mark)
-      assert.equal(s.lastTouch.playerId,taker.id)
-      assert.equal(s.lastTouch.tick,release)
+      const touch = /** @type {Touch} */ (s.lastTouch)
+      assert.deepEqual(/** @type {TakenRestart} */ (s.lastRestart).pos,mark)
+      assert.equal(touch.playerId,taker.id)
+      assert.equal(touch.tick,release)
       assert.equal(s.events.filter(e=>e.type==='kick').length,1)
     }
   })
@@ -594,8 +600,9 @@ for (const team of [0,1]) {
       const own = s.players.filter(p=>p.team===team)
       for (const p of own) p.pos = {...mark}
       if (x===51.92) own[0].pos.x = -sign*pitch.postX
-      const ctx = frame(s)
-      const taker = own.find(p=>p.id===s.restart.takerId)
+      const ctx = Object.assign(frame(s),{tick:s.tick})
+      const pending = /** @type {PendingRestart} */ (s.restart)
+      const taker = /** @type {Player} */ (own.find(p=>p.id===pending.takerId))
       assert.ok(Math.abs(dist(taker.pos,mark)-0.52)<1e-9)
       for (const [i,p] of own.entries()) {
         assert.ok(Math.abs(p.pos.x)<=pitch.halfLength && Math.abs(p.pos.z)<=pitch.halfWidth)
@@ -609,8 +616,8 @@ for (const team of [0,1]) {
       assert.equal(ctx.contacts.length,1)
       stepBall(s,ctx)
       assert.equal(confirmRestart(s,ctx),true)
-      assert.equal(s.lastTouch.playerId,taker.id)
-      assert.deepEqual(s.lastRestart.pos,mark)
+      assert.equal(/** @type {Touch} */ (s.lastTouch).playerId,taker.id)
+      assert.deepEqual(/** @type {TakenRestart} */ (s.lastRestart).pos,mark)
     }
   })
 }

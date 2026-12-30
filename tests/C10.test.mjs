@@ -2120,3 +2120,162 @@ test('an earlier second touch keeps earned misconduct even when a later penalty 
     assert.deepEqual(colors(d), ['yellow'])
     assert.equal(settlePeriodSanctions(s, null, ctx), null)
   })
+
+test('a prior block keeps the original strike live through an off-ball slide at either end',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { place, launch, xy, xyz } = await import('../sim-qa/support.mjs')
+    const make = await matchFactory(42)
+    for (const team of [0, 1]) for (const saved of [false, true]) {
+      const goalTick = saved ? [85, 86][team] : [42, 39][team]
+      const blockTick = saved ? [35, 37][team] : 33
+      let baseline
+      const cases = [[null], ['penalty'], ['direct']]
+      if (!saved) cases.push(['penalty', 34], ['direct', 34], ['penalty', goalTick, 1.38], ['penalty', goalTick, 1.42])
+      for (const [kind, at = goalTick, gap = 0.65] of cases) {
+        const { s, teams, tick } = make()
+        const sign = s.attack[team]
+        const runner = teams[team].find(p => p.position === 'FW')
+        const marker = teams[1 - team].find(p => p.position === 'DF')
+        const play = (a, b) => team ? tick(b, a) : tick(a, b)
+        s.selected[team] = runner.id
+        s.selected[1 - team] = marker.id
+        s.nextSelected = [...s.selected]
+        place(runner, 35 * sign, 0)
+        if (saved) {
+          place(teams[1 - team][0], 52 * sign, 0)
+          place(marker, team ? -50.7 : 51, team ? -0.5 : -0.35)
+        } else place(marker, 51.5 * sign, 0.3)
+        launch(s, xyz(35.62 * sign, 0.11))
+        play({ action: 'power', held: 0.7, edge: 'release', aim: xy(sign) })
+        while (s.tick < at - 1) tick()
+        if (saved) {
+          assert.deepEqual(s.events.filter(e => e.type === 'save').map(e => [e.kind, e.tick]),
+            [['parry', team ? 33 : 34]])
+        }
+        const block = structuredClone(s.lastTouch)
+        assert.deepEqual([block.kind, block.tick, block.playerId, block.deliberate], ['block', blockTick, marker.id, false])
+        if (kind) {
+          if (kind === 'direct') place(marker, 32 * sign, 5)
+          marker.facing = xy(0, 1)
+          place(teams[team][7], marker.pos.x, marker.pos.z + gap).facing = xy(0, 1)
+          play(null, { action: 'slide', edge: 'press', aim: xy(0, 1) })
+          if (at < goalTick) {
+            assert.equal(s.advantage?.decision.restart.kind, kind)
+            assert.equal(s.advantage.shot, false)
+          }
+        }
+        while (s.tick < goalTick) tick()
+        baseline ??= { ...s.ball.pos }
+        assert.deepEqual(s.ball.pos, baseline)
+        assert.deepEqual(s.lastTouch, block)
+        assert.deepEqual(s.score, team ? [0, 1] : [1, 0])
+        assert.equal(s.restart.kind, 'kickoff')
+        assert.deepEqual(s.events.filter(e => e.type === 'goal').map(e => [e.team, e.playerId]), [[team, undefined]])
+        assert.equal(s.discipline.flight, undefined)
+        tick()
+        // At 1.42 m the slide arrives after the whole ball has crossed.
+        const penalised = kind !== null && gap !== 1.42
+        assert.deepEqual(s.events.filter(e => e.type === 'card').map(e => e.playerId), penalised ? [marker.id] : [])
+        assert.equal(s.stats[1 - team].fouls, Number(penalised))
+        assert.equal(s.stats[1 - team].yellowCards, Number(penalised))
+      }
+    }
+  })
+
+// The shooter can be heading for their own goal. The live path decides the beneficiary.
+function deflectedStrike(shooter = 'B') {
+  const s = match({ tick: 2 })
+  s.lastTouch = { ...touch(shooter, 'power', 0.4), tick: 1 }
+  s.ball = { pos: ball(44), vel: { x: 25, y: 0, z: 0 }, spin: { x: 0, y: 0, z: 0 } }
+  const block = { ...touch('B', 'block', 0.3), deliberate: false, tick: 2 }
+  assert.equal(flightStep(s, [block]), null)
+  return JSON.parse(JSON.stringify(s))
+}
+
+function flightStep(s, touches = [], evidence = []) {
+  const ctx = { dt: 1 / 60, prevLastTouch: s.lastTouch, prevBall: s.ball.pos, touches, evidence }
+  if (touches.length) s.lastTouch = touches.at(-1)
+  return evaluateFouls(s, ctx)
+}
+
+test('chained parries and passive contacts survive JSON recovery without refreshing the shot deadline', () => {
+  for (const shooter of ['A', 'B']) for (const t of [0.399, 0.4, 0.401]) {
+    const s = deflectedStrike(shooter)
+    s.tick = 120
+    const parry = { ...touch('K', 'parry', 0.1), tick: 120 }
+    assert.equal(flightStep(s, [parry, { ...touch('B', 'body', 0.9), deliberate: false, tick: 120 }]), null)
+    const recovered = JSON.parse(JSON.stringify(s))
+    assert.deepEqual(recovered.discipline.flight, { tick: 1, t: 0.4 })
+    recovered.tick++
+    const d = flightStep(recovered, [], [challenge({ t, pos: point(38, 5) })])
+    assert.equal(d.type, t < 0.4 ? 'advantage' : 'restart')
+    assert.equal(recovered.discipline.flight, undefined)
+  }
+})
+
+test('interruption of a masked shot cannot revive it on a later loose ball', () => {
+  for (const mode of ['catch', 'pass', 'dribble', 'controlled', 'held', 'dead', 'settled', 'wide']) {
+    const s = deflectedStrike()
+    s.tick++
+    if (mode === 'controlled') s.possession = 0
+    if (mode === 'held') s.ball.heldBy = 'K'
+    if (mode === 'dead') s.phase = 'stoppage'
+    if (mode === 'settled') finalizeSanctions(s, { type: 'restart', team: 1, t: 0.4 }, {})
+    if (mode === 'wide') s.ball.vel.z = 20
+    const hits = ['catch', 'pass', 'dribble'].includes(mode)
+      ? [{ ...touch(mode === 'catch' ? 'K' : 'A', mode, 0.5), tick: s.tick }] : []
+    assert.equal(flightStep(s, hits), null)
+    if (mode !== 'wide') assert.equal(s.discipline.flight, undefined, mode)
+    s.phase = 'live'
+    s.possession = s.ball.heldBy = null
+    s.tick++
+    const d = flightStep(s, [{ ...touch('B', 'block', 0.1), deliberate: false, tick: s.tick }],
+      [challenge({ pos: point(38, 5) })])
+    assert.equal(d.restart.kind, 'penalty', mode)
+  }
+})
+
+test('a prior parry keeps a penalty pending until a catch, with one sanction on recall', () => {
+  const s = deflectedStrike()
+  s.tick++
+  const parry = { ...touch('K', 'parry', 0.1), tick: s.tick }
+  assert.equal(flightStep(s, [parry]), null)
+  s.tick++
+  const foul = challenge({ pos: point(39, 3), reckless: true })
+  assert.equal(flightStep(s, [], [foul]).type, 'advantage')
+  assert.equal(s.advantage.shot, false)
+  s.tick++
+  const caught = { ...touch('K', 'catch', 0.6), tick: s.tick }
+  s.ball.heldBy = 'K'
+  const d = flightStep(s, [caught])
+  assert.equal(d.reason, 'advantage recalled')
+  assert.equal(d.offenceTick, s.tick - 1)
+  assert.equal(d.t, caught.t)
+  assert.equal(d.restart.kind, 'penalty')
+  assert.deepEqual(d.pos, foul.pos)
+  assert.deepEqual(colors(finalizeSanctions(s, d, {})), ['yellow'])
+  assert.equal(settlePeriodSanctions(s, null, {}), null)
+  assert.equal(s.discipline.flight, undefined)
+})
+
+test('same-tick shot and deflection use only deliberate play before the foul, with real crossing order', () => {
+  for (const at of [0.2, 0.6, 0.9]) {
+    const s = match({ tick: 1 })
+    s.ball.pos = ball(52.4)
+    const power = { ...touch('A', 'power', 0.2), tick: 1 }
+    const block = { ...touch('B', 'block', 0.7), tick: 1, deliberate: false }
+    assert.equal(flightStep(s, [power, block]), null)
+    assert.deepEqual(s.discipline.flight, { tick: 1, t: 0.2 })
+    s.tick++
+    const pass = { ...touch('B', 'pass', at), tick: s.tick }
+    const foul = challenge({ pos: point(39, 3), t: 0.4 })
+    const ctx = { dt: 1 / 60, prevLastTouch: block, prevBall: s.ball.pos,
+      path: [{ t: 0, pos: ball(52.4) }, { t: 1, pos: ball(52.7) }], touches: [pass], evidence: [foul] }
+    s.lastTouch = pass
+    const d = evaluateFouls(s, ctx)
+    // The .7 crossing comes before only the final clearance.
+    assert.equal(d.type, at === 0.9 ? 'advantage' : 'restart')
+    assert.equal(s.discipline.flight, undefined)
+  }
+})

@@ -10,10 +10,12 @@ import { handling, restartDelay } from './handling.mjs'
  * @typedef {{decision:Call, delayed?:Card|null, clearChance?:boolean, advantage?:boolean}} Foul
  * @typedef {{team:Team, playerId?:string, tick:number, t:number, decision:Call, delayed:Card|null, shot:boolean}} Pending
  * @typedef {{t:number} & Pick<State['ball'], 'pos'|'vel'|'heldBy'>} BallSample
+ * @typedef {Pick<Touch, 'tick'|'t'>} StrikeTime
  * @typedef {Context & {prevPossession?:Team|null, ballSampleAt?:number, ballSample?:BallSample,
  *   advantageAtStart?:{pending:Pending, cards:Card[]}}} FoulContext
  * @typedef {object} Memory
  * @property {Card[]} cards
+ * @property {StrikeTime} [flight] Original strike masked by a deflection or save
  * @property {{t:number,cards:Card[]}} [submitted] Deferred cards carried by a candidate until arbitration
  * @property {{kind:string,team:Team,seconds:number}|null} [countdown]
  * @property {{kind:string,team:Team,start:number,preparedTick:number|null,x:number,z:number}|null} [delay]
@@ -149,6 +151,7 @@ export function recallForGoal(state, goal, ctx) {
 
 /** @param {Match} s @param {Context} ctx @param {Memory} m */
 function deadBall(s, ctx, m) {
+  delete m.flight
   if (s.advantage) played(s, m, s.advantage)
   m.control = m.released = null
   // A throw can spend several ticks in flight before crossing the touchline.
@@ -221,16 +224,41 @@ function endsFlight(hit) {
   return hit.kind === 'catch' || (hit.deliberate && !hit.save)
 }
 
-/** @param {State} s @param {Context} ctx @param {Call} decision @param {Touch[]} touches */
-function shotInFlight(s, ctx, decision, touches) {
-  const { team, t } = decision
-  let strike = ctx.prevLastTouch === undefined ? s.lastTouch : ctx.prevLastTouch
+/**
+ * Keep the original clock only while passive touches hide the strike from
+ * lastTouch. A later play can end the flight without preceding this foul.
+ * @param {State} s @param {Context} ctx @param {Memory} m
+ * @param {Touch[]} touches @param {number} cutoff
+ */
+function trackFlight(s, ctx, m, touches, cutoff) {
+  const prev = ctx.prevLastTouch === undefined ? s.lastTouch : ctx.prevLastTouch
+  let strike = prev && prev.tick < s.tick && ctx.prevPossession == null
+    ? endsFlight(prev) ? shotTime(prev) : m.flight
+    : undefined
+  let before = strike
   for (const hit of touches) {
-    if (hit.t >= t) break
-    if (endsFlight(hit)) strike = hit
+    if (!endsFlight(hit)) continue
+    strike = shotTime(hit)
+    if (hit.t < cutoff) before = strike
   }
-  if (!strike?.deliberate || strike.save || !SHOTS.has(strike.kind)) return false
-  if (strike.tick < s.tick && ctx.prevPossession === 1 - team) return false
+  const last = touches.at(-1) ?? prev
+  if (strike && last && !endsFlight(last) && s.phase === 'live' && !s.ball.heldBy &&
+      s.possession === null && (s.tick - strike.tick + 1 - strike.t) * ctx.dt < WINDOW_SECONDS) {
+    m.flight = strike
+  } else delete m.flight
+  return before
+}
+
+/** @param {Touch} hit @returns {StrikeTime|undefined} */
+function shotTime(hit) {
+  if (hit.deliberate && !hit.save && SHOTS.has(hit.kind)) return { tick: hit.tick, t: hit.t }
+}
+
+/** @param {State} s @param {Context} ctx @param {Call} decision @param {Touch[]} touches
+ * @param {StrikeTime|undefined} strike */
+function shotInFlight(s, ctx, decision, touches, strike) {
+  if (!strike) return false
+  const { team, t } = decision
   const age = (s.tick - strike.tick + t - strike.t) * ctx.dt
   if (!(age > 0 && age < WINDOW_SECONDS)) return false
   const interrupted = decision.restart?.kind === 'penalty'
@@ -276,15 +304,15 @@ function threatensGoal(s, ctx, team, until = Infinity) {
 }
 
 /** @param {Match} s @param {Memory} m @param {Foul} foul @param {boolean} shot
- * @param {Context} ctx @param {Touch[]} touches */
-function canContinue(s, m, foul, shot, ctx, touches) {
+ * @param {Context} ctx @param {Touch[]} touches @param {StrikeTime|undefined} strike */
+function canContinue(s, m, foul, shot, ctx, touches, strike) {
   const { decision, advantage, clearChance } = foul
   if (advantage === false) return false
   // Only let a penalty wait for a shot already on its way. Possession, a
   // promising attack or a new strike after the foul cannot replace it.
   const penalty = decision.restart?.kind === 'penalty'
   if ((penalty || (s.possession !== decision.team && !clearChance && !shot)) &&
-      !shotInFlight(s, ctx, decision, touches)) return false
+      !shotInFlight(s, ctx, decision, touches, strike)) return false
   if (!decision.cards.length) return true
   const cards = withDismissals(s, [...m.cards, ...decision.cards])
   if (cards.some(c => c.color === 'red')) {
@@ -374,6 +402,7 @@ export function evaluateFouls(state, ctx) {
   m.delay = null
   const touches = ctx.touches.length > 1 ? [...ctx.touches].sort((a, b) => a.t - b.t) : ctx.touches
   const foul = firstOffence(s, ctx, m, touches)
+  const strike = trackFlight(s, ctx, m, touches, foul?.decision.t ?? 0)
   const pending = s.advantage
   delete ctx.advantageAtStart
   if (pending) {
@@ -423,7 +452,7 @@ export function evaluateFouls(state, ctx) {
   const { team, playerId, reason, t } = decision
   const shot = decision.restart?.kind !== 'penalty' &&
     touches.some(touch => touch.team === team && touch.t >= t && SHOTS.has(touch.kind))
-  if (!canContinue(s, m, foul, shot, ctx, touches)) return stop(s, m, decision)
+  if (!canContinue(s, m, foul, shot, ctx, touches, strike)) return stop(s, m, decision)
   s.advantage = { team, playerId, tick: s.tick, t, decision, delayed: delayed ?? null, shot }
   return { type: 'advantage', team, playerId, reason, t, cards: [] }
 }
@@ -459,6 +488,7 @@ export function settlePeriodSanctions(state, ruling, ctx) {
   const s = /** @type {Match} */ (state)
   const m = s.discipline
   if (!m) return ruling
+  delete m.flight
   const until = ruling && resolvesPlay(ruling, true) ? ruling.t ?? 1 : 1
   if (m.submitted && until < m.submitted.t - 1e-12) m.cards.push(...m.submitted.cards)
   delete m.submitted

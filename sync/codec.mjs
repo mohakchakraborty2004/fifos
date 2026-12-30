@@ -8,11 +8,15 @@ function publicValue(key, value) {
   return /(?:token|secret|password|credential)s?$/i.test(key) ? undefined : value
 }
 
-// Project both baselines before diffing. A private edit alone must not
-// trigger a replacement or disclose the taker's intent to either seat.
-/** @param {State & {lifecycle?:Record<string,unknown>}} state */
+// Project both baselines before diffing so private edits alone cannot
+// trigger replacements. Keep the public countdown and sanctions intact.
+/** @param {State & {lifecycle?:Record<string,unknown>,discipline?:Record<string,unknown>}} state */
 function publicState(state) {
   let view = state
+  if (state.discipline && Object.hasOwn(state.discipline, 'flight')) {
+    const { flight, ...discipline } = state.discipline
+    view = { ...view, discipline }
+  }
   if (state.lifecycle && Object.hasOwn(state.lifecycle, 'pendingPenalty')) {
     const { pendingPenalty, ...lifecycle } = state.lifecycle
     view = { ...view, lifecycle }

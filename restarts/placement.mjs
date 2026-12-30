@@ -252,9 +252,12 @@ export function arrange(s,r,sign,players=s.players) {
   const defendingKeeper = free && r.wall?.length ? effectiveKeeper(s,team === 0 ? 1 : 0) : undefined
   const flag = {x:52.5*sign,z:side(pos.z)*34}
   const waitingKeeper = s.phase === 'shootout' ? effectiveKeeper(s,team)?.id : undefined
+  const keeperDrop = isAreaDrop(r)
   let seat = 0
   for (const p of players) {
-    if (!available(s,p)) continue
+    // An injured stand-in can still block the ball. Keep everyone on the
+    // pitch except the new nominee four metres away until the drop lands.
+    if (keeperDrop ? p.red : !available(s,p)) continue
     const opponent = p.team !== team
     if (p.id === r.takerId) {
       let spot = {x:pos.x-sign*0.52,z:pos.z}

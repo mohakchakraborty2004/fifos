@@ -599,6 +599,75 @@ test('official statistics count each confirmed action once through JSON replay a
   assert.ok(rematch.stats.every(side => Object.values(side).every(v => v === 0)))
 })
 
+test('a player-first attempt counts at body contact without admitting the later ball touch', () => {
+  const cases = /** @type {const} */ ([
+    ['tackle', 0.4290057142857136, 0.4448997511683556],
+    ['slide', 0.5373280000000021, 0.5677633904632656]
+  ])
+  for (const [kind, playerT, ballT] of cases) for (const team of /** @type {const} */ ([0, 1])) {
+    const other = team === 0 ? 1 : 0
+    for (const t of [playerT - 0.01, playerT, (playerT + ballT) / 2, ballT, ballT + 0.01]) {
+      const s = fixture()
+      take(s)
+      const tick = ++s.tick
+      const ball = { team, kind, playerId: ids[team] + 1, t: ballT, tick, pos: s.ball.pos,
+        deliberate: true, save: false }
+      const challenge = { ...ball, type: 'challenge', outcome: 'playerFirst', ballFirst: false,
+        t: playerT, playerT, ballT, victimId: ids[other] + 1 }
+      const pass = /** @type {const} */ ({ ...ball, kind: 'pass', team: other, playerId: challenge.victimId, t: 0.15 })
+      const ctx = { ...context(s), tick, clubs: [], rng: () => 0, commands: {}, contacts: [],
+        touches: [pass, ball], evidence: [challenge, { ...challenge }], prevBall: s.ball.pos, path: [] }
+      ctx.emit('kick', pass)
+      ctx.emit('tackle', ball)
+      const raw = structuredClone(s.events)
+      const expected = structuredClone(s.stats)
+      Object.assign(expected[team], { tackles: Number(t >= playerT), fouls: 1 })
+      Object.assign(expected[other], { passes: 1 })
+      const decision = /** @type {const} */ ({ type: 'restart', team: other, t, reason: 'careless challenge',
+        restart: { kind: 'direct', team: other, pos: { x: 0.063, z: 0 } } })
+      stepMatch(s, decision, ctx)
+      stepMatch(s, decision, ctx)
+      assert.deepEqual(s.stats, expected)
+      assert.deepEqual(s.events.slice(0, 2), raw)
+      assert.equal(s.events.length, 3)
+      assert.equal(s.events[2].type, 'whistle')
+      assert.equal(ball.t, ballT)
+    }
+  }
+})
+
+test('only a matching late tackle event can add an attempt, never a second one or a late save', () => {
+  const challenge = { type: 'challenge', kind: 'tackle', outcome: 'playerFirst', team: 1,
+    playerId: 'VGR1', victimId: 'CBA1', ballFirst: false, playerT: 0.3, t: 0.3, ballT: 0.6 }
+  // Evidence override, corresponding event (or none), expected attempts.
+  const cases = /** @type {const} */ ([
+    [{}, {}, 1], [{}, null, 0], [{}, { tick: 0 }, 0], [{}, { type: 'touch' }, 0],
+    [{}, { outcome: 'miss' }, 0], [{ team: 0 }, {}, 0], [{ playerId: 'VGR2' }, {}, 0],
+    [{ kind: 'slide' }, {}, 0], [{ ballT: 0.61 }, {}, 0], [{ type: 'pressure' }, {}, 0],
+    [{ ballFirst: true }, {}, 0], [{ outcome: 'followThrough' }, {}, 0],
+    [{ playerT: null }, {}, 0], [{ ballT: null }, {}, 0]
+  ])
+  for (const [change, event, tackles] of cases) for (const counted of [false, true]) {
+    const s = fixture()
+    take(s)
+    const tick = ++s.tick
+    const ball = /** @type {const} */ ({ team: 1, playerId: 'VGR1', kind: 'tackle', tick, t: 0.6,
+      pos: s.ball.pos, deliberate: true, save: false })
+    const ctx = { ...context(s), tick, clubs: [], rng: () => 0, commands: {}, contacts: [],
+      touches: [ball], evidence: [{ ...challenge, ...change }], prevBall: s.ball.pos, path: [] }
+    if (event) ctx.emit('tackle', { ...ball, ...event })
+    ctx.emit('kick', { team: 0, playerId: 'CBA1', kind: 'shot', t: 0.1 })
+    if (counted) ctx.emit('tackle', { ...ball, t: 0.3, outcome: 'playerFirst' })
+    ctx.emit('save', { team: 1, playerId: 'VGR0', kind: 'save', t: 0.7 })
+    const expected = structuredClone(s.stats)
+    Object.assign(expected[0], { goals: 1, shots: 1, shotsOnTarget: 1 })
+    Object.assign(expected[1], { tackles: counted ? 1 : tackles })
+    stepMatch(s, { type: 'goal', team: 0, reason: 'crossed', t: 0.5 }, ctx)
+    assert.deepEqual(s.stats, expected)
+    assert.deepEqual(s.score, [1, 0])
+  }
+})
+
 test('current-tick events survive rolling log eviction, stale touches and unconfirmed inputs do not count', () => {
   const s = fixture()
   take(s)

@@ -11,7 +11,7 @@ import { planAI } from '../tactics/index.mjs'
 import { planKeepers, keeperContacts } from '../keeper/index.mjs'
 import { movePlayer } from '../movement/index.mjs'
 import { planStrikes } from '../strike/index.mjs'
-import { planDuels } from '../duels/index.mjs'
+import { planDuels, confirmDuels } from '../duels/index.mjs'
 import { planTouches, updatePossession } from '../dribble/index.mjs'
 import { stepBall } from '../ball/index.mjs'
 import { evaluateOffside } from '../offside/index.mjs'
@@ -138,6 +138,7 @@ function play(s, inputs, connected, carry, ctx, authoritativeHeld=false) {
   const expiry = advantageExpiry(s,ctx)
   if (expiry !== undefined) ctx.ballSampleAt = expiry
   stepBall(s,ctx)
+  if (s.phase === 'live') confirmDuels(s,ctx)
   confirmRestart(s,ctx)
   trackPenalty(s,ctx)
   updatePossession(s,ctx)

@@ -1859,6 +1859,88 @@ test('Q still selects a receiver and requests a run on non-penalty kicks and thr
   }
 })
 
+for (const team of /** @type {const} */ ([0,1])) {
+  const sign = team ? -1 : 1
+  const aim = {x:0,z:-sign}
+  function ownFreeKick() {
+    /** @type {State} */
+    const s = freeKick(team,'direct',false)
+    const [keeper,defender,taker] = s.players.filter(p=>p.team===team)
+    const r = /** @type {PendingRestart} */ (s.restart)
+    r.pos = {x:-50*sign,z:7*sign}
+    defender.pos = {x:-50*sign,z:0}
+    taker.pos = {x:-49*sign,z:6*sign}
+    return {s,r,keeper,defender,taker}
+  }
+
+  /** @param {State} s */
+  function requestRun(s) {
+    const q = command(s,team,{action:'run',edge:'press',aim})
+    step(s,team ? [null,q] : [q,null])
+    return /** @type {PendingRestart} */ (s.restart).run
+  }
+
+  test('Q on team '+team+' bypasses the acting keeper for an outfield receiver',()=>{
+    const {s,r,keeper,defender,taker} = ownFreeKick()
+    keeper.red = true
+    const goal = {...defender.pos}
+    const run = requestRun(s)
+    assert.equal(r.takerId,taker.id)
+    assert.equal(effectiveKeeper(s,team)?.id,defender.id)
+    const runner = s.players.find(p=>p.id===run?.playerId)
+    if (!runner) throw new Error('missing receiver')
+    assert.ok(runner.team===team && runner!==taker && runner!==defender && !runner.red)
+    assert.equal(s.nextSelected[team],runner.id)
+    const start = runner.pos.z
+    while (s.tick<90) step(s)
+    assert.deepEqual(defender.pos,goal)
+    assert.ok((runner.pos.z-start)*aim.z>1)
+  })
+
+  test('Q on team '+team+' does nothing without an outfield receiver',()=>{
+    const {s,r,keeper,defender,taker} = ownFreeKick()
+    keeper.red = true
+    s.players = [keeper,defender,taker]
+    const ctx = Object.assign(frame(s),{tick:s.tick})
+    input(s,ctx,'run',{edge:'press',aim})
+    const preview = s.nextSelected[team]
+    executeRestart(s,ctx)
+    assert.equal(r.run,undefined)
+    assert.equal(s.nextSelected[team],preview)
+    assert.deepEqual(frame(s).commands,{})
+  })
+
+  test('team '+team+' cancels a restored run on keeper promotion and permits a fresh run after relief',()=>{
+    const {s,r,keeper,defender,taker} = ownFreeKick()
+    assert.equal(requestRun(s)?.playerId,defender.id)
+    assert.equal(effectiveKeeper(s,team)?.id,keeper.id)
+    keeper.red = true
+    const restored = copy(s)
+    const ctx = frame(restored)
+    assert.equal(restored.restart.run,undefined)
+    assert.ok(!Object.hasOwn(ctx.commands,defender.id))
+    const goal = {...defender.pos}
+    step(s)
+    assert.equal(r.run,undefined)
+    assert.deepEqual(defender.pos,goal)
+    assert.notEqual(s.nextSelected[team],defender.id)
+
+    const outId = team ? 'VGR-ves' : 'CBA-orl'
+    const inId = team ? 'VGR-cor' : 'CBA-nor'
+    const outgoing = s.players.find(p=>p.id===outId)
+    if (!outgoing) throw new Error('missing outfielder')
+    outgoing.pos = {x:-49*sign,z:-5*sign}
+    const result = message(s,team,{v:1,type:'tactics',matchId:s.matchId,seq:1,outId,inId})
+    assert.ok(typeof result==='object' && result.ok)
+    assert.equal(effectiveKeeper(s,team)?.id,inId)
+    step(s)
+    assert.equal(r.run,undefined)
+    assert.equal(requestRun(s)?.playerId,defender.id)
+    assert.equal(r.takerId,taker.id)
+    assert.deepEqual(effectiveKeeper(s,team)?.pos,goal)
+  })
+}
+
 test('an emergency keeper stays identifiable through shootout release and a retake',()=>{
   for (const team of [0,1]) {
     const s = tiedAfterExtraTime()

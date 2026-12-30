@@ -3424,3 +3424,159 @@ for (const team of /** @type {const} */ ([0,1])) {
     })
   }
 }
+
+
+async function challengeLane(/** @type {Team} */ team) {
+  const {s,teams}=(await matchFactory(42))()
+  const other=1-team
+  const runner=teams[team].find(p=>p.position==='FW')
+  const marker=teams[other].find(p=>p.position==='DF')
+  if (!runner || !marker) throw Error('Missing duel participants')
+  s.selected[team]=runner.id
+  s.selected[other]=marker.id
+  s.nextSelected=[...s.selected]
+  s.possession=team
+  return {s,runner,marker,other,sign:s.attack[team]}
+}
+
+for (const team of /** @type {const} */ ([0,1])) {
+  for (const [action,gap,offset,charge,result] of /** @type {const} */ ([
+    ['tackle',.95,.5,30,'diverted'],['tackle',1.05,.5,30,'out of reach'],['tackle',.95,.5,0,'won'],
+    ['tackle',.95,.12,30,'player only'],['tackle',.95,.12,0,'ball then player'],
+    ['tackle',.95,.102,0,'player then ball'],['slide',1.29,.102,0,'player then ball']
+  ])) {
+    test('seat '+team+' counts one '+action+' attempt after a pass — '+result,
+      /** @param {object} t */ async t=>{
+        const {s,runner,marker,other,sign}=await challengeLane(team)
+        const boot=result==='won' || result==='ball then player' || result==='player then ball'
+        const foul=result==='player only' || result==='player then ball'
+        place(runner,-offset*sign,0)
+        place(marker,gap*sign,0)
+        const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+        // At .95 m the boot can reach a tap, but the charged pass escapes
+        // after planning. At 1.05 m the planner already expects a miss.
+        const pass={action:'pass',aim:xy(0,1)}
+        for (let age=0;age<charge;age++) {
+          host.input(team,command(s,team,{...pass,edge:age?'hold':'press',held:age/60}))
+          advance(age+1)
+        }
+        host.input(team,command(s,team,{...pass,edge:'release',held:charge/60}))
+        host.input(other,command(s,other,{action,edge:'press'}))
+        advance(charge+1)
+        const kick=s.events.find(e=>e.type==='kick')
+        assert.equal(kick?.t,.15)
+        assert.equal(marker.recovery,action==='slide' ? .95 : boot || foul ? .32 : .48)
+        // Physics retains a late touch at its actual fraction. Only the
+        // earlier attempt can count when player contact stops play first.
+        assert.equal(s.lastTouch?.playerId,boot?marker.id:runner.id)
+        assert.equal(s.lastTouch?.kind,boot?action:'pass')
+        const attempts=s.events.filter(e=>e.type==='tackle')
+        assert.equal(attempts.length,1)
+        const [attempt]=attempts
+        assert.equal(attempt.playerId,marker.id)
+        assert.equal(attempt.kind,action)
+        if (foul) {
+          assert.equal(s.phase,'stoppage')
+          assert.equal(s.restart?.kind,'direct')
+          assert.equal(s.restart?.team,team)
+          assert.deepEqual(s.events.map(e=>e.type),['kick','tackle','whistle'])
+        } else assert.equal(s.phase,'live')
+        assert.equal(attempt.outcome,boot ? undefined : foul ? 'playerFirst' : 'miss')
+        assert.ok(Number(attempt.t)>Number(kick?.t))
+        if (boot) assert.equal(attempt.t,s.lastTouch?.t)
+        else if (foul) assert.ok(Math.abs(Number(attempt.t)-(team ? .558297 : .583291))<1e-6)
+        else assert.equal(attempt.t,1)
+        if (result==='player then ball') {
+          // Original body and ball fractions from the same unaltered sweeps.
+          const [whistle,touch]=action==='slide'
+            ? [[.537328,.567763],[.512056,.536890]][team]
+            : [[.429006,.444900],[.404011,.414766]][team]
+          assert.ok(Number(attempt.t)>whistle)
+          assert.ok(Math.abs(Number(attempt.t)-touch)<1e-6)
+        }
+        for (const seat of [0,1]) host.restore(seat)
+        for (const {state} of views) {
+          assert.equal(state.stats[other].tackles,1)
+          assert.deepEqual(state.lastTouch,s.lastTouch)
+        }
+        advance(charge+6)
+        for (const {state,events} of views) {
+          assert.equal(state.stats[other].tackles,1)
+          assert.equal(state.stats[other].fouls,Number(foul))
+          assert.equal(state.stats[team].passes,1)
+          assert.deepEqual(state.restart,s.restart)
+          assert.deepEqual(events.filter(e=>e.type==='tackle'),attempts)
+          assert.deepEqual(state.events.filter(e=>e.type==='tackle'),attempts)
+        }
+      })
+  }
+
+  test('seat '+team+' goal precedes both player and ball contact in the challenge',
+    /** @param {object} t */ async t=>{
+      const {s,runner,marker,other,sign}=await challengeLane(team)
+      const x=52.58*sign
+      // Rotate the player-first tap onto the line. The whole ball crosses
+      // before either contact, so neither the attempt nor a foul counts.
+      place(runner,x,-.102).facing=xy(0,1)
+      place(marker,x,.95).facing=xy(0,-1)
+      launch(s,xyz(x,.11))
+      const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+      host.input(team,command(s,team,{action:'pass',edge:'release',aim:xy(sign)}))
+      host.input(other,command(s,other,{action:'tackle',edge:'press',aim:xy(0,-1)}))
+      advance(1)
+      assert.equal(s.phase,'goal')
+      assert.equal(s.score[team],1)
+      assert.equal(s.lastTouch?.kind,'tackle')
+      const attempts=s.events.filter(e=>e.type==='tackle')
+      assert.equal(attempts.length,1)
+      for (const seat of [0,1]) {
+        host.restore(seat)
+        const {state,replay}=views[seat]
+        assert.equal(state.stats[other].tackles,0)
+        assert.equal(state.stats[other].fouls,0)
+        assert.equal(replay.sample(0)?.tick,0)
+        const clip=replay.sample(50)
+        assert.deepEqual(clip?.score,s.score)
+        assert.deepEqual(clip?.stats,state.stats)
+        assert.deepEqual(clip?.events.filter(e=>e.type==='tackle'),attempts)
+      }
+    })
+
+  for (const mode of ['dismissed','promoted','outfield']) {
+    test('seat '+team+' restart run with receiver '+mode,/** @param {object} t */ t=>{
+      const s=/** @type {import('../restarts/index.mjs').State} */ (create({
+        matchId:'runner',clubs:['CBA','VGR'],seed:42,settings:{},room:null,lineups:null
+      }))
+      const [keeper,runner,taker]=s.players.filter(p=>p.team===team)
+      const x=-50*s.attack[team]
+      keeper.red=mode==='dismissed'
+      place(runner,x,0)
+      place(taker,x+s.attack[team],6)
+      s.phase='restart'
+      s.restart={kind:'direct',team,pos:xy(x,7)}
+      const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+      host.input(team,command(s,team,{action:'run',edge:'press',aim:xy(0,-1)}))
+      advance(1)
+      assert.equal(s.restart.takerId,taker.id)
+      const target=s.restart.run?.playerId
+      assert.ok(target && target!==taker.id && target!==keeper.id)
+      assert.equal(s.nextSelected[team],target)
+      assert.equal(target===runner.id,mode!=='dismissed')
+      // The order was valid when issued, but the role can change before movement.
+      if (mode==='promoted') keeper.red=true
+      advance(2)
+      if (mode==='promoted') assert.equal(s.restart.run,undefined)
+      for (const seat of [0,1]) host.restore(seat)
+      for (const {state} of views) assert.deepEqual(state.restart,s.restart)
+      advance(90)
+      for (const state of [s,...views.map(v=>v.state)]) {
+        assert.equal(state.selected[team],taker.id)
+        assert.equal(effectiveKeeper(state,team)?.id,mode==='outfield'?keeper.id:runner.id)
+        const player=state.players.find(p=>p.id===runner.id)
+        if (!player) throw Error('Missing receiver')
+        if (mode==='outfield') assert.ok(player.pos.z < -7)
+        else assert.deepEqual(player.pos,xy(x,0))
+      }
+    })
+  }
+}

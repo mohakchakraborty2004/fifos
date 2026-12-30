@@ -60,7 +60,27 @@ export function recordStats(s, decision, ctx) {
 
   const goal = decision?.type === 'goal'
   const until = goal || restart ? decision.t ?? 1 : 1
-  for (const play of confirmed(s, ctx, until)) recordPlay(s, play)
+  const plays = confirmed(s, ctx, until)
+  for (const play of plays) recordPlay(s, play)
+
+  // C05 can confirm body contact in play while B02's only event is a later
+  // ball touch. Count the attempt alone, leaving the touch outside play.
+  if (until < 1) {
+    const counted = plays.slice()
+    /** @type {import('../contracts/index.mjs').Event[]} */
+    const events = s.events
+    for (const e of ctx.evidence ?? []) {
+      if (e.type !== 'challenge' || e.outcome !== 'playerFirst' || e.ballFirst !== false ||
+          (e.kind !== 'tackle' && e.kind !== 'slide') || (e.team !== 0 && e.team !== 1) ||
+          !e.playerId || e.t !== e.playerT || !Number.isFinite(e.playerT) ||
+          e.playerT < 0 || e.playerT > until || !(e.ballT > until && e.ballT <= 1)) continue
+      if (counted.some(p => p.playerId === e.playerId && p.team === e.team && p.kind === e.kind)) continue
+      if (!events.some(p => p.tick === s.tick && p.type === 'tackle' && !p.outcome &&
+          p.playerId === e.playerId && p.team === e.team && p.kind === e.kind && p.t === e.ballT)) continue
+      s.stats[e.team].tackles++
+      counted.push(e)
+    }
+  }
 
   if (s.possession === 0 || s.possession === 1) {
     s.stats[s.possession].possessionTicks++

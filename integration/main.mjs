@@ -280,13 +280,18 @@ function openPanel(open) {
   open()
 }
 
+/** @param {import('../contracts/index.mjs').State} state */
+function confirmInputContext(state) {
+  const side = state.restart?.team ?? state.possession ?? state.lastTouch?.team
+  if (side != null) attacking = side === seat
+  input?.confirmContext(attacking)
+}
+
 function confirm(state) {
   latest = state
   if (state.phase === 'fulltime') opponentGrace = null
   if (state.phase === 'fulltime' && (noticeCode === 'NOT_PLAYING' || noticeCode === 'LOW_HAZE')) notice('')
-  const side = state.restart?.team ?? state.possession ?? state.lastTouch?.team
-  if (side != null) attacking = side === seat
-  input?.confirmContext(attacking)
+  confirmInputContext(state)
   replay.record(state)
   playSound(state)
   editor?.update(state)
@@ -449,7 +454,9 @@ function step() {
   // consumes one command per simulation tick for the entire match.
   command.seq = command.tick
   const next = local.step(command)
+  // Local possession can change between replay and audio samples.
   if (next.tick % 3 === 0 || next.phase === 'fulltime') confirm(next)
+  else confirmInputContext(next)
 }
 
 // One sample per real time slot, triggered by a key transition or timer wakeup.

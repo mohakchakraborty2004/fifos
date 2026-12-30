@@ -1326,15 +1326,18 @@ test('trusted KeyL after a confirmed turnover starts the new action before the n
     .map(c=>[c.action,c.edge]),from)
   // Sprint straight ahead on the Overhead drill. The block at the first
   // turnover and the dribble at the second give both directions of the flip.
-  for (const [tick,team,action] of [[69,1,'slide'],[90,0,'cross']]) {
+  for (const [tick,team,action] of [[69,1,'slide'],[88,0,'cross'],[89,0,'cross'],[90,0,'cross']]) {
     for (const windup of [false,true]) {
       await button(page,'Reset').click()
       await page.locator('#field:focus').waitFor()
       await page.keyboard.down('KeyD')
       await page.keyboard.down('ShiftLeft')
-      await advance(tick-1)
+      // Start any held action before the turnover, even when the fresh
+      // tap comes one or two steps later at the next replay sample.
+      const turnover = team ? 69 : 88
+      await advance(turnover-1)
       if (windup) await page.keyboard.down('KeyL')
-      await advance(1)
+      await advance(tick-turnover+1)
       assert.deepEqual(await page.evaluate(()=>[window.state.tick,
         window.state.possession ?? window.state.lastTouch?.team]),[tick,team])
       if (windup) await page.keyboard.up('KeyL')
@@ -1343,7 +1346,7 @@ test('trusted KeyL after a confirmed turnover starts the new action before the n
       await page.keyboard.up('KeyD')
       await page.keyboard.up('ShiftLeft')
       const previous = team ? 'cross' : 'slide'
-      assert.deepEqual(await edges(tick),[
+      assert.deepEqual(await edges(turnover),[
         ...(windup ? [[previous,'press'],['cancel','press']] : []),
         [action,'press'],[action,'release']
       ])

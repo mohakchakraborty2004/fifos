@@ -166,6 +166,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {number} tick Authoritative simulation tick
  * @property {{tick:number}|null} [pendingPenalty] Private origin of an unresolved non-shootout penalty
  * @property {boolean} [penaltyExtended] B12 projected extension on this tick, before the referee rules
+ * @property {Team} [advantageFoulTeam] Offending team for an advantage awarded and scored on this tick
  * @property {boolean} [disciplineEnabled]
  * @property {(s:State,seat:Team,outId:string,inId:string,ctx:Context)=>{ok:boolean,reason?:string}} [substitute]
  * @property {number} dt

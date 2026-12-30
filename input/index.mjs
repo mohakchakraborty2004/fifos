@@ -2,9 +2,10 @@
 /** @typedef {import('../contracts/index.mjs').Command} Command */
 /** @typedef {Command['action']} Action */
 /** @typedef {string|number} Code */
+/** @typedef {{right:number,up:number,diagonal:boolean}} ScreenAim */
 /**
  * @typedef {{code:Code, overlap:number, held:number, start?:number, end?:number,
- *   sentHold?:boolean, resumed?:boolean, finesse:boolean, lob:boolean, aerial:boolean}} Tap
+ *   sentHold?:boolean, resumed?:boolean, releaseAim?:ScreenAim, finesse:boolean, lob:boolean, aerial:boolean}} Tap
  */
 /** @typedef {{key:string,button?:number,axis?:number}} Binding */
 
@@ -135,11 +136,15 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
 
   /** @param {string} name @param {Code} code */
   const matches = (name, code) => controls[name].key === code || controls[name].button === code
-  /** @param {string} name */
-  function pressed(name) {
+  /** @param {GamepadButton|undefined} button */
+  const buttonDown = button => !!button && (button.pressed || button.value >= 0.5)
+
+  /** @param {string} name @param {readonly GamepadButton[]} [buttons] */
+  function pressed(name, buttons) {
     const { key, button } = controls[name]
-    return (down.has(key) && down.get(key) !== 'blocked') ||
-      (button !== undefined && down.has(button) && down.get(button) !== 'blocked')
+    if (down.has(key) && down.get(key) !== 'blocked') return true
+    if (button === undefined || down.get(button) === 'blocked') return false
+    return buttons ? !padInterrupted && buttonDown(buttons[button]) : down.has(button)
   }
 
   /** @param {Code} code */
@@ -189,6 +194,11 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
         cancelling = true
       }
       if (tap.start !== undefined && end !== undefined && end >= tap.start) tap.end = end
+      // Direction keys can change before the next poll, even for several
+      // completed taps. Keep neutral as an explicit choice on this tap.
+      if (typeof code === 'string' && (tap === active?.tap || pending.includes(tap))) {
+        tap.releaseAim = directions(readPad()).aim
+      }
     }
     down.delete(code)
   }
@@ -362,28 +372,31 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
   const listeners = /** @type {[string, EventListener][]} */ (Object.entries(handlers))
   for (const [type, handler] of listeners) target?.addEventListener(type, handler)
 
-  /** @param {boolean} muted @param {number} [now] */
-  function pollPad(muted, now) {
+  // A keyboard up can read a mixed stick direction without consuming pad edges.
+  function readPad() {
     const nav = target?.navigator ?? globalThis.navigator
-    let pad
     try {
-      pad = Array.from(nav?.getGamepads?.() ?? []).find(p => p && p.connected !== false)
+      return Array.from(nav?.getGamepads?.() ?? []).find(p => p && p.connected !== false)
     } catch (error) {
       if (!(error instanceof Error) || error.name !== 'SecurityError') throw error
     }
+  }
+
+  /** @param {boolean} muted @param {number} [now] */
+  function pollPad(muted, now) {
+    const pad = readPad()
     const id = pad ? `${pad.index}:${pad.id}` : ''
     if (padId && padId !== id) disconnectPad()
     padId = id
     const buttons = pad?.buttons ?? []
     for (const code of down.keys()) {
       if (typeof code !== 'number') continue
-      const b = buttons[code]
-      if (!b?.pressed && !(b?.value >= 0.5)) release(code, now)
+      if (!buttonDown(buttons[code])) release(code, now)
     }
     // Read modifiers before face buttons even when both change on this tick.
     const fresh = []
     for (let i = 0; i < buttons.length; i++) {
-      if (!down.has(i) && (buttons[i]?.pressed || buttons[i]?.value >= 0.5)) {
+      if (!down.has(i) && buttonDown(buttons[i])) {
         down.set(i, null)
         fresh.push(i)
       }
@@ -393,12 +406,12 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
       else press(code, now)
     }
     if (pad) padInterrupted = false
-    return pad?.axes ?? []
+    return pad
   }
 
   /**
    * @param {boolean} attacking @param {number} dt @param {number} [now]
-   * @returns {Pick<Command, 'action'|'edge'|'held'>}
+   * @returns {Pick<Command, 'action'|'edge'|'held'> & {releaseAim?:ScreenAim}}
    */
   function actionEdge(attacking, dt, now) {
     if (suspended) return { action: 'none', edge: 'hold', held: 0 }
@@ -446,7 +459,44 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
       }
     }
     tap.held = Math.min(60, measured ?? (edge === 'release' ? tap.held : tap.held + dt))
-    return { action, edge, held: tap.held }
+    const releaseAim = edge === 'release' && attacking && action !== 'run' ? tap.releaseAim : undefined
+    return { action, edge, held: tap.held, releaseAim }
+  }
+
+  /** @param {Gamepad|null|undefined} pad @param {boolean} [muted] */
+  function directions(pad, muted = false) {
+    const axes = pad?.axes ?? []
+    const buttons = pad?.buttons ?? []
+    /** @param {string} name */
+    function analog(name) {
+      const { axis } = controls[name]
+      if (!axis) return 0
+      const value = (axes[Math.abs(axis) - 1] ?? 0) * Math.sign(axis)
+      return Math.max(0, value)
+    }
+
+    /** @param {string} name */
+    function amount(name) {
+      if (muted) return 0
+      return pressed(name, buttons) ? 1 : analog(name)
+    }
+
+    /** @param {string} east @param {string} west @param {string} north @param {string} south */
+    function digitalDiagonal(east, west, north, south) {
+      return pressed(east, buttons) !== pressed(west, buttons) &&
+        pressed(north, buttons) !== pressed(south, buttons) &&
+        Math.hypot(analog(east) - analog(west), analog(north) - analog(south)) <= deadZone
+    }
+
+    const right = amount('right') - amount('left')
+    const up = amount('forward') - amount('backward')
+    const aimX = amount('aimRight') - amount('aimLeft')
+    const aimY = amount('aimUp') - amount('aimDown')
+    const explicit = Math.hypot(aimX, aimY) > deadZone
+    const aim = explicit
+      ? { right: aimX, up: aimY, diagonal: digitalDiagonal('aimRight', 'aimLeft', 'aimUp', 'aimDown') }
+      : { right, up, diagonal: digitalDiagonal('right', 'left', 'forward', 'backward') }
+    return { right, up, aim }
   }
 
   /**
@@ -459,7 +509,7 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     const inactive = disposed || blurred || !!target?.document?.hidden || editing(target?.document?.activeElement)
     const muted = inactive || suspended
     const now = target?.performance?.now()
-    const axes = disposed ? [] : pollPad(muted, now)
+    const pad = disposed ? undefined : pollPad(muted, now)
     // Invalidate queued presses BEFORE resolving their contextual meaning.
     // Keep down identities until physical release, including on a second flip.
     if (inactive || (context !== undefined && context !== attacking)) cancel()
@@ -471,47 +521,22 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     context = attacking
     firstContextPoll = false
 
-    /** @param {string} name */
-    function analog(name) {
-      const { axis } = controls[name]
-      if (!axis) return 0
-      const value = (axes[Math.abs(axis) - 1] ?? 0) * Math.sign(axis)
-      return Math.max(0, value)
-    }
-
-    /** @param {string} name */
-    function amount(name) {
-      if (muted) return 0
-      return pressed(name) ? 1 : analog(name)
-    }
-
-    /** @param {string} east @param {string} west @param {string} north @param {string} south */
-    function digitalDiagonal(east, west, north, south) {
-      return pressed(east) !== pressed(west) && pressed(north) !== pressed(south) &&
-        Math.hypot(analog(east) - analog(west), analog(north) - analog(south)) <= deadZone
-    }
-
-    const right = amount('right') - amount('left')
-    const up = amount('forward') - amount('backward')
-    const aimX = amount('aimRight') - amount('aimLeft')
-    const aimY = amount('aimUp') - amount('aimDown')
-    const explicit = Math.hypot(aimX, aimY) > deadZone
-    const aim = explicit ? world(aimX, aimY, forward, true) : world(right, up, forward, true)
+    const { right, up, aim: live } = directions(pad, muted)
+    const { action, edge, held, releaseAim } = actionEdge(attacking, dt, now)
+    const source = releaseAim ?? live
+    const aim = world(source.right, source.up, forward, true)
     // Penalties use world Z for placement. Keep the camera-relative quadrant,
     // but give both digital diagonals the same 45° width regardless of yaw.
     // Movement remains camera-relative, including its contribution to curl.
-    if (penaltyTaker && attacking && aim.x && aim.z && (explicit
-      ? digitalDiagonal('aimRight', 'aimLeft', 'aimUp', 'aimDown')
-      : digitalDiagonal('right', 'left', 'forward', 'backward'))) {
+    if (penaltyTaker && attacking && aim.x && aim.z && source.diagonal) {
       aim.x = Math.sign(aim.x) * Math.SQRT1_2
       aim.z = Math.sign(aim.z) * Math.SQRT1_2
     }
     return {
       tick, seq: ++seq, matchId,
       move: world(right, up, forward, false),
-      aim,
-      ...actionEdge(attacking, dt, now),
-      sprint: !!amount('sprint'), shield: !!amount('shield'), assist: 0.5,
+      aim, action, edge, held,
+      sprint: !muted && pressed('sprint'), shield: !muted && pressed('shield'), assist: 0.5,
     }
   }
 

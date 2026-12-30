@@ -27,6 +27,19 @@ const graceMs = 45000
 const phases = ['waiting','setup','lobby','loading','countdown','live','playing','paused','forfeit','fulltime','finished','results']
 
 /**
+ * @typedef {0|1} SeatIndex
+ * @typedef {{connected:boolean,ready:boolean,nickname:string,clubId:string|null,loaded:boolean,
+ *   swap?:boolean,rematch?:boolean,lineup?:{formation:string}}} LobbySeat
+ * @typedef {{code:string,phase:string,matchId?:string,hostSeat?:SeatIndex,paired?:boolean,
+ *   seats:[LobbySeat|null,LobbySeat|null],settings:typeof defaults,startsAt?:number,countdown?:number}} LobbyRoom
+ * @typedef {{phase?:string,connection?:string,message?:string,startsAt?:number,countdown?:number,
+ *   score?:number[]} & ({type:'disconnect',seat:SeatIndex,until:number,serverTime:number} |
+ *   {type?:never,until?:number,serverTime?:number})} LobbyStatus
+ * @typedef {{room?:LobbyRoom|null,seat?:SeatIndex|null,status?:string|LobbyStatus,
+ *   ping?:number|null,error?:object|string|null}} LobbyPatch
+ */
+
+/**
  * Mount a private match menu over the stadium. The caller owns transport,
  * reconnect credentials, loading acknowledgements and the game clock.
  * @param {object} options
@@ -40,7 +53,8 @@ const phases = ['waiting','setup','lobby','loading','countdown','live','playing'
  */
 export function createLobby({root, clubs, send, onPractice, onSettings, onControls, onLineup}) {
   const doc = root.ownerDocument
-  const win = doc.defaultView
+  // The lobby is mounted in a live browser document.
+  const win = /** @type {Window} */ (doc.defaultView)
   const url = new URL(win.location.href)
   const code = normalise(url.searchParams.get('room') || '')
   const clipboard = win.navigator.clipboard
@@ -54,6 +68,13 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
   root.append(shell)
   const content = shell.querySelector('.content')
   const connection = shell.querySelector('[data-connection]')
+  /** @type {Omit<LobbyPatch,'error'> & {
+   *   clubs:typeof clubs,code:string,nickname:string,screen:string,phase:string,error:string,
+   *   reload?:boolean,loadTimeout?:boolean,expired?:boolean,interruption?:string,
+   *   confirming:boolean,pending:boolean,clipboard:boolean,lineup:boolean,paired:boolean,
+   *   reconnecting:boolean,creator:boolean|null,settings:typeof defaults,
+   *   practice:{mode:'drill'|'offline',clubs:string[],settings:typeof defaults}
+   * }} */
   const model = {
     clubs, code, nickname: '', screen: code ? 'join' : 'home', room: null, seat: null,
     status: '', ping: null, error: '', phase: '', confirming: false, pending: false,
@@ -63,8 +84,11 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
   }
   let disposed = false
   let timer, pendingTimer, feedbackTimer
+  /** @type {number|null} */
   let retryEnd = null
+  /** @type {number|null} */
   let peerEnd = null
+  /** @type {number|null} */
   let kickoffEnd = null
   let previousMarkup = ''
   let summaryKey = null
@@ -77,13 +101,14 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     }
     const text = typeof status === 'string' ? status : status?.message || status?.connection
     const label = text || (room || Number.isFinite(ping) ? 'Connected' : 'Private session')
-    connection.textContent = label + (Number.isFinite(ping) ? '  ·  ' + Math.round(ping) + ' ms' : '')
+    connection.textContent = label + (ping != null && Number.isFinite(ping) ? '  ·  ' + Math.round(ping) + ' ms' : '')
   }
 
+  /** @param {LobbyPatch} patch */
   function updateDeadlines(patch) {
     const {room,seat} = model
-    if (!room) return
-    const {status} = patch
+    if (!room || seat == null) return
+    const status = typeof patch.status === 'string' ? undefined : patch.status
     const now = win.performance.now()
     if (room.phase === 'forfeit') peerEnd = null
     else if (status?.type === 'disconnect' && status.seat !== seat) {
@@ -99,7 +124,7 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     }
 
     const startsAt = status?.startsAt ?? room.startsAt
-    if (Number.isFinite(startsAt) && (kickoffEnd == null || status?.serverTime != null)) {
+    if (startsAt != null && Number.isFinite(startsAt) && (kickoffEnd == null || status?.serverTime != null)) {
       kickoffEnd = now + (startsAt - (status?.serverTime ?? Date.now()))
     } else if (room.phase !== 'countdown' && status?.phase !== 'countdown') kickoffEnd = null
   }
@@ -116,8 +141,9 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     const countdown = phase === 'countdown'
     const graceEnd = graceDeadline()
     const deadline = graceEnd ?? (countdown ? kickoffEnd : null)
-    let count = countdown && graceEnd == null ? status?.countdown ?? room.countdown : ''
-    if (Number.isFinite(deadline)) {
+    const step = typeof status === 'string' ? undefined : status?.countdown
+    let count = countdown && graceEnd == null ? String(step ?? room.countdown ?? '') : ''
+    if (deadline != null && Number.isFinite(deadline)) {
       const ms = deadline - win.performance.now()
       if (ms > 0) {
         count = Math.ceil(ms / 1000) + (graceEnd != null ? 's' : '')
@@ -133,8 +159,8 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
 
   function matchStatus() {
     const {room, status, seat} = model
-    if (!room) return
-    const tag = typeof status === 'string' ? status.toLowerCase() : status?.phase
+    if (!room || seat == null) return
+    const tag = typeof status === 'string' ? status.toLowerCase() : status?.phase ?? ''
     model.phase = room.phase === 'forfeit' ? 'forfeit' : phases.includes(tag) ? tag : room.phase || 'lobby'
     const me = room.seats[seat]
     const other = room.seats[1-seat]
@@ -147,8 +173,8 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     const interrupted = room.phase !== 'forfeit' && (dropped || peerEnd != null)
     const missing = model.paired && !other
     if (dropped && interrupted && retryEnd == null) {
-      const until = status?.type === 'disconnect' ? undefined : status?.until
-      retryEnd = win.performance.now() + (Number.isFinite(until) ? until - Date.now() : graceMs)
+      const until = typeof status === 'string' || status?.type === 'disconnect' ? undefined : status?.until
+      retryEnd = win.performance.now() + (until != null && Number.isFinite(until) ? until - Date.now() : graceMs)
     }
     const graceEnd = graceDeadline()
     model.expired = missing || (graceEnd != null && graceEnd <= win.performance.now())
@@ -203,7 +229,7 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
    * or supply startsAt and serverTime as epoch ms once. Peer disconnects
    * carry {type:'disconnect',seat,until,serverTime} in server epoch ms.
    * Local retries carry {phase:'reconnecting',until} in browser epoch ms.
-   * @param {{room?:object|null,seat?:number|null,status?:string|object,ping?:number|null,error?:object|string|null}} patch
+   * @param {LobbyPatch} patch
    */
   function update(patch) {
     if (disposed) return
@@ -222,7 +248,7 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
         peerEnd = kickoffEnd = null
       }
       // The peer's loaded acknowledgement echoes the same failing load.
-      const sameLoad = sameRoom && room.phase === 'loading' && model.room.phase === 'loading' &&
+      const sameLoad = sameRoom && room.phase === 'loading' && model.room?.phase === 'loading' &&
         room.matchId && model.room.matchId === room.matchId
       if (!(sameLoad && model.reload) && !(sameRoom && model.loadTimeout)) {
         model.error = ''
@@ -234,7 +260,7 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
       // A load timeout is immediately followed by the server's lobby reset.
       model.loadTimeout = false
       if (!('status' in patch) &&
-          (model.reconnecting || typeof model.status === 'object' || phases.includes(model.status))) {
+          (model.reconnecting || typeof model.status === 'object' || phases.includes(model.status ?? ''))) {
         model.status = ''
       }
       model.reconnecting = false
@@ -280,6 +306,7 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
   }
 
   async function copy(invite) {
+    if (!model.room) return
     const code = model.room.code
     const link = new URL(url.origin + url.pathname)
     link.searchParams.set('room', code)
@@ -320,7 +347,9 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
       case 'leave':
         model.confirming = false
         return transmit('leave')
-      case 'ready': return transmit('ready', {ready: !room.seats[seat].ready})
+      case 'ready':
+        if (seat == null || !room?.seats[seat]) return
+        return transmit('ready', {ready: !room.seats[seat].ready})
       case 'swap': case 'changeTeams': case 'rematch': case 'pause': case 'forfeit':
         return transmit(action)
     }
@@ -347,7 +376,9 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
   }
 
   function input({target}) {
-    if (target.name === 'nickname' || target.name === 'code') model[target.name] = target.value
+    /** @type {string} */
+    const name = target.name
+    if (name === 'nickname' || name === 'code') model[name] = target.value
   }
   for (const [type, handle] of Object.entries({input, change, click, submit})) {
     content.addEventListener(type, event => {

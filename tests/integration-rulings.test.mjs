@@ -99,7 +99,7 @@ for (const [boundary,x,z,dx,dz] of [
   }
 })
 
-async function powerChallenge(t,team,{challenge,x=38,action='slide',late=false,expiry,slope=0}) {
+async function powerChallenge(t,team,{challenge,x=38,action='slide',late=false,expiry,offside}) {
   const {s,teams} = (await matchFactory(42))()
   const sign = s.attack[team], other = 1-team
   const shooter = teams[team].find(p=>p.position==='FW')
@@ -108,20 +108,32 @@ async function powerChallenge(t,team,{challenge,x=38,action='slide',late=false,e
   s.selected[other]=marker.id
   s.nextSelected=[...s.selected]
   place(shooter,35*sign,0)
+  // The area cases with offside use the same positions from kick through
+  // involvement. Stage the other duels immediately before the input.
+  const fromKick = offside && x===38
+  function positionDuel() {
+    place(marker,x*sign,5).facing=xy(sign)
+    const gap = late ? (fromKick ? 1.31 : 1.4) : .65
+    place(teams[team][7],(x+gap)*sign,5).facing=xy(sign)
+  }
+  if (fromKick) positionDuel()
+  if (offside) place(teams[team][6],offside.x*sign,offside.z)
   launch(s,xyz(35.62*sign,.11))
   if (expiry) s.clock=2700-expiry/8
   const {host,views,advance}=paired(t,s)
-  host.input(team,command(s,team,{action:'power',edge:'release',held:.7,aim:xy(sign,sign*slope)}))
+  host.input(team,command(s,team,{action:'power',edge:'release',held:.7,aim:xy(sign)}))
   advance(challenge-1)
   assert.equal(s.possession,null)
   assert.deepEqual([s.lastTouch.tick,s.lastTouch.kind,s.lastTouch.playerId],[1,'power',shooter.id])
-  place(marker,x*sign,5*sign).facing=xy(sign)
-  place(teams[team][7],(x+(late?1.4:.65))*sign,5*sign).facing=xy(sign)
-  s.selected[other]=marker.id
+  if (fromKick) assert.equal(s.selected[other],marker.id)
+  else {
+    positionDuel()
+    s.selected[other]=marker.id
+  }
 
   const clean = structuredClone(s)
   host.input(other,command(s,other,{action,edge:'press',aim:xy(sign)}))
-  return {s,clean,shooter,marker,sign,other,host,views,advance}
+  return {s,teams,clean,shooter,marker,sign,other,host,views,advance}
 }
 
 for (const team of [0,1]) for (const [action,when,x] of [
@@ -165,6 +177,62 @@ for (const team of [0,1]) for (const [action,when,x] of [
     assert.deepEqual(events.filter(e=>e.type==='goal').map(e=>[e.tick,e.playerId]),[[goalTick,shooter.id]])
     assert.deepEqual(events.filter(e=>e.type==='card').map(e=>[e.playerId,e.color]),booked?[[marker.id,'yellow']]:[])
     assert.ok(!events.some(e=>e.type==='whistle'))
+  }
+})
+
+for (const team of [0,1]) for (const x of [32,38]) for (const [challenge,glance,late,extra] of [
+  [19,false,false], [19,false,false,true], [19,true,false], [21,true,false], [21,true,true]
+]) test('seat '+team+' offside on '+(glance?'glance':'block')+' with slide at x='+x+
+    (late?' after involvement':' before involvement on tick '+challenge)+(extra?' and another slide after':''),async t=>{
+  const offside = glance ? xy(45.7,-.3) : xy(46)
+  const {s,other,marker,host,views,advance,teams} =
+    await powerChallenge(t,team,{challenge,x,offside,late})
+  advance(20)
+  if (challenge===19) {
+    assert.equal(s.advantage.decision.restart.kind,x===38?'penalty':'direct')
+    assert.equal(s.advantage.delayed.playerId,marker.id)
+  }
+  assert.equal(s.stats[other].fouls,challenge===19?1:0)
+  assert.equal(s.stats[other].yellowCards,0)
+  for (const seat of [0,1]) host.restore(seat)
+  if (extra) {
+    const second=teams[other][4]
+    place(second,38*s.attack[team],-2).facing=xy(s.attack[team])
+    place(teams[team][8],39.4*s.attack[team],-2).facing=xy(s.attack[team])
+    s.selected[other]=second.id
+    host.input(other,command(s,other,{action:'slide',edge:'press',aim:xy(s.attack[team])}))
+  }
+  advance(21)
+  assert.equal(s.lastTouch.kind,'block')
+  assert.equal(s.lastTouch.playerId,teams[team][6].id)
+  assert.equal(s.lastTouch.tick,21)
+  const hit = s.events.find(e=>e.type==='tackle' && e.playerId===marker.id)
+  assert.equal(hit.tick,challenge)
+  assert.equal(hit.outcome,'playerFirst')
+  assert.equal(hit.tick+hit.t > s.lastTouch.tick+s.lastTouch.t,late)
+  if (extra) assert.ok(s.events.some(e=>e.tick===21 && e.type==='tackle' &&
+    e.outcome==='playerFirst' && e.t>s.lastTouch.t))
+  assert.equal(s.advantage,null)
+  assert.equal(s.restart.kind,late?'indirect':x===38?'penalty':'direct')
+  assert.equal(s.restart.team,late?other:team)
+  if (!late) assert.deepEqual(s.restart.pos,x===38?xy(41.5*s.attack[team]):hit.pos)
+  const whistle = s.events.find(e=>e.type==='whistle')
+  assert.equal(whistle.tick,21)
+  assert.equal(whistle.playerId,late?teams[team][6].id:marker.id)
+  for (const seat of [0,1]) {
+    host.restore(seat)
+    assert.deepEqual(views[seat].state.restart,s.restart)
+  }
+  advance(24)
+  for (const state of [s,...views.map(v=>v.client.sample())]) {
+    assert.deepEqual(state.score,[0,0])
+    assert.equal(state.stats[other].fouls,late?0:1)
+    assert.equal(state.stats[other].yellowCards,late?0:1)
+    assert.deepEqual(state.personnel[other].cautions.map(c=>c.playerId),late?[]:[marker.id])
+  }
+  for (const {events} of views) {
+    assert.deepEqual(events.filter(e=>e.type==='whistle').map(e=>e.restart),[s.restart])
+    assert.deepEqual(events.filter(e=>e.type==='card').map(e=>[e.playerId,e.color]),late?[]:[[marker.id,'yellow']])
   }
 })
 

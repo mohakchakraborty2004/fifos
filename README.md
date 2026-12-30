@@ -88,7 +88,7 @@ to manage your team.
 | --- | --- | --- |
 | W A S D | Move | Move |
 | Arrows | Aim independently | Aim independently |
-| Left Shift / Left Ctrl | Sprint / shield | Sprint / shield |
+| Left Shift / C | Sprint / shield | Sprint / jockey |
 | J | Pass | Contain |
 | K | Shoot | Tackle |
 | L | Cross | Slide |

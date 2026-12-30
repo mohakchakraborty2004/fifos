@@ -20,7 +20,7 @@ const defaults = {
   aimLeft:  { key: 'ArrowLeft', axis: -3 },
   aimRight: { key: 'ArrowRight', axis: 3 },
   sprint:   { key: 'ShiftLeft', button: 7 },
-  shield:   { key: 'ControlLeft', button: 6 },
+  shield:   { key: 'KeyC', button: 6 },
   pass:     { key: 'KeyJ', button: 0 },
   contain:  { key: 'KeyJ', button: 0 },
   shot:     { key: 'KeyK', button: 1 },
@@ -316,8 +316,12 @@ export function createInput({ target = globalThis.window, bindings = {} } = {}) 
     if (blurred || target?.document?.hidden || event.isComposing || event.defaultPrevented || event.metaKey ||
         event.altKey || editing(event.target) || editing(target?.document?.activeElement)) return
     const code = event.code
+    // Leave Ctrl shortcuts to the browser. An explicit Control binding can
+    // still be sampled with other keys if the browser delivers the chord.
+    if (event.ctrlKey && code !== 'ControlLeft' && code !== 'ControlRight' &&
+        !down.has('ControlLeft') && !down.has('ControlRight')) return
     if (!Object.values(controls).some(binding => binding.key === code)) return
-    event.preventDefault?.()
+    if (!event.ctrlKey) event.preventDefault?.()
     if (event.repeat || down.has(code)) return
     const time = eventTime(event)
     if (suspended || (time !== undefined && time < freshSince)) block(code)

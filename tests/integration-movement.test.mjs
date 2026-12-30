@@ -247,7 +247,8 @@ test('shield and directional aim keep their cadence through real host input gaps
     const inputs = ['KeyD','KeyA'].map(key=>{
       const target = new EventTarget()
       const input = createInput({target})
-      for (const code of ['ControlLeft','ArrowUp',...(moving?[key]:[])]) keyboard(target,code)
+      assert.equal(input.getBindings().shield.key,'KeyC')
+      for (const code of ['KeyC','ArrowUp',...(moving?[key]:[])]) keyboard(target,code)
       return {input,target}
     })
     let loop
@@ -262,7 +263,7 @@ test('shield and directional aim keep their cadence through real host input gaps
     const ticks = moving ? 60 : 12
     for (let i=0;i<ticks+6;i++) {
       if (i%every===0) inputs.forEach(({input,target},seat)=>{
-        if (i===ticks) keyboard(target,'ControlLeft',false)
+        if (i===ticks) keyboard(target,'KeyC',false)
         const c = input.sample({tick:i+1,matchId:s.matchId,attacking:true,forward:xy(0,-1),dt:every/60})
         assert.equal(c.shield,i<ticks)
         assert.equal(c.action,'none')

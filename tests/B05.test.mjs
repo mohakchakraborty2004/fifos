@@ -2035,7 +2035,7 @@ test('seed 42: paired and steady delivery produce the same 120-tick away sprint'
   assert.equal(paired, steady)
 })
 
-test('Ctrl+D+Up gives B03 identical movement and facing at 60, 30 and 20 Hz', t => {
+test('shield with D and Up gives B03 identical movement and facing at 60, 30 and 20 Hz', t => {
   let elapsed = 0
   const { pair, loops, steps } = setup(t, { monotonicNow: () => elapsed })
   function run(interval) {
@@ -2046,7 +2046,7 @@ test('Ctrl+D+Up gives B03 identical movement and facing at 60, 30 and 20 Hz', t 
     const target = new EventTarget()
     const device = createInput({ target })
     t.after(() => device.dispose())
-    for (const code of ['ControlLeft', 'KeyD', 'ArrowUp']) {
+    for (const code of [device.getBindings().shield.key, 'KeyD', 'ArrowUp']) {
       target.dispatchEvent(Object.assign(new Event('keydown'), { code }))
     }
     for (let tick = 1; tick <= 60; tick++) {
@@ -2129,7 +2129,7 @@ for (const team of [0, 1]) {
     const target = new EventTarget()
     const device = createInput({ target })
     t.after(() => device.dispose())
-    for (const code of ['ControlLeft', team ? 'KeyA' : 'KeyD', 'ArrowUp']) {
+    for (const code of [device.getBindings().shield.key, team ? 'KeyA' : 'KeyD', 'ArrowUp']) {
       target.dispatchEvent(Object.assign(new Event('keydown'), { code }))
     }
     for (let tick = 1; tick <= 6; tick += 2) {

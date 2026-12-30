@@ -277,6 +277,29 @@ function clearance(a, b, rivals) {
   return space
 }
 
+/** @param {V2} ball @param {V2} centre @param {Player[]} rivals @param {number} sign */
+function carryLane(ball, centre, rivals, sign) {
+  let drive = centre
+  // Look a stride or two ahead and take the clearer shoulder if the direct route closes.
+  const forward = direction(ball, centre, sign)
+  const next = ahead(ball, forward, 5)
+  let room = clearance(ball, next, rivals)
+  if (room < 2.4) {
+    for (const side of [-1, 1]) {
+      const lane = field(next.x - forward.z * side * 4, next.z + forward.x * side * 4)
+      const space = clearance(ball, lane, rivals) - 0.15 * (Math.abs(lane.z) - Math.abs(ball.z))
+      if (space > room) {
+        room = space
+        drive = lane
+      }
+    }
+  }
+  return drive
+}
+
+/** @param {Player} q @param {number} d */
+const passArrival = (q, d) => ahead(q.pos, q.vel, Math.min(0.65, d / 24))
+
 /**
  * @param {State} s
  * @param {Command} c
@@ -291,7 +314,8 @@ function onBall(s, c, p, mates, rivals, line) {
   const toGoal = goal - sign * ball.x
   const nearest = best(rivals, r => distance(r.pos, ball))
   const pressure = nearest && distance(nearest.pos, ball) < 3
-  const drive = field(sign * goal, ball.z * 0.28)
+  const centre = field(sign * goal, 0)
+  const drive = !pressure && s.possession === p.team ? carryLane(ball, centre, rivals, sign) : centre
   steer(c, p, distance(p.pos, ball) > 0.7 ? ball : drive)
   c.aim = direction(ball, drive, sign)
 
@@ -305,7 +329,11 @@ function onBall(s, c, p, mates, rivals, line) {
   const interval = 10 + Math.round((100 - p.attributes.composure) / 4)
   if (!pressure && (s.tick + p.number) % interval !== 0) return
   const error = ((s.tick + p.number) % 7 - 3) * (1 - p.attributes.composure / 100)
-  if (Math.hypot(toGoal, ball.z) < 12 + p.attributes.shooting / 10 && Math.abs(ball.z) < 15) {
+  if (Math.hypot(toGoal, ball.z) < 12 + p.attributes.shooting / 10 &&
+      Math.abs(ball.z) < Math.min(15, 5 + toGoal * 0.7)) {
+    // A block can replace lastTouch before the striker has replanted.
+    if (s.events.some(e => e.type === 'kick' && e.playerId === p.id &&
+        (e.kind === 'shot' || e.kind === 'chip') && s.tick - e.tick < 18)) return
     const keeper = rivals.find(r => r.position === 'GK')
     const side = keeper && keeper.pos.z > 0 ? -1 : 1
     const chip = keeper && sign * keeper.pos.x < goal - 7 && toGoal > 10
@@ -313,22 +341,73 @@ function onBall(s, c, p, mates, rivals, line) {
     return
   }
 
+  // A high defensive line leaves room beyond its last outfielder. Lead
+  // an onside runner into the channel if they can arrive before cover.
+  if (line < 40 && toGoal < 72) {
+    const runner = best(mates, q => {
+      const gain = sign * (q.pos.x - ball.x)
+      if (q === p || gain < 5 || gain > 22 || grounded(q) || q.position === 'DF' ||
+          q.vel.x * sign < 1 || sign * q.pos.x > line || line - sign * q.pos.x > 9) return Infinity
+      const target = field(q.pos.x + 8 * sign, q.pos.z + 0.35 * q.vel.z)
+      if (distance(ball, target) > 31 || rivals.some(r => distance(r.pos, target) < 5)) return Infinity
+      return distance(target, centre) + 0.3 * distance(target, ball)
+    })
+    if (runner) {
+      const target = field(runner.pos.x + 8 * sign, runner.pos.z + 0.35 * runner.vel.z)
+      const space = clearance(ball, target, rivals)
+      kick(c, ball, target, space > 1.8 ? 'through' : 'loft', clamp(distance(ball, target) / 42, 0.3, 0.8))
+      return
+    }
+  }
+  // Grade the lane into the receiver's path. Under pressure keep the
+  // shorter escape route, otherwise value progress toward the centre.
   const option = best(mates, q => {
     const d = distance(q.pos, ball)
     if (q === p || grounded(q) || d < 3 || d > 15 + p.attributes.passing * 0.32 || sign * q.pos.x > line) return Infinity
-    const space = clearance(ball, q.pos, rivals)
-    const progress = sign * (q.pos.x - ball.x)
+    const arrival = passArrival(q, d)
+    const space = clearance(ball, arrival, rivals)
+    const progress = sign * (arrival.x - ball.x)
     const switchPlay = p.attributes.passing >= 90 && ball.z * q.pos.z < -50
-    return 0.4 * d - progress - space * 2 + (space < 1.6 ? 16 : 0) - (switchPlay ? 9 : 0)
+    if (pressure) return 0.4 * d - progress - space * 2 + (space < 1.6 ? 16 : 0) - (switchPlay ? 9 : 0)
+    const inside = Math.abs(ball.z) - Math.abs(q.pos.z)
+    return 0.45 * d - progress * 1.55 - space * 1.4 - inside * 0.28 +
+      (space < 1.6 ? 16 : 0) - (switchPlay ? 6 : 0)
   })
+  // A quiet scan can end with another stride. Keep stationary loose
+  // balls playable even when the carrier has no safe forward outlet.
+  if (s.possession === p.team || Math.hypot(s.ball.vel.x, s.ball.vel.z) > 2) {
+    const gain = option ? sign * (option.pos.x - ball.x) : 0
+    const open = option && clearance(ball, passArrival(option, distance(ball, option.pos)), rivals) > 1.8
+    const cutback = toGoal < 15 && option && Math.abs(option.pos.z) + 5 < Math.abs(ball.z)
+    if (!pressure && (!open || (gain < 8 && !cutback))) return
+    if (pressure && nearest && distance(nearest.pos, ball) > 1.5 && gain < 4 &&
+        clearance(ball, ahead(ball, direction(ball, centre, sign), 5), rivals) > 2.5) return
+  }
+  // A loft can clear the first presser if the landing area is free.
+  if (pressure && (!option || sign * (option.pos.x - ball.x) < 4)) {
+    const outlet = best(mates, q => {
+      const gain = sign * (q.pos.x - ball.x)
+      const d = distance(q.pos, ball)
+      if (gain < 9 || d < 14 || d > 30 || grounded(q) || sign * q.pos.x > line) return Infinity
+      const target = ahead(q.pos, q.vel, 0.65)
+      if (rivals.some(r => distance(r.pos, target) < 3)) return Infinity
+      return d * 0.45 - gain + Math.abs(target.z) * 0.25
+    })
+    if (outlet) {
+      const target = ahead(outlet.pos, outlet.vel, 0.65)
+      kick(c, ball, target, 'loft', clamp(distance(ball, target) / 47, 0.25, 0.75))
+      return
+    }
+  }
   if (option) {
     const d = distance(ball, option.pos)
     const cross = toGoal < 18 && Math.abs(ball.z) > 14 && Math.abs(option.pos.z) < 12
-    const run = option.vel.x * sign > 3 && d > 10
+    const run = option.vel.x * sign > 2 && d > 9 && sign * (option.pos.x - ball.x) > 3
     const action = cross ? 'cross' : run ? 'through' : d > 24 ? 'driven' : 'pass'
-    const target = ahead(option.pos, option.vel, run ? 0.75 : 0.25)
+    const target = ahead(option.pos, option.vel, run ? 0.85 : 0.25)
     target.z += error
-    kick(c, ball, target, action, clamp(d / 55, 0.1, 0.8))
+    const advancing = sign * (target.x - ball.x) > 5 && clearance(ball, target, rivals) > 1.8
+    kick(c, ball, target, action, clamp(d / (advancing ? 38 : 55), 0.1, 0.8))
   } else {
     kick(c, ball, { x: sign * goal, z: 0 }, pressure ? 'loft' : 'through', pressure ? 0.6 : 0.15)
   }
@@ -465,16 +544,44 @@ function callRun(s, input, caller, free, rivals, check, runner, line) {
   return call
 }
 
-/** @param {State} s @param {Context['commands']} commands @param {Side} side */
-function attack(s, commands, { team, bots, mates, rivals, style }) {
+const deliveries = new Set(['pass', 'driven', 'through', 'loft', 'cross', 'cutback', 'oneTwo'])
+
+/**
+ * Keep support moving while a teammate has the first route to a live pass.
+ * This is a tactical estimate only. A deflection ends it immediately.
+ * @param {State} s @param {Player[]} players
+ */
+function passReceiver(s, players) {
+  const last = s.lastTouch
+  if (s.possession != null || s.restart || s.ball.heldBy || !last?.deliberate ||
+      !deliveries.has(last.kind) || last.tick <= 0 || last.tick === s.lastRestart?.tick ||
+      s.tick - last.tick > 120 || s.tick <= last.tick) return
+  const { pos, vel } = s.ball
+  const speed = Math.hypot(vel.x, vel.z)
+  if (speed < 2) return
+  const winner = best(players, p => {
+    if (p.id === last.playerId || grounded(p)) return Infinity
+    const along = ((p.pos.x - pos.x) * vel.x + (p.pos.z - pos.z) * vel.z) / speed
+    if (along < -1) return Infinity
+    const t = clamp(along / speed, 0, 1.4)
+    const gap = distance(p.pos, ahead(pos, vel, t))
+    if (gap > 1.5 + 6 * t) return Infinity
+    return t + gap / 7 + p.recovery
+  })
+  if (winner?.team === last.team && winner.position !== 'GK' &&
+      effectiveKeeper(s, winner.team)?.id !== winner.id) return winner
+}
+
+/** @param {State} s @param {Context['commands']} commands @param {Side} side @param {Player} [receiver] */
+function attack(s, commands, { team, bots, mates, rivals, style }, receiver) {
   const sign = s.attack[team]
   const ball = s.ball.pos
   const depth = sign * ball.x
   const line = offsideLine(s, sign, rivals)
-  const carrier = best(mates, p => grounded(p) ? Infinity : chaseCost(p, s.ball))
+  const carrier = receiver ?? best(mates, p => grounded(p) ? Infinity : chaseCost(p, s.ball))
   if (carrier && !s.ball.heldBy && bots.includes(carrier)) {
     const c = commands[carrier.id]
-    if (distance(carrier.pos, ball) > 1.25 || ball.y > 0.95 || carrier.recovery > 0) {
+    if (receiver || distance(carrier.pos, ball) > 1.25 || ball.y > 0.95 || carrier.recovery > 0) {
       steer(c, carrier, intercept(carrier, s.ball), true)
     } else {
       onBall(s, c, carrier, mates, rivals, line)
@@ -482,12 +589,18 @@ function attack(s, commands, { team, bots, mates, rivals, style }) {
   }
 
   const free = bots.filter(p => p !== carrier || s.ball.heldBy)
-  const side = Math.abs(ball.z) < 2 ? -sign : Math.sign(ball.z)
-  const checkAt = field(ball.x - 6 * sign, ball.z - side * 9)
+  // Form the triangle around the expected reception point while the
+  // pass travels, with one checking option and a runner on each side.
+  const pivot = receiver ? intercept(receiver, s.ball) : ball
+  const side = Math.abs(pivot.z) < 2 ? -sign : Math.sign(pivot.z)
+  const checkAt = field(pivot.x - 6 * sign, pivot.z - side * 9)
   const check = best(free, p => distance(p.pos, checkAt) + (p.position === 'MF' ? 0 : 8))
-  const runAt = field(ball.x + 13 * sign, Math.abs(ball.z) > 20 ? side * 12 : ball.z + side * 8)
+  const runAt = field(pivot.x + 13 * sign, Math.abs(pivot.z) > 20 ? side * 12 : pivot.z + side * 8)
   const runner = best(free, p => p === check ? Infinity :
     distance(p.pos, runAt) + (p.position === 'DF' ? 18 : p.role === 'SS' ? -10 : 0))
+  const diagonal = field(pivot.x + 9 * sign, pivot.z - side * 8)
+  const link = receiver && best(free, p => p === check || p === runner || p.position === 'DF' ? Infinity :
+    distance(p.pos, diagonal))
   const called = carrier && carrier.id === s.selected[team] && !bots.includes(carrier) &&
     s.phase === 'live' && !s.restart && !s.ball.heldBy && s.possession === team &&
     carrier.recovery <= 0 && distance(carrier.pos, ball) < 2
@@ -506,6 +619,9 @@ function attack(s, commands, { team, bots, mates, rivals, style }) {
     if (p === check) {
       x = sign * checkAt.x
       z = checkAt.z
+    } else if (p === link) {
+      x = sign * diagonal.x
+      z = diagonal.z
     } else if (p === runner) {
       x = sign * runAt.x + (p.role === 'SS' ? 5 : 0)
       z = runAt.z
@@ -523,8 +639,12 @@ function attack(s, commands, { team, bots, mates, rivals, style }) {
       x = 40
       z = -side * 6
     }
+    if (receiver && p.role === 'SS' && p !== check) {
+      x = Math.max(x, Math.min(20 + sign * pivot.x, line - 2))
+      z = -side * 13
+    }
     const target = field(sign * Math.min(x, line - 1.3), z)
-    steer(commands[p.id], p, target, p === runner || sign * p.pos.x > line)
+    steer(commands[p.id], p, target, p === runner || p === link || sign * p.pos.x > line)
     spaceSupport(s, p, commands[p.id], mates, p === runner || p === check, line)
   }
 }
@@ -643,6 +763,9 @@ export function planAI(s, ctx) {
   /** @type {false | NonNullable<State['restart']>} */
   const r = setPiece && (s.restart ?? { kind: 'kickoff', team: s.possession ?? 0, pos: { x: 0, z: 0 } })
   const live = s.phase === 'live' || s.phase === 'extra'
+  const receiver = live ? passReceiver(s, active) : undefined
+  const manual = receiver && (Object.hasOwn(commands, receiver.id) ||
+    (s.lastTouch && Object.hasOwn(commands, s.lastTouch.playerId)))
   let possession = s.possession
   // A stationary loose ball at a player's feet must still invite a kick.
   if (live && possession == null && s.ball.pos.y < 0.7) {
@@ -672,8 +795,27 @@ export function planAI(s, ctx) {
       const rivals = active.filter(p => p.team !== team)
       const club = ctx.clubs.find(c => c.id === s.clubs[team])
       const style = /** @type {{tactics?:Style}} */ (club)?.tactics ?? {}
-      const plan = possession === team ? attack : defend
-      plan(s, commands, { team, bots, mates, rivals, style })
+      const side = { team, bots, mates, rivals, style }
+      const sign = s.attack[team]
+      const depth = sign * s.ball.pos.x
+      if (possession === team) {
+        attack(s, commands, side)
+      } else if (possession != null || receiver?.team !== team) {
+        defend(s, commands, side)
+      } else if (depth < -32 || manual) {
+        // Keep the existing chase and cover around a deep outlet or human
+        // handoff. Distant forwards can still show upfield for the next ball.
+        defend(s, commands, side)
+        if (depth >= 0) continue
+        const x = sign * Math.min(depth + 20, offsideLine(s, sign, rivals) - 2)
+        for (const p of bots) {
+          if (p.position === 'FW' && p !== receiver && distance(p.pos, s.ball.pos) > 25) {
+            steer(commands[p.id], p, field(x, p.home.z))
+          }
+        }
+      } else {
+        attack(s, commands, side, receiver)
+      }
     }
   }
 }

@@ -1146,78 +1146,94 @@ function playerFirst(s) {
   return s.events.find(e => e.tick === s.tick && e.type === 'tackle' && e.outcome === 'playerFirst')
 }
 
-test('seed 42 offline player-first tackle gives way to a fresh angle and real ball movement',
+test('player-first contact gives way to a fresh angle, a real touch and no second foul',
   matchIntegration, async () => {
-    const { createPractice } = await import('../integration/practice.mjs')
+    const { preDuel } = await import('../sim-qa/pressure.mjs')
     const { step } = await import('../integration/simulation.mjs')
-    const drill = createPractice({ mode: 'offline' })
-    const s = drill.getState()
-    /** @type {import('../contracts/index.mjs').Player[]} */
-    const players = s.players
-    const ves = players.find(p => p.id === 'VGR-ves')
-    if (!ves) throw new Error('Missing presser')
-    const fouls = []
-    for (let tick = 1; tick <= 848; tick++) {
-      drill.step(shortPass(tick, s.matchId))
-      if (playerFirst(s)) fouls.push(tick)
-      if (tick === 828) {
-        assert.equal(ves.recovery, 0.32)
-        assert.equal(s.advantage.playerId, ves.id)
+    const neutral = { aim: { x: 0, z: 0 } }
+    for (const release of [193, 200]) {
+      const { s, tick, first, offender, carrier, connected } = await preDuel(release)
+      const advance = () => tick(neutral, neutral, connected)
+      advance()
+      assert.equal(playerFirst(s)?.playerId, offender.id)
+      assert.equal(offender.recovery, 0.32)
+      assert.equal(s.advantage && 'playerId' in s.advantage && s.advantage.playerId, offender.id)
+      assert.equal(s.lastTouch?.playerId, carrier.id)
+      while (s.tick < first + 20) advance()
+      assert.equal(offender.recovery, 0)
+      if (release === 193) {
+        assert.equal(s.lastTouch?.tick, 834)
+        const manual = structuredClone(s)
+        const passing = structuredClone(s)
+        const index = s.players.indexOf(offender)
+        for (let t = 849; t <= 900; t++) {
+          const c = { ...shortPass(t, s.matchId), move: { x: -1, z: 0 } }
+          step(manual, [null, c], [true, true])
+          assert.equal(manual.selected[1], offender.id)
+          if (t <= 870) step(passing, [shortPass(t, s.matchId, 858, 870), null], [true, false])
+        }
+        assert.ok(manual.players[index].pos.x < offender.pos.x - 2)
+        assert.deepEqual([passing.lastTouch?.kind, passing.lastTouch?.tick, passing.lastTouch?.playerId],
+          ['pass', 870, carrier.id])
+      }
+      const start = { ...offender.pos }
+      const ball = { ...s.ball.pos }
+      while (s.tick < first + 72) advance()
+      assert.ok(distance(start, offender.pos) > 1)
+      assert.ok(distance(offender.pos, s.ball.pos) < 1.5)
+      while (s.tick < first + 120 && s.lastTouch?.playerId === carrier.id) advance()
+      assert.deepEqual([s.lastTouch?.kind, s.lastTouch?.playerId], ['tackle', offender.id])
+      for (let i = 0; i < 10; i++) advance()
+      assert.ok(distance(ball, s.ball.pos) > 0.4)
+      assert.equal('fouls' in s.stats[1] && s.stats[1].fouls, 1)
+      if (release === 193) {
+        while (s.tick < first + 160) advance()
+        assert.deepEqual([s.phase, s.restart?.kind, s.restart?.team], ['restart', 'direct', 0])
       }
     }
-    assert.equal(ves.recovery, 0)
-    assert.deepEqual([s.lastTouch.tick, s.lastTouch.playerId], [834, 'CBA-sul'])
-    const start = { ...ves.pos }
-    const ball = { ...s.ball.pos }
-    const manual = structuredClone(s)
-    const passing = structuredClone(s)
-    for (let tick = 849; tick <= 1112; tick++) {
-      drill.step(shortPass(tick, s.matchId, 1100, 1112))
-      if (playerFirst(s)) fouls.push(tick)
-      if (tick === 900) {
-        assert.ok(distance(start, ves.pos) > 1)
-        assert.ok(distance(ves.pos, s.ball.pos) < 1.5)
-      }
-      if (tick === 948) assert.deepEqual([s.lastTouch.kind, s.lastTouch.playerId], ['tackle', ves.id])
-      if (tick === 960) assert.ok(distance(ball, s.ball.pos) > 1 && s.phase === 'live')
-      if (tick <= 900) {
-        const c = { ...shortPass(tick, s.matchId), move: { x: -1, z: 0 } }
-        step(manual, [null, c], [true, true])
-        assert.equal(manual.selected[1], ves.id)
-      }
-      if (tick <= 870) step(passing, [shortPass(tick, s.matchId, 858, 870), null], [true, false])
-    }
-    assert.deepEqual(fouls, [828])
-    assert.equal(s.stats[1].fouls, 1)
-    assert.deepEqual([s.lastTouch.kind, s.lastTouch.tick], ['pass', 1112])
-    assert.ok(manual.players[players.indexOf(ves)].pos.x < start.x - 2)
-    assert.deepEqual([passing.lastTouch.kind, passing.lastTouch.tick, passing.lastTouch.playerId],
-      ['pass', 870, 'CBA-sul'])
   })
 
-test('player-first contact in practice and nearby kickoff variants preserves official recalls',
+test('silent practice still produces an official player-first recall', matchIntegration, async () => {
+  const { createPractice } = await import('../integration/practice.mjs')
+  const drill = createPractice()
+  const s = drill.getState()
+  const contacts = []
+  for (let tick = 1; tick <= 268; tick++) {
+    drill.step(null)
+    const e = playerFirst(s)
+    if (e) contacts.push([tick, e.playerId])
+  }
+  assert.deepEqual(contacts, [[108, 'VGR-obu']])
+  assert.equal(s.stats[1].fouls, 1)
+  assert.ok(s.lastTouch.tick > 108 && s.lastTouch.tick <= 228)
+  assert.deepEqual([s.phase, s.restart.kind, s.restart.team], ['restart', 'direct', 0])
+})
+
+test('offline kickoff variants keep play moving without repeated player-first contact',
   matchIntegration, async () => {
     const { createPractice } = await import('../integration/practice.mjs')
-    for (const { id, foul, release = 193, held = 0.2, reverse = false, silent = false } of [
-      { id: 'VGR-obu', foul: 108, silent: true },
-      { id: 'VGR-nas', foul: 636, release: 200, held: 19 * dt },
-      { id: 'VGR-kes', foul: 480, held: 0.180 },
-      { id: 'CBA-orl', foul: 744, held: 0.187, reverse: true }
+    for (const { release = 193, held, reverse = false } of [
+      { held: 0.2 }, { release: 200, held: 19 * dt }, { held: 0.180 }, { held: 0.187, reverse: true }
     ]) {
-      const drill = silent ? createPractice() : createPractice({
-        mode: 'offline', clubs: reverse ? ['VGR', 'CBA'] : ['CBA', 'VGR']
-      })
+      const drill = createPractice({ mode: 'offline', clubs: reverse ? ['VGR', 'CBA'] : ['CBA', 'VGR'] })
       const s = drill.getState()
-      const contacts = []
-      for (let tick = 1; tick <= foul + 160; tick++) {
-        drill.step(silent ? null : shortPass(tick, s.matchId, 181, release, held))
+      const contacts = new Set()
+      let travel = 0, stationary = 0
+      for (let tick = 1; tick <= 1716; tick++) {
+        const pos = { ...s.ball.pos }
+        drill.step(shortPass(tick, s.matchId, 181, release, held))
+        if (tick === release) assert.equal(s.lastTouch.kind, 'pass')
+        if (s.phase !== 'live') continue
+        travel += distance(pos, s.ball.pos)
+        stationary = !s.ball.heldBy && distance(pos, s.ball.pos) < 0.0001 ? stationary + 1 : 0
+        assert.ok(stationary < 180)
         const e = playerFirst(s)
-        if (e) contacts.push([tick, e.playerId])
+        if (!e) continue
+        const key = e.playerId + '/' + s.lastTouch.tick
+        assert.ok(!contacts.has(key), key)
+        contacts.add(key)
       }
-      assert.deepEqual(contacts, [[foul, id]])
-      assert.equal(s.stats[1].fouls, 1)
-      assert.ok(s.lastTouch.tick > foul && s.lastTouch.tick <= foul + 120)
-      assert.deepEqual([s.phase, s.restart.kind, s.restart.team], ['restart', 'direct', 0])
+      assert.ok(travel > 30 && s.stats[1].passes > 0)
     }
   })
 
@@ -1249,4 +1265,141 @@ test('player-first tackles by unselected bots on both connected teams break off 
       assert.deepEqual(contacts, [[foul, id, selected]])
       assert.ok(s.lastTouch && s.lastTouch.tick > foul)
     }
+  })
+
+test('support follows a winnable pass and breaks on a lost race, deflection or restart', () => {
+  for (const sign of [-1, 1]) {
+    const s = match(clubs[0], clubs[1], sign)
+    const [passer, receiver, runner, rival] = [3, 5, 9, 14].map(i => s.players[i])
+    const spot = (x = 0, z = 0) => ({ x: sign * x, z: sign * z })
+    s.ball.pos.x = sign * -12
+    s.ball.vel.x = sign * 12
+    passer.pos = spot(-18)
+    receiver.pos = spot(-3, 1)
+    runner.pos = spot(0, -8)
+    for (const p of s.players) if (p.team === 1) p.pos = spot(28, p.home.z)
+    const delivery = { tick: s.tick - 30, kind: 'pass', team: 0, playerId: passer.id, deliberate: true }
+    Object.assign(s, { possession: null, lastTouch: delivery })
+    function run() {
+      /** @type {import('../contracts/index.mjs').Context['commands']} */
+      const planned = plan(s)
+      return planned[runner.id]
+    }
+    const before = structuredClone(s)
+    const support = run()
+    assert.deepEqual(s, before)
+    assert.ok(sign * support.move.x > 0.4)
+    Object.assign(s, { lastTouch: null })
+    const loose = run()
+    assert.ok(sign * loose.move.x < 0)
+    for (const patch of [{ kind: 'block' }, { team: 1 }, { deliberate: false }, { tick: s.tick - 121 }]) {
+      Object.assign(s, { lastTouch: { ...delivery, ...patch } })
+      assert.deepEqual(run(), loose)
+    }
+    Object.assign(s, { lastTouch: delivery })
+    rival.pos = spot(-9)
+    assert.deepEqual(run(), loose)
+    rival.pos = spot(28)
+    s.phase = 'restart'
+    const restart = run()
+    Object.assign(s, { lastTouch: null })
+    assert.deepEqual(run(), restart)
+  }
+})
+
+test('AI carries into space, uses a back pass under pressure and leads only forward runs', () => {
+  for (const sign of [-1, 1]) {
+    const s = match(clubs[0], clubs[1], sign)
+    const [carrier, option, rival] = [5, 9, 14].map(i => s.players[i])
+    s.players = s.players.filter(p => p.team === 1 || p === carrier || p === option)
+    carrier.pos = { x: -0.3 * sign, z: 0 }
+    option.pos = { x: -11 * sign, z: 6 }
+    option.vel = { x: 5 * sign, z: 0 }
+    for (const p of s.players) if (p.team === 1) p.pos = { x: 35 * sign, z: p.home.z }
+    const interval = 10 + Math.round((100 - carrier.attributes.composure) / 4)
+    s.tick += interval - (s.tick + carrier.number) % interval
+    function choice() {
+      /** @type {import('../contracts/index.mjs').Context['commands']} */
+      const planned = plan(s)
+      return planned[carrier.id]
+    }
+    const carry = choice()
+    assert.ok(carry.action === 'none' && sign * carry.move.x > 0.9)
+    rival.pos = { x: sign, z: 0 }
+    const recycle = choice()
+    assert.ok(recycle.action === 'pass' && sign * recycle.aim.x < 0)
+    rival.pos.x = sign * 35
+    option.pos.x = sign * 12
+    const through = choice()
+    assert.ok(through.action === 'through' && sign * through.aim.x > 0.7)
+    option.vel.x *= -1
+    assert.notEqual(choice().action, 'through')
+    option.pos.x = sign * 38
+    assert.equal(choice().action, 'none')
+  }
+})
+
+test('distant AI support advances on a human pass without taking over the receiver', () => {
+  const s = match()
+  const [sender, receiver, runner] = [3, 5, 8].map(i => s.players[i])
+  s.ball.pos.x = -28
+  s.ball.vel.x = 12
+  sender.pos = { x: -33, z: 0 }
+  receiver.pos = { x: -20, z: 0 }
+  runner.pos = { x: -10, z: 22 }
+  for (const p of s.players) if (p.team === 1) p.pos.x = 20
+  const touch = { tick: s.tick - 22, kind: 'pass', team: 0, playerId: sender.id, deliberate: true }
+  Object.assign(s, { possession: null, lastTouch: touch })
+  s.selected[0] = receiver.id
+  const input = Object.freeze({ ...shortPass(s.tick, s.matchId), move: { x: 0, z: 1 } })
+  /** @type {import('../contracts/index.mjs').Context['commands']} */
+  const commands = plan(s, { [receiver.id]: input })
+  assert.equal(commands[receiver.id], input)
+  assert.ok(commands[runner.id].move.x > 0.2)
+  Object.assign(s, { lastTouch: { ...touch, kind: 'interception', team: 1 } })
+  /** @type {import('../contracts/index.mjs').Context['commands']} */
+  const reset = plan(s, { [receiver.id]: input })
+  assert.ok(reset[runner.id].move.x < 0)
+})
+
+for (const [home, away, seed, forward] of /** @type {const} */ ([
+  ['CBA', 'VGR', 42, false], ['VGR', 'CBA', 17, true]
+])) test(away + ' builds multiple real attacks against idle home input over both halves',
+  matchIntegration, async () => {
+    const { createPractice } = await import('../integration/practice.mjs')
+    const game = createPractice({ mode: 'offline', seed, clubs: [home, away] })
+    const s = game.getState()
+    let live = 0, attacking = 0, third = 0, attacks = 0, lastShot = -Infinity
+    let passes = 0, combination = false
+    while (s.phase !== 'fulltime' && s.tick < 60000) {
+      const t = s.tick + 1
+      const serve = s.restart?.team === 0
+      const c = shortPass(t, s.matchId, t - 6, serve ? t : t - 1, 0.1)
+      if (serve) {
+        if (forward) c.aim.x = s.attack[0]
+      }
+      c.assist = 0.5
+      game.step(c)
+      if (s.phase === 'live') {
+        live++
+        const x = s.attack[1] * s.ball.pos.x
+        if (x > 0) attacking++
+        if (x > 17.5) third++
+      } else passes = 0
+      const hit = s.lastTouch
+      if (hit?.tick !== t) continue
+      if (hit.team !== 1) {
+        passes = 0
+      } else if (['pass', 'driven', 'through', 'cross', 'loft', 'cutback'].includes(hit.kind)) {
+        passes++
+      } else if (['shot', 'chip'].includes(hit.kind)) {
+        if (t - lastShot > 300) attacks++
+        lastShot = t
+        if (passes >= 2) combination = true
+      }
+    }
+    assert.equal(s.phase, 'fulltime')
+    assert.ok(attacking > live / 4 && third > live / 20)
+    assert.ok(attacks >= 2 && combination)
+    assert.ok(s.stats[1].shotsOnTarget > 0)
   })

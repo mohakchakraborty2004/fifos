@@ -162,8 +162,9 @@ Use the chosen port in the URL. A bind address of `0.0.0.0` listens on
 all IPv4 interfaces. Always give players the reachable address. The game
 uses the page's host and port for the same-origin `/ws` connection.
 For direct HTTP play, leave `FIFOS_PUBLIC_ORIGIN` unset. Browser upgrades
-must match the HTTP host and port. Clients that omit Origin can still
-connect, so keep network access restricted to trusted players.
+must match the HTTP host and port. This check does not authenticate
+non-browser clients, which can omit Origin. Keep network access
+restricted to trusted players.
 
 **Across the internet** · A room code alone cannot connect two networks.
 No internet server or relay comes with this download.

@@ -1819,3 +1819,49 @@ for (const team of [0,1]) for (const touches of ['single','repeated','distinct']
     }
   })
 }
+
+for (const [team,outId,inId] of [[0,'CBA-dem','CBA-fel'],[1,'VGR-blu','VGR-dun']]) {
+  test('late '+inId+' enters on the mirrored flank after halftime on both seats',t=>{
+    const s = create({clubs:['CBA','VGR'],matchId:'flank',seed:42})
+    Object.assign(s,{tick:602,phase:'restart',restart:null,countdown:0})
+    s.lifecycle.started = true
+    const out = s.players.find(p=>p.id===outId)
+    const expected = xy(-out.home.x,-out.home.z)
+    assert.ok(substitute(s,team,outId,inId,{
+      clubs,dt:1/60,substitutionSignal:{tick:1},emit:assert.fail
+    }).ok)
+    s.phase = 'live'
+    s.clock = 2700
+    const {advance,views,host} = paired(t,s)
+    advance(603)
+    assert.equal(s.phase,'halftime')
+    advance(903)
+    assert.equal(s.phase,'kickoff')
+    assert.equal(s.period,2)
+    const [waiting] = s.personnel[team].waiting
+    assert.equal(waiting.elapsed,1/60)
+    // Skip to the last running tick of the wait and force a real touchline exit.
+    waiting.elapsed = 60-1/60
+    s.phase = 'live'
+    s.restart = null
+    launch(s,xyz(0,.11,33.99),xyz(0,0,20))
+    advance(906)
+    function check(state) {
+      assert.equal(state.personnel[team].waiting.length,0)
+      const player = state.players.find(p=>p.id===inId)
+      assert.deepEqual(player.home,expected)
+      assert.deepEqual(player.pos,expected)
+      assert.equal(player.facing.x,state.attack[team])
+      assert.equal(state.players.filter(p=>p.pos.x===expected.x && p.pos.z===expected.z).length,1)
+    }
+    check(s)
+    for (const seat of [0,1]) {
+      const view = views[seat]
+      check(view.state)
+      host.restore(seat)
+      check(view.state)
+      assert.deepEqual(view.events.filter(e=>e.type==='sub').map(e=>[e.tick,e.playerId,e.pos]),
+        [[904,inId,expected]])
+    }
+  })
+}

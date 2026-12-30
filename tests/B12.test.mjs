@@ -364,8 +364,8 @@ test('shootout requires an active kick, accepts same-tick result and rejects dup
   assert.equal(s.shootout.attempt, 2)
 })
 
-const sub = (s, out, incoming, signal) =>
-  substitute(s, 0, 'CBA' + out, 'CBA' + incoming, { ...context(s), substitutionSignal: signal })
+const sub = (s, out, incoming, signal, team = /** @type {0|1} */ (0)) =>
+  substitute(s, team, ids[team] + out, ids[team] + incoming, { ...context(s), substitutionSignal: signal })
 
 test('five subs, three opportunities, grouped changes, separate interval and personnel reset', () => {
   const s = fixture({ halfSeconds: 1 })
@@ -434,6 +434,52 @@ test('ten-second boundary, referee exceptions, locked late entry after 60 runnin
   assert.equal(s.players.filter(p => p.id === 'CBA14').length, 1)
   assert.equal(s.events.filter(e => e.type === 'sub').length, 4)
 })
+
+// The same 60 running seconds span zero to three changes of ends depending
+// on compression. The interval itself contributes no time toward admission.
+for (const [halfSeconds, period] of [[90, 1], [45, 2], [27, 3], [24, 4]]) {
+  test(`late flank replacement enters in period ${period} on the original tactical side`, () => {
+    for (const team of /** @type {const} */ ([0, 1])) {
+      const s = fixture({ halfSeconds })
+      s.settings.knockout = true
+      const index = team * 11 + 1
+      const out = s.players[index]
+      out.position = 'DF'
+      out.home = team ? { x: 32, z: -20 } : { x: -32, z: 17 }
+      out.pos = team ? { x: 24, z: -13 } : { ...out.home }
+      const line = [34, 34.2].map((z, t) => ({ t, pos: { x: 0, y: 1, z } }))
+      take(s)
+      officiate(s, [], line)
+      const signal = { tick: s.tick }
+      wait(s, 601)
+      assert.ok(sub(s, 1, 11, signal, team).ok)
+      take(s)
+      for (let i = 1; i < 3600; i++) {
+        tick(s)
+        if (s.phase === 'halftime' || s.phase === 'extra') {
+          wait(s, 300)
+          take(s)
+        }
+      }
+      assert.equal(s.period, period)
+      assert.equal(s.players.length, 21)
+      assert.equal(s.personnel[team].waiting.length, 1)
+      assert.ok(Math.abs(s.personnel[team].waiting[0].elapsed - 3599 * dt) < 1e-9)
+      officiate(s, [], line)
+      assert.equal(s.tick, signal.tick + 601 + 3600 + 300 * (period - 1))
+      assert.equal(s.personnel[team].waiting.length, 0)
+      const incoming = s.players[index]
+      const sign = period % 2 ? 1 : -1
+      assert.equal(incoming.id, ids[team] + 11)
+      assert.deepEqual(incoming.home, { x: sign * out.home.x, z: sign * out.home.z })
+      assert.deepEqual(incoming.pos, { x: sign * out.pos.x, z: sign * out.pos.z })
+      assert.deepEqual(incoming.facing, { x: s.attack[team], z: 0 })
+      const entries = s.events.filter(e => e.type === 'sub')
+      assert.equal(entries.length, 1)
+      assert.deepEqual(entries[0].pos, incoming.pos)
+    }
+  })
+}
 
 test('cards, captain succession, no replacement of dismissed players, minimum seven', () => {
   const s = fixture()

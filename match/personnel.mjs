@@ -32,9 +32,12 @@ export function recordInjury(s, { playerId, reason, cleared = false }) {
 function enter(s, change, ctx) {
   const { player, index, outId, attack } = change
   const { team, id } = player
+  // Waiting players were outside s.players when the formation changed ends.
   if (attack !== s.attack[team]) {
     player.home.x *= -1
+    player.home.z *= -1
     player.pos.x *= -1
+    player.pos.z *= -1
     player.facing.x *= -1
   }
   s.players.splice(index, 0, player)

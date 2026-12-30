@@ -2129,6 +2129,72 @@ for (const team of [0,1]) test('seat '+team+' cannot rehandle its own throw afte
   }
 })
 
+for (const team of [0,1]) for (const change of [null,'stand-in','forward']) {
+  test('area drop on both restored seats, team '+team+', replace '+(change??'nobody'),t=>{
+    const s = create({clubs:['CBA','VGR'],matchId:'area-drop',seed:42})
+    const sign = s.attack[team]
+    effectiveKeeper(s,team).red = true
+    const keeper = effectiveKeeper(s,team)
+    let taker = keeper.id
+    const mark = xy(-45*sign,3)
+    keeper.pos = xy(-51*sign)
+    const forward = team?'VGR-ves':'CBA-kav'
+    s.players.find(p=>p.id===forward).pos = {...mark}
+    Object.assign(s,{phase:'restart',countdown:0,restart:{kind:'drop',team,pos:mark}})
+    s.lifecycle.started = true
+    const {host,views,advance} = paired(t,s)
+    function check(state) {
+      assert.equal(state.restart.takerId,taker)
+      assert.equal(state.selected[team],taker)
+      assert.deepEqual(effectiveKeeper(state,team).pos,xy(-44.3*sign,3))
+      for (const p of state.players) if (!p.red && p.id!==taker) {
+        assert.ok(Math.hypot(p.pos.x-mark.x,p.pos.z-mark.z)>=4,p.id)
+      }
+    }
+    advance(1)
+    check(s)
+    for (const seat of [0,1]) host.restore(seat)
+    for (const {client} of views) check(client.sample())
+    if (change) {
+      advance(3)
+      const before = structuredClone(s)
+      const outId = change==='stand-in'?keeper.id:forward
+      taker = team?'VGR-cor':'CBA-nor'
+      assert.ok(host.message(team,{type:'tactics',v:1,matchId:s.matchId,seq:1,outId,inId:taker}).ok)
+      assert.deepEqual(s.ball,before.ball)
+      assert.equal(s.restart.preparedTick,1)
+      for (const seat of [0,1]) host.restore(seat)
+      for (const {client} of views) check(client.sample())
+      advance(6)
+      // Clients that stayed connected see the outgoing keeper move clear
+      // immediately, even while the ball interpolates between the two frames.
+      for (const seat of [0,1]) {
+        let now = 50
+        const client = createSync({seat,send:assert.fail,now:()=>now})
+        t.after(()=>client.dispose())
+        assert.ok(client.receive(encodeSnapshot(before,null,0,now)))
+        now = 100
+        assert.ok(client.receive(encodeSnapshot(s,before,0,now)))
+        const timing = {}
+        check(client.sample(125,timing))
+        assert.ok(timing.ballTick>3 && timing.ballTick<6)
+      }
+    }
+    advance(27)
+    for (const {state} of views) check(state)
+    advance(28)
+    for (const seat of [0,1]) host.restore(seat)
+    for (const {state} of views) {
+      assert.equal(state.phase,'live')
+      assert.equal(state.lastTouch,null)
+      assert.equal(state.lastRestart.tick,28)
+      assert.equal(state.lastRestart.takerId,taker)
+      assert.equal(state.lastRestart.dropFirstPlayerId,undefined)
+      assert.equal(state.lastRestart.otherTouched,false)
+    }
+  })
+}
+
 for (const team of [0,1]) for (const touches of ['single','repeated','distinct']) {
   test('drop after a non-nominee gets there first, '+touches+' player contact, seat '+team,async t=>{
     const {s} = (await matchFactory(42))()

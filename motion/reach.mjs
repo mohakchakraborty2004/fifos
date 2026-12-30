@@ -10,16 +10,23 @@ export function createReach(THREE,legs) {
   const plant = new THREE.Vector3()
   const extended = new THREE.Vector3()
   let extendedYaw
+  const stance = new THREE.Vector3()
+  /** @type {{sign:number, elapsed:number, duration:number, width:number, yaw:number} | undefined} */
+  let opening
   let advance = 0
   let side = 0, wide = 0, hook = 0
-  function approach(p,s,yaw,ahead,across,spin,speed,contact,age,reset) {
+  function approach(p,s,yaw,ahead,across,spin,speed,contact,age,reset,dt=0) {
     const ball = s.ball
+    if (opening) {
+      opening.elapsed += dt
+      if (opening.elapsed>opening.duration) opening=undefined
+    }
     const a = abs(across), dir = sign(across)
     const vx = ball.vel.x-p.vel.x,vz = ball.vel.z-p.vel.z
     const cross = vx*cos(yaw)-vz*sin(yaw)
     const forward = vx*sin(yaw)+vz*cos(yaw)
     const low = ball.pos.y < .24 && !ball.heldBy && !p.keeper
-    if (reset) stepping = undefined
+    if (reset) stepping = opening = undefined
     if (reset || p.impact?.kind==='slide' || p.impact?.kind==='fall') {
       wide = hook = advance = 0
       extendedYaw = undefined
@@ -163,8 +170,44 @@ export function createReach(THREE,legs) {
       const weight = smooth(hook*1.35)
       support.pose(brace,braceYaw,0,weight)
       if (stepping) support.target.y += .036*sin(Math.PI*weight)
-    } else if (ahead<-.46 && a<.26 && forward>7 && abs(cross)<3) {
-      reach(.14,-.34,.062,.28,smooth((1.23+ahead)/.73))
+    } else if (ahead<-.46 && a<.26 && forward>5 && abs(cross)<3) {
+      // When a fast ball approaches a stationary heel from behind, its
+      // current side can change mid-step. Use the projected receiving lane.
+      const phase = cos(2*Math.PI*p.stride)
+      const reachBack = .36+.10*p.balance+.09*abs(phase)
+      const eta = (-ahead-reachBack)/forward
+      const lane = across + cross*clamp(eta,0,.24)
+      if (low && !impact && speed<.6 && abs(lane)<.05 && abs(cross)<1.6 && eta<.24) {
+        const heel = legs[Number(phase>=0)]
+        const other = legs[Number(phase<0)]
+        const c = cos(yaw), z = sin(yaw)
+        const anchor = other.anchor(target)
+        // With time and both soles loaded, take a small widening step
+        // before unloading the receiving heel. Otherwise keep the plant.
+        if (anchor!==undefined && heel.loaded && !opening && eta>.13) {
+          const width = other.sign*((target.x-p.pos.x)*c-(target.z-p.pos.z)*z)
+          if (width>.08 && width<.155 && hypot(target.x-p.pos.x,target.z-p.pos.z)<.22) {
+            opening = {sign:other.sign,elapsed:0,duration:Math.min(.10,eta-.065),width:.18-width,yaw:anchor}
+            stance.copy(target)
+          }
+        }
+        if (opening && opening.sign===other.sign) {
+          const u = clamp(opening.elapsed/opening.duration,0,1)
+          const shift = other.sign*opening.width*smooth((u-.15)/.7)
+          target.set(stance.x+c*shift,other.sole+.042*sin(Math.PI*u),stance.z-z*shift)
+          other.pose(target,opening.yaw,0,1)
+        } else if (anchor!==undefined && hypot(target.x-p.pos.x,target.z-p.pos.z)<other.reach*.5) {
+          other.pose(target,anchor,0,1)
+        } else if (!other.loaded) {
+          const width = other.sign*((other.target.x-p.pos.x)*c-(other.target.z-p.pos.z)*z)
+          const shift = other.sign*Math.max(0,.177-width)*smooth((1.69+ahead)/.64)
+          other.target.x += shift*c
+          other.target.z -= shift*z
+        }
+        const x = heel.sign*.085
+        target.set(p.pos.x+c*x-z*.258,heel.sole+.080,p.pos.z-z*x-c*.258)
+        heel.pose(target,yaw+heel.sign*.14,0,smooth((1.34+ahead)/.72))
+      } else if (forward>7) reach(.14,-.34,.062,.28,smooth((1.23+ahead)/.73))
     } else if (contact?.kind==='dribble' && age<.10 && a>.44 && ahead<0 &&
         ahead>-.32 && speed<1.6 && spin*dir>3) {
       reach(a-.19,ahead-.18,.088,.85,smooth(age/.054))

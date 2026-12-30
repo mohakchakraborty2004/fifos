@@ -1390,3 +1390,61 @@ for (const team of [0,1]) for (const change of ['departed','same tick','rejected
     }
   })
 }
+
+for (const team of [0,1]) for (const [change,fresh] of [
+  ['natural',false],['natural',true],['stand-in',false],['stand-in',true],
+  ['unrelated',false],['rejected',false]
+]) test('seat '+team+' queued penalty rush — '+change+(fresh?' with fresh rush':''),t=>{
+  const s=create({clubs:['CBA','VGR'],matchId:'queued-rush',seed:42})
+  const taking=1-team, sign=s.attack[taking]
+  const natural=effectiveKeeper(s,team)
+  if (change==='stand-in') {
+    natural.red=true
+    s.personnel[team].dismissed.push(natural.id)
+  }
+  s.phase='restart'
+  s.lifecycle.started=true
+  s.restart={kind:'penalty',team:taking,pos:xy(41.5*sign)}
+  const {host,views,advance}=paired(t,s)
+  advance(3)
+  host.input(team,command(s,team))
+  host.input(taking,command(s,taking,{action:'shot',edge:'press',aim:xy(sign,.45)}))
+  advance(6)
+  const {keeperId,charge,preparedTick,takerId}=views[team].state.restart
+  assert.equal(charge.action,'shot')
+  assert.equal(keeperId!==natural.id,change==='stand-in')
+  const rush=(seq,z)=>host.input(team,command(s,team,{seq,action:'rush',edge:'press',aim:xy(0,z)}))
+  rush(7,1)
+  host.input(taking,command(s,taking,{action:'shot',edge:'hold',aim:xy(sign,.45),held:.1}))
+  const reserve=team?'VGR-cor':'CBA-nor'
+  const outId=change==='natural'||change==='rejected'?natural.id:(team?'VGR-ves':'CBA-ban')
+  const inId=change==='unrelated'?(team?'VGR-dun':'CBA-fel'):change==='rejected'?outId:reserve
+  const result=host.message(team,{type:'tactics',v:1,matchId:s.matchId,seq:1,outId,inId})
+  assert.equal(result.ok,change!=='rejected')
+  const changed=change==='natural'||change==='stand-in'
+  for (const seat of [0,1]) host.restore(seat)
+  assert.equal(views[team].ack,4)
+  assert.equal(views[team].inputSeq,7)
+  for (const {state} of views) {
+    assert.equal(state.restart.keeperId,changed?reserve:keeperId)
+    assert.equal(state.restart.keeperZ,0)
+    assert.equal(state.restart.dive,undefined)
+    assert.deepEqual(state.restart.charge,charge)
+  }
+  if (fresh) rush(8,-1)
+  advance(7)
+  const direction=fresh?-1:changed?0:1
+  assert.equal(s.restart.dive??0,direction)
+  assert.equal(s.restart.keeperZ,direction*.1)
+  advance(9)
+  assert.equal(views[team].ack,fresh?8:changed?4:7)
+  assert.equal(views[taking].ack,7)
+  for (const {client} of views) {
+    const r=client.sample().restart
+    assert.equal(r.dive??0,direction)
+    assert.equal(r.keeperId,changed?reserve:keeperId)
+    assert.equal(r.takerId,takerId)
+    assert.equal(r.preparedTick,preparedTick)
+    assert.equal(r.charge.action,'shot')
+  }
+})

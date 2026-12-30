@@ -1493,31 +1493,88 @@ test('a quick AI throw remains contestable after it leaves the keeper', matchInt
   assert.ok(s.lastTouch && s.lastTouch.t > 0 && s.lastTouch.t < 1)
 })
 
+async function delayedCatch() {
+  const { createPractice } = await import('../integration/practice.mjs')
+  const { step } = await import('../integration/simulation.mjs')
+  const drill = createPractice({ mode: 'offline', seed: 42 })
+  const s = drill.getState()
+  for (let t = 1; t <= 7598; t++) {
+    const c = shortPass(t, s.matchId, t - 6, s.restart?.team === 0 ? t : t - 1, 0.1)
+    c.assist = 0.5
+    drill.step(c)
+  }
+  assert.equal(s.ball.heldBy, 'CBA-nal')
+  /** @type {import('../contracts/index.mjs').Player[]} */
+  const players = s.players
+  const mor = players.find(p => p.id === 'VGR-mor')
+  const kes = players.find(p => p.id === 'VGR-kes')
+  const nal = players.find(p => p.id === 'CBA-nal')
+  if (!mor || !kes || !nal) throw new Error('Missing chase participants')
+
+  /** @param {import('../contracts/index.mjs').Player | null} chaser */
+  function advance(chaser) {
+    assert.equal(s.ball.heldBy, 'CBA-nal')
+    const c = shortPass(s.tick + 1, s.matchId)
+    c.assist = 0.5
+    if (chaser) {
+      assert.equal(s.selected[1], chaser.id)
+      const gap = distance(chaser.pos, s.ball.pos)
+      c.move = c.aim = { x: (s.ball.pos.x - chaser.pos.x) / gap, z: (s.ball.pos.z - chaser.pos.z) / gap }
+      c.sprint = gap > 3
+    }
+    step(s, [null, c], [true, true])
+    if (chaser) assert.equal(s.selected[1], chaser.id)
+    for (const p of players) {
+      if (p.team === 1 && p.id !== s.selected[1]) assert.ok(distance(p.pos, s.ball.pos) > 1, p.id)
+    }
+  }
+  return { s, mor, kes, nal, advance, fouls: s.stats[1].fouls }
+}
+
 test('the unselected presser leaves a delayed keeper throw clear during a manual chase',
   matchIntegration, async () => {
-    const { createPractice } = await import('../integration/practice.mjs')
-    const { step } = await import('../integration/simulation.mjs')
-    const drill = createPractice({ mode: 'offline', seed: 42 })
-    const s = drill.getState()
-    for (let t = 1; t <= 7598; t++) {
-      const c = shortPass(t, s.matchId, t - 6, s.restart?.team === 0 ? t : t - 1, 0.1)
-      c.assist = 0.5
-      drill.step(c)
-    }
-    assert.equal(s.ball.heldBy, 'CBA-nal')
-    /** @type {import('../contracts/index.mjs').Player[]} */
-    const players = s.players
-    const mor = players.find(p => p.id === 'VGR-mor')
-    const kes = players.find(p => p.id === 'VGR-kes')
-    if (!mor || !kes) throw new Error('Missing chase participants')
+    const { s, mor, nal, advance, fouls } = await delayedCatch()
+    // Coast to a stop just short of Nal. Mor stays selected and Kes must peel away.
     for (let t = 7599; t <= 7899; t++) {
+      advance(t <= 7662 ? mor : null)
       assert.equal(s.selected[1], mor.id)
-      const gap = distance(mor.pos, s.ball.pos)
-      const move = { x: (s.ball.pos.x - mor.pos.x) / gap, z: (s.ball.pos.z - mor.pos.z) / gap }
-      const c = { ...shortPass(t, s.matchId), aim: move, move, sprint: gap > 3, assist: 0.5 }
-      step(s, [null, c], [true, true])
-      assert.ok(distance(kes.pos, s.ball.pos) > 1)
+      assert.ok(distance(mor.pos, nal.pos) > 1)
     }
     assert.ok(distance(mor.pos, s.ball.pos) < 1, 'manual approach was preserved')
     assert.deepEqual([s.lastTouch.kind, s.lastTouch.tick, s.lastTouch.playerId], ['throw', 7899, 'CBA-nal'])
+    assert.equal(s.stats[1].fouls, fouls)
+  })
+
+test('continuing the manual chase into the holding keeper concedes a direct free kick',
+  matchIntegration, async () => {
+    const { s, mor, nal, advance, fouls } = await delayedCatch()
+    for (let t = 7599; t <= 7699; t++) advance(mor)
+    assert.ok(distance(mor.pos, s.ball.pos) < 1, 'manual approach was preserved')
+    assert.ok(distance(mor.pos, nal.pos) > 0.56)
+    assert.equal(s.stats[1].fouls, fouls)
+    advance(mor)
+    assert.deepEqual([s.tick, s.phase, s.restart?.kind, s.restart?.team], [7700, 'stoppage', 'direct', 0])
+    assert.ok(distance(s.restart.pos, { x: -48.414228, z: 1.865494 }) < 0.001)
+    assert.equal(s.stats[1].fouls, fouls + 1)
+    const events = /** @type {import('../contracts/index.mjs').Event[]} */ (s.events)
+    assert.deepEqual(events.filter(e => e.tick === 7700 && e.type === 'whistle').map(e => e.playerId), [mor.id])
+    assert.ok(!events.some(e => e.tick === 7700 && e.type === 'card'))
+  })
+
+test('a late manual chase blocks the live throw without charging the holding keeper',
+  matchIntegration, async () => {
+    const { s, kes, nal, advance, fouls } = await delayedCatch()
+    for (let t = 7599; t <= 7899; t++) {
+      advance(t <= 7811 ? null : kes)
+      assert.ok(distance(kes.pos, nal.pos) > 0.56)
+    }
+    assert.equal(s.phase, 'live')
+    assert.equal(s.ball.heldBy, null)
+    assert.equal(s.stats[1].fouls, fouls)
+    assert.ok(distance(kes.pos, s.ball.pos) < 1, 'manual approach was preserved')
+    const events = /** @type {import('../contracts/index.mjs').Event[]} */ (s.events)
+    const release = events.find(e => e.tick === 7899 && e.type === 'kick')
+    assert.deepEqual([release?.kind, release?.playerId, release?.t], ['throw', nal.id, 0])
+    assert.deepEqual([s.lastTouch.kind, s.lastTouch.tick, s.lastTouch.playerId], ['body', 7899, kes.id])
+    assert.ok(s.lastTouch.t > 0 && s.lastTouch.t < 1)
   })

@@ -8,6 +8,7 @@ import {createSync,encodeSnapshot} from '../sync/index.mjs'
 import {emitEvent} from '../integration/events.mjs'
 import {chargePower} from '../integration/controls.mjs'
 import {createReplay} from '../replay/index.mjs'
+import {present} from '../hud/presentation.mjs'
 import {effectiveKeeper} from '../contracts/keeper.mjs'
 import {startShootout} from '../match/shootout.mjs'
 import {recordInjury,substitute} from '../match/index.mjs'
@@ -2722,3 +2723,284 @@ for (const [side,receiver,receipt] of [[1,'CBA-dem',570],[-1,'CBA-pav',514]]) {
     }
   })
 }
+
+/**
+ * @import {State, Team, Event, V2, Restart} from '../contracts/index.mjs'
+ * @typedef {ReturnType<typeof import('../match/stats.mjs').createStats>} MatchStats
+ * @typedef {State & {stats:[MatchStats,MatchStats], restart:(Restart & {preparedTick?:number})|null}} KeeperState
+ * @typedef {{state:KeeperState,events:Event[]} & ReturnType<typeof paired>['views'][number]} KeeperView
+ * @typedef {Omit<ReturnType<typeof paired>,'views'> & {views:KeeperView[]}} KeeperPair
+ */
+
+/** @param {State} s @param {Team} team */
+function chaseHolder(s,team,strength=1) {
+  const pos = s.players.find(p=>p.id===s.selected[team])?.pos
+  if (!pos) throw new Error('Missing selected chaser')
+  const x = s.ball.pos.x-pos.x, z = s.ball.pos.z-pos.z
+  const gap = Math.hypot(x,z)
+  return {move:gap>.1 ? xy(strength*x/gap,strength*z/gap) : xy(),sprint:gap>3}
+}
+
+/**
+ * @param {State} s
+ * @param {ReturnType<typeof createMatch>} host
+ * @param {KeeperView[]} views
+ * @param {Team} team
+ * @param {string} offender
+ * @param {V2} spot
+ * @param {number} prior
+ */
+function checkKeeperCharge(s,host,views,team,offender,spot,prior) {
+  const tick = s.tick
+  assert.equal(s.phase,'stoppage')
+  assert.equal(s.advantage,null)
+  if (!s.restart) throw new Error('Missing restart after charge')
+  assert.deepEqual([s.restart.kind,s.restart.team],['direct',team])
+  assert.ok(Math.hypot(s.restart.pos.x-spot.x,s.restart.pos.z-spot.z)<1e-6)
+  for (const seat of /** @type {const} */ ([0,1])) {
+    const {events,state} = views[seat]
+    const whistles = events.filter(e=>e.tick===tick && e.type==='whistle')
+    assert.deepEqual(whistles.map(e=>[e.playerId,e.restart]),[[offender,s.restart]])
+    assert.equal(events.some(e=>e.tick===tick && e.type==='card'),false)
+    host.restore(seat)
+    for (const frame of [state,views[seat].state]) {
+      assert.equal(frame.tick,tick)
+      assert.deepEqual(frame.restart,s.restart)
+      assert.equal(frame.stats[1-team].fouls,prior+1)
+      assert.equal(frame.stats[1-team].yellowCards,0)
+      assert.ok(!('recoveryLocked' in frame))
+      const {broadcast} = present(frame,new Map(),seat,{})
+      assert.equal(broadcast.countingDown,false)
+      assert.equal(broadcast.lines[0],'Free kick · '+s.clubs[team])
+    }
+  }
+}
+
+/**
+ * @param {KeeperState} s
+ * @param {KeeperPair} pair
+ * @param {Team} team
+ */
+function deliverAfterHold(s,{host,views,advance},team) {
+  const start = s.tick
+  const taker = team===0?'CBA-dem':'VGR-blu'
+  const keeper = team===0?'CBA-nal':'VGR-ave'
+  /** @param {State|null} frame */
+  function clear(frame) {
+    const a = frame?.players.find(p=>p.id===taker)
+    const b = frame?.players.find(p=>p.id===keeper)
+    if (!a || !b) throw new Error('Missing keeper or taker')
+    const gap = Math.hypot(a.pos.x-b.pos.x,a.pos.z-b.pos.z)
+    assert.ok(gap>=.56-1e-9,team+' at '+frame?.tick+' has '+gap+' m between keeper and taker')
+  }
+  // Withhold the pass for a second. Check placement before live separation
+  // can disguise a taker and keeper stacked on the same spot.
+  for (let age=0;age<60;age++) {
+    advance(start+age)
+    assert.deepEqual([s.phase,s.restart?.takerId,s.restart?.preparedTick],['restart',taker,start])
+    clear(s)
+    for (const seat of [0,1]) {
+      if (age===0 || age===59) host.restore(seat)
+      clear(views[seat].client.sample())
+    }
+  }
+  host.input(team,command(s,team,{action:'pass',edge:'release',held:.1,assist:.5}))
+  advance(start+60)
+  assert.equal(s.phase,'live')
+  clear(s)
+  for (const {events,client} of views) {
+    clear(client.sample())
+    assert.deepEqual(events.filter(e=>e.tick>=start && e.type==='kick').map(e=>[e.tick,e.kind,e.playerId]),
+      [[start+60,'pass',taker]])
+  }
+}
+
+for (const mode of ['charge','idle','late block']) test('keeper hand control with paired inputs and '+mode,/** @param {object} t */ t=>{
+  const s = /** @type {KeeperState} */ (create({matchId:'live',seed:4035697360,clubs:['CBA','VGR'],
+    settings:{halfSeconds:360,knockout:false,weather:'dry',stadium:'Harbour'},room:undefined,lineups:undefined}))
+  const pair = /** @type {KeeperPair} */ (paired(t,s))
+  const {host,views,advance} = pair
+  advance(183)
+  let pursuit
+  const heldFrames = []
+  for (let tick=184;tick<=723;tick++) {
+    const home = command(s,0,{aim:xy(),assist:.5})
+    const away = command(s,1,{aim:xy(),assist:.5})
+    if (tick<=292) away.move.z=1
+    if (tick>=238 && tick<=292) Object.assign(home,{action:'shot',aim:xy(1),
+      edge:tick===238?'press':tick===292?'release':'hold',held:(tick-238)/60})
+    // Keep sending the original release even when an earlier whistle won.
+    if (tick>=709 && tick<=721) Object.assign(away,{action:'pass',aim:xy(-1),
+      edge:tick===709?'press':tick===721?'release':'hold',held:(tick-709)/60})
+    if (mode!=='idle' && tick>=430 && tick<=721 && (mode==='charge' || tick<660)) {
+      if (tick%3===1) pursuit=chaseHolder(s,0)
+      Object.assign(home,pursuit)
+    }
+    if (tick===692 && mode==='charge') {
+      // Same collision and command, but B03 consumes the last locked tick.
+      // Both players still make contact. Only the unlocked run is voluntary.
+      const locked = structuredClone(s)
+      const yul = locked.players.find(p=>p.id==='CBA-yul')
+      if (!yul) throw new Error('Missing chaser')
+      yul.recovery=1/60
+      step(locked,[home,away])
+      assert.deepEqual([yul.impact?.tick,yul.impact?.kind],[692,'stumble'])
+      assert.deepEqual([locked.phase,locked.ball.heldBy,locked.stats[0].fouls],['live','VGR-ave',0])
+      assert.ok(!('recoveryLocked' in locked))
+    }
+    host.input(0,home)
+    host.input(1,away)
+    advance(tick)
+    if (tick===292) assert.deepEqual([s.lastTouch?.kind,s.lastTouch?.playerId],['shot','CBA-ban'])
+    if (tick===428 || tick===691) {
+      assert.deepEqual([s.phase,s.ball.heldBy,s.lastTouch?.tick],['live','VGR-ave',428])
+      for (const seat of /** @type {const} */ ([0,1])) {
+        host.restore(seat)
+        const {state} = views[seat]
+        assert.equal(state.ball.heldBy,'VGR-ave')
+        if (tick===691) heldFrames.push({seat,state})
+      }
+    }
+    if (tick===692 && mode==='charge') {
+      checkKeeperCharge(s,host,views,1,'CBA-yul',xy(47.08047496,-.02820734),0)
+    }
+  }
+  // The whistle replaces the countdown on both seats, without rewriting
+  // the retained frame just before contact.
+  for (const {seat,state} of heldFrames) {
+    assert.equal(state.tick,691)
+    assert.equal(state.ball.heldBy,'VGR-ave')
+    assert.equal(present(state,new Map(),seat,{}).broadcast.lines[0],'4s · Keeper hold · VGR')
+  }
+  for (const {state,events} of views) {
+    const after = events.filter(e=>e.tick>428)
+    assert.deepEqual(after.filter(e=>e.type==='whistle').map(e=>e.tick),mode==='charge'?[692]:[])
+    assert.equal(state.ball.heldBy,null)
+    if (mode==='charge') {
+      assert.deepEqual([state.phase,state.restart?.preparedTick,state.stats[0].fouls],['restart',723,1])
+      assert.ok(state.restart && !('charge' in state.restart) && !('released' in state.restart))
+      assert.equal(state.lastTouch?.tick,428)
+      assert.ok(!after.some(e=>e.type==='kick' || e.type==='touch'))
+    } else {
+      assert.deepEqual([state.phase,state.stats[0].fouls],['live',0])
+      assert.deepEqual(after.filter(e=>e.type==='kick').map(e=>[e.tick,e.kind,e.playerId]),[[721,'throw','VGR-ave']])
+      if (mode==='idle') assert.equal(state.lastTouch?.kind,'throw')
+      else {
+        assert.deepEqual([state.lastTouch?.tick,state.lastTouch?.kind,state.lastTouch?.playerId],[721,'body','CBA-yul'])
+        assert.ok(state.lastTouch && Math.abs(state.lastTouch.t-.21490444)<1e-6)
+      }
+    }
+  }
+  if (mode==='charge') deliverAfterHold(s,pair,1)
+})
+
+for (const [strength,contact,spot] of /** @type {const} */ ([
+  [1,2584,xy(-48.86821063,-1.38199988)],
+  [.7,2624,xy(-48.80013317,-1.43893883)]
+])) test('keeper hand control after a home catch and away chase at strength '+strength,/** @param {object} t */ t=>{
+  const s = /** @type {KeeperState} */ (create({matchId:'local-offline',seed:42,clubs:['CBA','VGR'],
+    settings:{halfSeconds:360},room:undefined,lineups:undefined}))
+  const home = ()=>command(s,0,{aim:xy(1),assist:.5,
+    ...(s.restart?.team===0 ? {action:'pass',edge:'release',held:.1} : {})})
+  while (s.tick<2473) step(s,[home(),null],[true,false])
+  assert.deepEqual([s.ball.heldBy,s.lastTouch?.tick],['CBA-nal',2473])
+  const prior = s.stats[1].fouls
+  const pair = /** @type {KeeperPair} */ (paired(t,s))
+  const {host,views,advance} = pair
+  while (s.tick<contact) {
+    assert.equal(s.phase,'live')
+    assert.equal(s.selected[1],'VGR-ves')
+    host.input(0,home())
+    host.input(1,command(s,1,{aim:xy(),assist:.5,...chaseHolder(s,1,strength)}))
+    advance(s.tick+1)
+  }
+  checkKeeperCharge(s,host,views,0,'VGR-ves',spot,prior)
+  advance(contact+31)
+  deliverAfterHold(s,pair,0)
+  for (const {events,state} of views) {
+    assert.equal(state.stats[1].fouls,prior+1)
+    assert.deepEqual(events.filter(e=>e.type==='whistle' && e.tick>2473).map(e=>e.tick),[contact])
+  }
+})
+
+for (const team of /** @type {const} */ ([0,1])) test('keeper hand control survives a third player pushing an opponent into keeper '+team,async()=>{
+  const {s,teams} = (await matchFactory(42))()
+  const [keeper,pusher] = teams[team], opponent = teams[1-team][9], sign = s.attack[team]
+  place(keeper,-48*sign,0)
+  place(opponent,-47.34*sign,0)
+  place(pusher,-46.74*sign,0).facing=xy(-sign)
+  pusher.vel=xy(-8.5*sign)
+  s.tick=600
+  s.selected[team]=keeper.id
+  s.selected[1-team]=opponent.id
+  s.nextSelected=[...s.selected]
+  s.possession=team
+  s.ball.heldBy=keeper.id
+  s.ball.pos=xyz(-47.64*sign,1.1)
+  s.lastTouch={kind:'catch',playerId:keeper.id,team,tick:600,t:0,pos:{...s.ball.pos},save:true,deliberate:false}
+  step(s)
+  assert.deepEqual([opponent.impact?.tick,opponent.impact?.kind],[601,'stumble'])
+  step(s)
+  assert.deepEqual([keeper.impact?.tick,keeper.impact?.kind],[602,'pressure'])
+  assert.deepEqual([s.phase,s.ball.heldBy],['live',keeper.id])
+  assert.equal(/** @type {MatchStats} */ (s.stats[1-team]).fouls,0)
+})
+
+for (const [gap,strength,contact,charged] of /** @type {const} */ ([
+  [.80,.053,612,false], [.80,.15,612,true], [.80,.20,612,true], [.66,.525,603,true]
+])) test('keeper approach after external pressure at gap '+gap+' and input '+strength,/** @param {object} t */ async t=>{
+  const {s:state,teams} = (await matchFactory(42))()
+  /** @typedef {{control:{id:string,start:number},cards:object[],shove?:{tick:number,ids:string[]}}} Memory */
+  const s=/** @type {typeof state & {discipline:Memory}} */ (state)
+  const [keeper,first,second] = teams[0], runner = teams[1][9]
+  place(keeper,-48,0)
+  place(runner,-48+gap,0)
+  if (gap===.80) {
+    // The impact animation expires before the runner reaches the keeper.
+    place(first,runner.pos.x+.652,0).vel=xy(-4)
+  } else {
+    // Two angled impulses. The runner reaches commanded speed while braking.
+    const c=Math.cos(Math.PI/6), z=Math.sin(Math.PI/6)
+    place(first,runner.pos.x+.56*c,-.56*z).vel=xy(-3*c,3*z)
+    place(second,runner.pos.x+.655*c,.655*z).vel=xy(-6*c,-6*z)
+    second.facing=xy(-1)
+  }
+  first.facing=xy(-1)
+  s.tick=600
+  s.selected=[keeper.id,runner.id]
+  s.nextSelected=[...s.selected]
+  launch(s,xyz(-47.64,1.1))
+  s.ball.heldBy=keeper.id
+  s.possession=0
+  s.lastTouch={kind:'catch',playerId:keeper.id,team:0,tick:580,t:.4,pos:{...s.ball.pos},save:true,deliberate:false}
+  s.discipline={cards:[],control:{id:keeper.id,start:579.4}}
+  /** @param {number} _seat @param {unknown} packet */
+  function privateHistory(_seat,packet) {
+    assert.doesNotMatch(JSON.stringify(packet),/"(?:shove|keeperTargets|keeperApproach)":/)
+  }
+  const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,privateHistory))
+  const start=gap===.80 ? 603 : 602
+  while (s.tick<contact) {
+    const move=xy(s.tick+1>=start ? -strength : 0)
+    const inputs=[command(s,0),command(s,1,{move})]
+    const restored=JSON.parse(JSON.stringify(s))
+    step(restored,inputs)
+    host.input(0,inputs[0])
+    host.input(1,inputs[1])
+    advance(s.tick+1)
+    assert.deepEqual(JSON.parse(JSON.stringify(s)),JSON.parse(JSON.stringify(restored)))
+    if (s.tick===start-1) {
+      assert.deepEqual(s.discipline.shove,{tick:s.tick,ids:[runner.id]})
+      for (const seat of [0,1]) host.restore(seat)
+    }
+    if (s.tick<contact) assert.equal(s.phase,'live')
+  }
+  assert.equal(keeper.impact?.tick,contact)
+  for (const {state,events} of views) {
+    assert.equal(state.tick,contact)
+    assert.equal(state.stats[1].fouls,Number(charged))
+    assert.deepEqual(events.filter(e=>e.type==='whistle').map(e=>e.tick),charged?[contact]:[])
+    if (charged) assert.deepEqual([state.restart?.kind,state.restart?.team],['direct',0])
+    else assert.deepEqual([state.phase,state.ball.heldBy],['live',keeper.id])
+  }
+})

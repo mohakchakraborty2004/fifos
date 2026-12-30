@@ -5,6 +5,8 @@ import { BODY, entry, resolveImpacts } from './impact.mjs'
 
 const BALL = 0.11
 const MASS = 0.43
+// Match the pressure threshold for settling motion (about 8 mm per 60 Hz tick).
+const TRAP_SPEED = 0.5 // m/s
 const KICKS = new Set(['pass', 'driven', 'through', 'loft', 'cross', 'cutback', 'oneTwo',
   'shot', 'placed', 'power', 'chip', 'volley'])
 const clamp = x => Math.max(0, Math.min(1, x))
@@ -169,6 +171,7 @@ function block(s, ctx, p, c, lane = null) {
   if (dot(gap, gap) > reach*reach) return null
   const heading = !lane && c?.action === 'header' && p.recovery <= 0
   const containing = c?.action === 'contain' && p.recovery <= 0
+  const last = s.lastTouch
   const roster = ctx.clubs.find(club => club.id === s.clubs[p.team])
   const height = roster?.players.find(q => q.id === p.id)?.height ?? 1.8
   const vel = { ...p.vel, y: 0 }
@@ -177,6 +180,12 @@ function block(s, ctx, p, c, lane = null) {
     const origin = { ...offset(start, p.facing, forward), y }
     const hit = sweep(origin, vel, p.facing, 0, ball.pos, ball.vel, radius + BALL, dt)
     if (!hit) return
+    // A containing toe can already overlap a ball the player just trapped.
+    // Keep fresh entries, moving rebounds and all passive body shapes live.
+    if (!lane && kind === 'interception' && hit.t === 0 && s.possession === p.team &&
+        last?.playerId === p.id && last.kind === 'dribble' && last.deliberate &&
+        ball.pos.y <= BALL && ball.vel.x === 0 && ball.vel.y === 0 && ball.vel.z === 0 &&
+        length(p.vel) <= TRAP_SPEED) return
     // Leaving or resting against the body cannot produce another rebound.
     if (!hit.t && kind !== 'header' &&
         dot(sub(ball.pos, origin), relative) + (ball.pos.y-y)*ball.vel.y >= 0) return
@@ -201,7 +210,6 @@ function block(s, ctx, p, c, lane = null) {
     c.edge !== 'release' && p.recovery <= 0 && length(relative) < 5
   // An ankle block resets the dribble timer. Leave a ball travelling with
   // its carrier to planTouches, within updatePossession's height/speed limits.
-  const last = s.lastTouch
   const carrying = !lane && p.recovery <= 0 && s.possession === p.team &&
     last?.playerId === p.id && (last.kind === 'dribble' || last.kind === 'block') &&
     ball.pos.y <= 0.38 && Math.hypot(relative.x, relative.z, ball.vel.y) <= 3.5 &&

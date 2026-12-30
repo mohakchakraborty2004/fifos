@@ -88,6 +88,44 @@ test('discipline flight stays server-only across both diff baselines, keyframes 
   }
 })
 
+test('private shove changes never replace public discipline or leak on reload', () => {
+  const live = { ...samples().live, discipline: { cards: [], countdown: { kind: 'keeper', team: 1, seconds: 5 } } }
+  Object.assign(live.stats[0], { shove: 2 })
+  const first = { tick: live.tick, ids: [live.selected[0]] }
+  const next = { tick: live.tick + 3, ids: [...live.selected] }
+  for (const seat of /** @type {const} */ ([0, 1])) {
+    const client = createSync({ seat, send: assert.fail })
+    let previous = null, control = null
+    for (const [i, shove] of [first, next, undefined, next, first, next].entries()) {
+      const expected = advance(live, i === 5 ? 30 : i * 3)
+      if (i >= 4) expected.discipline.countdown.seconds--
+      const state = structuredClone(expected)
+      if (shove) state.discipline.shove = structuredClone(shove)
+      if (seat === 1) state.discipline.flight = { tick: state.tick, t: .375 }
+      const before = structuredClone(state)
+      const ack = i + 1, time = epoch + i * 50
+      const reference = encodeSnapshot(expected, control, ack, time)
+      // Compare the host's private baseline and a client-reconstructed one.
+      for (const base of [previous, control]) {
+        const original = structuredClone(base)
+        const frame = encodeSnapshot(state, base, ack, time)
+        assert.deepEqual(base, original)
+        assert.equal(JSON.stringify(frame), JSON.stringify(reference))
+        assert.equal(frame.type, i === 0 || i === 5 ? 'snapshot' : 'delta')
+        if (frame.type === 'delta') assert.equal(Object.hasOwn(frame.patch, 'discipline'), i === 4)
+      }
+      const reload = encodeSnapshot(state, null, ack, time)
+      assert.deepEqual(reload, { v: 1, type: 'snapshot', state: expected, ack, serverTime: time })
+      assert.ok(client.receive(encodeSnapshot(state, previous, ack, time)))
+      assert.deepEqual(client.sample(), expected)
+      assert.deepEqual(state, before)
+      previous = state
+      control = expected
+    }
+    client.dispose()
+  }
+})
+
 test('both seats keep pendingPenalty private and preserve control bytes across full and delta frames', () => {
   const { live } = samples()
   live.lifecycle = { lastTick: live.tick, goalIds: [], shotTeam: null }

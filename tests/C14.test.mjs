@@ -73,6 +73,58 @@ test('restart and card share space, independently of local selection or delivery
   assert.deepEqual(view(s).broadcast.lines, expected.slice(0, 1))
 })
 
+test('award whistles separate the offender from the restart and its taker on both seats and restore', () => {
+  for (const { team, playerId, takerId, award, offender } of [
+    { team: 1, playerId: 'a', takerId: 'd', award: 'VGR · Kirr', offender: 'CBA · Bando' },
+    { team: 0, playerId: 'c', takerId: 'b', award: 'CBA · Orlen', offender: 'VGR · Vesk' }
+  ]) {
+    for (const [kind, reason, label] of [
+      ['direct', 'charging the goalkeeper', 'Free kick'],
+      ['direct', 'careless challenge', 'Free kick'],
+      ['penalty', 'holding', 'Penalty'],
+      ['penalty', 'advantage recalled', 'Penalty'],
+      ['direct', 'advantage recalled', 'Free kick'],
+      ['indirect', 'dangerous play', 'Indirect free kick']
+    ]) {
+      const restart = { kind, team }
+      const whistle = event('whistle', 1, { decision: 'restart', team, reason, playerId, restart })
+      const stop = frame({ phase: 'stoppage', restart, events: [whistle] })
+      const ready = frame({ ...stop, phase: 'restart', tick: 640, restart: { ...restart, takerId } })
+      for (const seat of [0, 1]) {
+        assert.deepEqual(view(stop, seat).broadcast.lines,
+          [label + ' · ' + stop.clubs[team], 'Foul by ' + offender])
+        assert.deepEqual(view(JSON.parse(JSON.stringify(ready)), seat).broadcast.lines,
+          [label + ' · ' + award, 'Foul by ' + offender])
+      }
+    }
+  }
+})
+
+test('unverified awards omit the player, while advantage and ordinary taker whistles keep their cues', () => {
+  const restart = { kind: 'direct', team: 1 }
+  const award = { team: 1, decision: 'restart', reason: 'careless challenge', restart }
+  for (const seat of [0, 1]) {
+    for (const changes of [
+      { playerId: 'c' }, { playerId: 'unknown' }, { playerId: undefined },
+      { restart: undefined }, { restart: { kind: 'direct', team: 0 } },
+      { reason: 'offside', restart: { kind: 'indirect', team: 1 } },
+      { reason: 'secondTouch', restart: { kind: 'indirect', team: 1 } },
+      { reason: 'keeper delay', restart: { kind: 'corner', team: 1 } },
+      { reason: 'penaltyRetake', restart: { kind: 'penalty', team: 1 } },
+      { reason: 'clock' }, { reason: undefined }
+    ]) {
+      const cue = event('whistle', 1, { ...award, ...changes })
+      assert.deepEqual(view(frame({ events: [cue] }), seat).broadcast.lines, ['Whistle · VGR'])
+    }
+    const missing = frame({ players: [], events: [event('whistle', 1, award)] })
+    assert.deepEqual(view(missing, seat).broadcast.lines, ['Whistle · VGR'])
+    assert.deepEqual(view(frame({ advantage: { team: 1 } }), seat).broadcast.lines, ['Advantage'])
+    const taker = event('whistle', 2, { team: 1, playerId: 'd', reason: 'penalty',
+      restart: { kind: 'penalty', team: 1, takerId: 'd' } })
+    assert.deepEqual(view(frame({ events: [taker] }), seat).broadcast.lines, ['Whistle · VGR · Kirr'])
+  }
+})
+
 test('period time, stoppage allowance and extra time use game seconds', () => {
   for (const [period, clock, time] of [[1, 2701.9, '45:01'], [2, 0, '45:00'], [3, 60, '91:00'], [4, 900, '120:00']]) {
     const { broadcast } = view(frame({ period, clock, added: 180 }))

@@ -3215,3 +3215,86 @@ for (const team of /** @type {const} */ ([0,1])) {
     })
   }
 }
+
+for (const team of /** @type {const} */ ([0,1])) {
+  for (const source of ['teammate','first time','loose','opponent','switch','lost again','queued','queued interception']) {
+    test('seat '+team+' winds up during an incoming ball — '+source,/** @param {object} t */ async t=>{
+      const {s,teams}=(await matchFactory(42))()
+      const sign=s.attack[team], receiver=teams[team][8]
+      s.selected[team]=receiver.id
+      place(receiver,0,0).facing=xy(sign)
+      launch(s,xyz(2.35*sign,.11),xyz(-5*sign))
+      const opposing=source==='opponent'||source==='queued interception'
+      const passer=opposing?teams[1-team][7]:teams[team][7]
+      if (source!=='loose') s.lastTouch={kind:'pass',playerId:passer.id,team:passer.team,
+        tick:0,t:.2,pos:{...s.ball.pos},deliberate:true,save:false}
+      const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+      const queued=source.startsWith('queued')
+      const release=queued?25:source==='first time'?21:45
+      while (s.tick<release-1) {
+        host.input(team,command(s,team,{action:'shot',edge:s.tick?'hold':'press',held:s.tick/60}))
+        if (queued && s.tick===23) {
+          // The hold is consumed on the receiving touch. The release was
+          // admitted at the same instant, so it cannot earn a 24th tick.
+          host.input(team,command(s,team,{seq:25,action:'shot',edge:'release',held:.7}))
+        }
+        advance(s.tick+1)
+        assert.equal(s.selected[team],receiver.id)
+        if (s.tick===24) {
+          assert.deepEqual([s.lastTouch?.kind,s.lastTouch?.playerId,s.possession],['dribble',receiver.id,team])
+          for (const seat of [0,1]) host.restore(seat)
+        }
+      }
+      if (source==='first time') assert.equal(s.possession,null)
+      if (source==='lost again') {
+        // Lose control without an opposing touch or selection change.
+        s.possession=null
+      }
+      if (source==='switch') {
+        // C13 reselects in this very step, after the host validates the release.
+        place(receiver,10*sign,10)
+        place(teams[team][7],s.ball.pos.x-.62*sign,s.ball.pos.z).facing=xy(sign)
+      }
+      let held=20/60
+      if (source==='teammate') held=.7
+      if (source==='queued') held=23/60
+      if (source==='switch'||source==='lost again'||source==='queued interception') held=0
+      const expected=structuredClone(s)
+      const reference=command(s,team,{action:'shot',edge:'release',held})
+      step(expected,team?[null,reference]:[reference,null])
+      if (!queued) host.input(team,{...reference,held:(release-1)/60})
+      advance(release)
+      assert.equal(s.lastTouch?.kind,'shot')
+      assert.equal(s.lastTouch?.playerId,source==='switch'?teams[team][7].id:receiver.id)
+      assert.deepEqual(s.ball.vel,expected.ball.vel)
+      for (const seat of [0,1]) {
+        host.restore(seat)
+        assert.deepEqual(views[seat].state.ball.vel,JSON.parse(JSON.stringify(expected.ball.vel)))
+      }
+    })
+  }
+}
+
+for (const team of /** @type {const} */ ([0,1])) {
+  test('seat '+team+' first real sequence-zero neutral differs from a host gap',/** @param {object} t */ async t=>{
+    const {s}=(await matchFactory(42))()
+    s.phase='restart'
+    s.restart={kind:'direct',team,pos:xy(30*s.attack[team])}
+    step(s)
+    const hold=command(s,team,{action:'pass',edge:'hold',held:.4})
+    step(s,team?[null,hold]:[hold,null])
+    // A fresh input stream starts with an existing prepared restart.
+    const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+    const pending=/** @type {Restart & {charge?:{held:number}}} */ (s.restart)
+    advance(3)
+    assert.equal(pending.charge?.held,.4)
+    host.input(team,command(s,team,{seq:0}))
+    advance(4)
+    assert.equal(pending.charge,undefined)
+    for (const seat of [0,1]) {
+      host.restore(seat)
+      assert.equal(views[seat].ack,seat===team?0:-1)
+      assert.deepEqual(views[seat].state.restart,s.restart)
+    }
+  })
+}

@@ -1395,8 +1395,9 @@ function shoot(s,interfere,goal) {
   assert.fail('C11 did not resolve the kick')
 }
 
-function tiedAfterExtraTime() {
+function tiedAfterExtraTime(first=0) {
   const s = state('kickoff')
+  s.competition.shootoutKick = first
   s.phase = 'live'
   s.restart = null
   s.period = 4
@@ -1407,6 +1408,69 @@ function tiedAfterExtraTime() {
   assert.equal(s.phase,'shootout')
   return s
 }
+
+function runPress(s,forward,penaltyTaker) {
+  const target = new EventTarget()
+  const controls = createInput({target})
+  for (const code of ['ArrowUp','KeyQ']) target.dispatchEvent(Object.assign(new Event('keydown'),{code}))
+  const cmd = controls.sample({tick:s.tick,matchId:s.matchId,attacking:true,forward,penaltyTaker})
+  controls.dispose()
+  assert.equal(cmd.action,'run')
+  assert.equal(cmd.edge,'press')
+  assert.deepEqual(cmd.aim,forward)
+  return cmd
+}
+
+for (const shootout of [false,true]) for (const team of [0,1]) {
+  test((shootout?'shootout':'regulation')+' penalty ignores Q before and during charge for team '+team,()=>{
+    for (const charged of [false,true]) {
+      const base = shootout ? tiedAfterExtraTime(team) : state('penalty',team)
+      const sign = shootout ? 1 : base.attack[team]
+      const aim = {x:sign,z:0.45}
+      const initial = frame(base)
+      if (charged) input(base,initial,'shot',{edge:'press',held:0.4,aim})
+      executeRestart(base,initial)
+      function take(side) {
+        const s = structuredClone(base)
+        const ctx = frame(s)
+        const {takerId,keeperId} = s.restart
+        if (side) ctx.commands[takerId] = runPress(s,{x:0.6*sign,z:0.8*side},true)
+        input(s,ctx,'rush',{edge:'press',aim:{x:0,z:-1}},keeperId)
+        assert.equal(executeRestart(s,ctx),null)
+        assert.equal(s.restart.run,undefined)
+        assert.equal(s.restart.dive,-1)
+        assert.deepEqual(s.restart.charge,base.restart.charge)
+        assert.deepEqual(s.nextSelected,base.nextSelected)
+        const snapshot = encodeSnapshot(s,null,0,100)
+        const next = frame(s)
+        assert.deepEqual(next.commands,{})
+        input(s,next,'shot',{held:charged?0:0.4,aim})
+        const contact = executeRestart(s,next)
+        assert.equal(contact.kind,'shot')
+        stepBall(s,next)
+        assert.equal(confirmRestart(s,next),true)
+        assert.equal(s.lastRestart.dive,-1)
+        return {snapshot,contact,ball:s.ball}
+      }
+      const idle = take(0)
+      for (const side of [-1,1]) assert.deepEqual(take(side),idle)
+    }
+  })
+}
+
+test('Q still selects a receiver and requests a run on non-penalty kicks and throws',()=>{
+  for (const kind of ['kickoff','direct','indirect','goalKick','throw','corner']) {
+    const s = state(kind)
+    const ctx = frame(s)
+    ctx.commands[s.restart.takerId] = runPress(s,{x:1,z:0},false)
+    assert.equal(executeRestart(s,ctx),null)
+    const {playerId,aim} = s.restart.run
+    assert.equal(s.nextSelected[0],playerId)
+    const runner = frame(s).commands[playerId]
+    assert.equal(runner.sprint,true)
+    assert.deepEqual(runner.move,aim)
+  }
+})
 
 test('an emergency keeper stays identifiable through shootout release and a retake',()=>{
   for (const team of [0,1]) {

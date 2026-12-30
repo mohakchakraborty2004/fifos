@@ -5,6 +5,7 @@ import {createLoop} from '../runtime/index.mjs'
 import {create,step,message} from '../integration/simulation.mjs'
 import {createSync,encodeSnapshot} from '../sync/index.mjs'
 import {emitEvent} from '../integration/events.mjs'
+import {chargePower} from '../integration/controls.mjs'
 import {createReplay} from '../replay/index.mjs'
 import {effectiveKeeper} from '../contracts/keeper.mjs'
 import {startShootout} from '../match/shootout.mjs'
@@ -15,7 +16,7 @@ import {command,place,launch,xy,xyz} from '../sim-qa/support.mjs'
 
 // Use the match host's real input queue, 20 Hz replication, phase changes
 // and separate event envelopes. Give the two clients a common zero-jitter clock.
-function paired(t,s) {
+function paired(t,s,observe) {
   t.mock.timers.enable({apis:['Date'],now:100000})
   let loop
   const views = [0,1].map(seat=>({
@@ -23,12 +24,13 @@ function paired(t,s) {
     replay:createReplay({seat,send:assert.fail}),events:[]
   }))
   const host = createMatch({
-    config:{},simulation:{create:()=>s,step,message},codec:{encodeSnapshot},
+    config:{},simulation:{create:()=>s,step,message},codec:{encodeSnapshot},monotonicNow:Date.now,
     seats:[{socket:1},{socket:2}],createLoop(options){return loop=createLoop(options)},
     send(socket,packet) {
       const view = views[socket-1]
       const {client,replay,events} = view
       const msg = JSON.parse(JSON.stringify(packet))
+      observe?.(socket-1,msg)
       if (msg.type==='event') events.push(msg.event)
       const accepted = client.receive(msg)
       if (msg.type==='event') {
@@ -245,7 +247,7 @@ for (const team of [0,1]) for (const late of [false,true]) {
       assert.equal(state.selected[defending],reserve)
       assert.equal(state.restart.preparedTick,1)
       assert.equal(state.restart.takerId,taker)
-      assert.deepEqual(state.restart.charge,charge)
+      assert.deepEqual(state.restart.charge,state===s?charge:undefined)
       assert.ok(!state.players.some(p=>p.id===outId))
       const defenders = state.players.filter(p=>p.team===defending && !p.red)
       assert.deepEqual(defenders.filter(p=>p.pos.x*sign>36).map(p=>p.id),[reserve])
@@ -396,7 +398,9 @@ for (const team of [0,1]) for (const change of ['keeper','outfielder','preview']
     delete expected.dive
     function check(state,tick) {
       assert.equal(state.tick,tick)
-      assert.deepEqual(state.restart,{...expected,executedTick:tick})
+      const restart={...expected,executedTick:tick}
+      if (state!==s) delete restart.charge
+      assert.deepEqual(state.restart,restart)
       assert.equal(state.selected[defending],reserve)
       assert.notEqual(state.nextSelected[defending],reserve)
       if (tick===6 && preview!==outId && preview!==previous) assert.equal(state.nextSelected[defending],preview)
@@ -1391,6 +1395,96 @@ for (const team of [0,1]) for (const change of ['departed','same tick','rejected
   })
 }
 
+for (const team of [0,1]) for (const shootout of [false,true]) {
+  test('private penalty wind-up for seat '+team+' in '+(shootout?'shootout':'regulation'),async t=>{
+    let reference
+    for (const run of [false,true]) for (const side of [0,-1,1]) {
+      await t.test('side '+side+(run?' with Q':' without Q'),t=>{
+        const s=create({clubs:['CBA','VGR'],matchId:'private',seed:42})
+        s.lifecycle.started=true
+        const sign=shootout ? 1 : s.attack[team]
+        if (shootout) {
+          s.period=4
+          s.competition.shootoutKick=team
+          startShootout(s,{emit(){}})
+        } else {
+          s.phase='restart'
+          s.restart={kind:'penalty',team,pos:xy(41.5*sign)}
+        }
+
+        // Include events, full snapshots, deltas and reconnects. Compare the
+        // whole wire history to catch indirect signals like the next marker.
+        const frames=[[],[]]
+        const {host,views,advance}=paired(t,s,(seat,msg)=>{
+          if (s.tick<=30) frames[seat].push(msg)
+        })
+        const aim=z=>z ? xy(-.6*sign,.8*z) : xy(sign)
+        const play=(tick,fields)=>{
+          host.input(team,command(s,team,fields))
+          advance(tick)
+        }
+        const diagonal=side ? xy(-.6*sign,.8*side) : xy()
+        for (let tick=1;tick<=3;tick++) play(tick,{aim:aim(side),move:diagonal})
+        for (let tick=4;tick<=6;tick++) play(tick,{action:'shot',edge:tick===4?'press':'hold',
+          held:.05,aim:aim(side),move:xy(0,side)})
+        const first=structuredClone(s.restart.charge)
+        assert.equal(Math.sign(first.aim.z),side)
+        for (const seat of [0,1]) host.restore(seat)
+        assert.deepEqual(s.restart.charge,first)
+        play(7,{action:'cancel',edge:'press',aim:xy()})
+        assert.equal(s.restart.charge,undefined)
+        play(10,{action:run?'run':'none',edge:run?'press':'hold',aim:aim(side)})
+        advance(21)
+        assert.equal(s.restart.run,undefined)
+        play(22,{action:'shot',edge:'press',aim:aim(side)})
+        const hold={action:'shot',edge:'hold',held:.5,aim:aim(-side),move:xy(0,-side)}
+        play(23,hold)
+        play(25,run?{action:'run',edge:'press',aim:aim(side)}:hold)
+        advance(30)
+        assert.equal(s.restart.run,undefined)
+        assert.equal(s.restart.charge.aim.z+first.aim.z,0)
+        assert.equal(s.restart.charge.curl+first.curl,0)
+        assert.equal(chargePower(views[team].state,team,hold),s.restart.charge.power)
+        for (const [seat,packets] of frames.entries()) {
+          assert.ok(packets.some(m=>m.type==='delta' && m.tick===6))
+          assert.deepEqual(packets.filter(m=>m.type==='snapshot').map(m=>m.state.tick),[0,6,30])
+          for (const m of packets) {
+            const restart=(m.state??m.patch??m.event).restart
+            assert.equal(restart?.charge,undefined)
+            assert.equal(restart?.run,undefined)
+          }
+          assert.equal(views[seat].client.sample().restart.charge,undefined)
+          assert.equal(views[seat].replay.sample(0),null)
+          if (reference) assert.deepEqual(packets,reference[seat])
+        }
+        reference??=frames
+
+        // An untimed release must use the retained authoritative charge.
+        const direction=side||1
+        play(31,{action:'shot',edge:'release',held:0,aim:aim(-direction),move:xy(0,-direction)})
+        assert.equal(s.lastTouch.kind,'shot')
+        assert.ok(-direction*s.ball.vel.z>7)
+        assert.equal(Math.sign(s.ball.spin.y),-direction*sign)
+        advance(33)
+        for (const {state} of views) {
+          assert.equal(state.restart,null)
+          assert.deepEqual(state.ball,s.ball)
+        }
+        advance(60)
+        for (const {state,replay,events} of views) {
+          assert.equal((shootout?state.shootout.score:state.score)[team],1)
+          assert.equal(events.filter(e=>e.type==='kick').length,1)
+          if (shootout) assert.equal(replay.sample(0),null)
+          else {
+            assert.equal(replay.sample(0).tick,31)
+            assert.equal(replay.sample(0).restart,null)
+          }
+        }
+      })
+    }
+  })
+}
+
 for (const team of [0,1]) for (const [change,fresh] of [
   ['natural',false],['natural',true],['stand-in',false],['stand-in',true],
   ['unrelated',false],['rejected',false]
@@ -1410,7 +1504,7 @@ for (const team of [0,1]) for (const [change,fresh] of [
   host.input(team,command(s,team))
   host.input(taking,command(s,taking,{action:'shot',edge:'press',aim:xy(sign,.45)}))
   advance(6)
-  const {keeperId,charge,preparedTick,takerId}=views[team].state.restart
+  const {keeperId,charge,preparedTick,takerId}=structuredClone(s.restart)
   assert.equal(charge.action,'shot')
   assert.equal(keeperId!==natural.id,change==='stand-in')
   const rush=(seq,z)=>host.input(team,command(s,team,{seq,action:'rush',edge:'press',aim:xy(0,z)}))
@@ -1425,11 +1519,12 @@ for (const team of [0,1]) for (const [change,fresh] of [
   for (const seat of [0,1]) host.restore(seat)
   assert.equal(views[team].ack,4)
   assert.equal(views[team].inputSeq,7)
+  assert.deepEqual(s.restart.charge,charge)
   for (const {state} of views) {
     assert.equal(state.restart.keeperId,changed?reserve:keeperId)
     assert.equal(state.restart.keeperZ,0)
     assert.equal(state.restart.dive,undefined)
-    assert.deepEqual(state.restart.charge,charge)
+    assert.equal(state.restart.charge,undefined)
   }
   if (fresh) rush(8,-1)
   advance(7)
@@ -1439,12 +1534,14 @@ for (const team of [0,1]) for (const [change,fresh] of [
   advance(9)
   assert.equal(views[team].ack,fresh?8:changed?4:7)
   assert.equal(views[taking].ack,7)
+  assert.equal(s.restart.charge.held,.1)
+  assert.equal(s.restart.charge.action,'shot')
   for (const {client} of views) {
     const r=client.sample().restart
     assert.equal(r.dive??0,direction)
     assert.equal(r.keeperId,changed?reserve:keeperId)
     assert.equal(r.takerId,takerId)
     assert.equal(r.preparedTick,preparedTick)
-    assert.equal(r.charge.action,'shot')
+    assert.equal(r.charge,undefined)
   }
 })

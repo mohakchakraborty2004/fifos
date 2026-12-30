@@ -98,6 +98,113 @@ test('both seats keep pendingPenalty private and preserve control bytes across f
   }
 })
 
+// Public movement, keeper decisions and selection are the same in these
+// controls. Only the server's pending strike and residual run are mirrored.
+for (const phase of /** @type {const} */ (['restart', 'shootout'])) {
+  test(`${phase} penalty intent stays private across holds, cancellation, restore and release`, () => {
+    for (const team of /** @type {const} */ ([0, 1])) {
+      const { live, room } = samples()
+      const sign = phase === 'shootout' ? 1 : live.attack[team]
+      const takerId = live.selected[team]
+      const keeperId = live.players.find(p => p.team !== team && p.position === 'GK')?.id
+      const spot = { kind: 'penalty', team, takerId, pos: { x: 41.5 * sign, z: 0 },
+        keeperId, keeperZ: 0, preparedTick: 600 }
+      const visible = { ...live, phase, restart: spot, lifecycle: { lastTick: 600 } }
+      if (phase === 'shootout') visible.shootout = { team, takerId, score: [0, 0], attempt: 1, kicks: [] }
+      const changed = advance(visible, 9)
+      changed.restart.keeperZ = 0.3
+      changed.restart.dive = 1
+      changed.players[2].pos.z += 0.2
+      changed.nextSelected[team] = changed.players.find(p => p.team === team && p.position === 'MF').id
+      const released = advance(changed, 24)
+      released.phase = phase === 'shootout' ? phase : 'live'
+      released.restart = null
+      released.lastRestart = { kind: 'penalty', team, takerId, pos: spot.pos, tick: released.tick, t: 0.4 }
+      released.ball.vel.z = 5
+      const reset = advance(visible, 36)
+      reset.restart.preparedTick = reset.tick
+      if (reset.shootout) reset.shootout.attempt++
+
+      for (const seat of /** @type {const} */ ([0, 1])) {
+        const client = createSync({ seat, send: assert.fail })
+        let revision = 0
+        let control = null
+        let previous = null
+        // Exercise both private B05 baselines and already projected baselines.
+        for (const [state, intent] of /** @type {const} */ ([
+          [visible, 'press'], [advance(visible), 'hold'], [advance(visible, 6), 'cancel'],
+          [changed, 'run'], [advance(changed), 'both'], [advance(changed, 21), 'hold'],
+          [released, 'none'], [reset, 'none']
+        ])) {
+          const ack = state.tick + seat
+          const time = epoch + state.tick * 1000 / 60
+          const expected = encodeSnapshot(state, control, ack, time)
+          for (const z of [-1, 1]) {
+            const authority = structuredClone(state)
+            authority.lifecycle.pendingPenalty = phase === 'restart' && state === released ? { tick: state.tick } : null
+            const aim = { x: 0.96 * sign, z: 0.28 * z }
+            if (['press', 'hold', 'both'].includes(intent)) {
+              authority.restart.charge = { action: 'shot', aim, held: state.tick / 1000, power: 0.7, curl: 28 * z }
+            }
+            if (intent === 'run' || intent === 'both') {
+              authority.restart.run = { playerId: authority.nextSelected[team], aim, until: state.tick + 90 }
+            }
+            const original = JSON.stringify([authority, previous])
+            Object.freeze(authority.restart)
+            Object.freeze(authority.lifecycle)
+            Object.freeze(authority)
+            const frame = encodeSnapshot(authority, previous, ack, time)
+            const restore = encodeSnapshot(authority, null, ack, time)
+            assert.equal(JSON.stringify(frame), JSON.stringify(expected))
+            assert.equal(JSON.stringify(restore), JSON.stringify(encodeSnapshot(state, null, ack, time)))
+            assert.doesNotMatch(JSON.stringify([frame, restore]), /"(?:charge|run|pendingPenalty)":/)
+            if (intent === 'cancel' || (intent === 'hold' && state.tick === 603)) {
+              assert.ok(frame.type === 'delta' && !Object.hasOwn(frame.patch, 'restart'))
+            }
+            assert.equal(JSON.stringify([authority, previous]), original)
+            if (z < 0) continue
+            assert.ok(client.receive({ ...frame, revision: ++revision }))
+            assert.deepEqual(client.sample()?.restart, state.restart)
+            if (intent === 'both') {
+              assert.ok(client.receive({ v: 1, type: 'welcome', token: 'test', seat,
+                room: { ...room, matchId: state.matchId } }))
+              assert.equal(client.sample(), null)
+              assert.ok(client.receive({ ...restore, revision: ++revision }))
+              assert.deepEqual(client.sample(), state)
+            }
+            previous = seat === 0 ? authority : state
+          }
+          control = state
+        }
+        const matchId = 'new-penalty-match'
+        assert.ok(client.receive({ v: 1, type: 'load', matchId, seed: 42, rosterVersion: '1', room }))
+        assert.equal(client.sample(), null)
+        assert.ok(client.receive({ ...full({ ...live, matchId, tick: 0 }), revision: 1 }))
+        assert.equal(client.sample()?.restart, null)
+        client.dispose()
+      }
+    }
+  })
+}
+
+test('ordinary restart charge, run and unrelated action data survive full and delta frames', () => {
+  const { live } = samples()
+  const aim = { x: 0.8, z: 0.6 }
+  const charge = { action: 'pass', aim, held: 0.35, power: 0.4, curl: 12 }
+  const run = { playerId: live.nextSelected[0], aim, until: 690 }
+  const before = advance(live)
+  before.phase = 'restart'
+  before.restart = { kind: 'direct', team: 0, pos: { x: 30, z: 0 } }
+  const after = advance(before)
+  Object.assign(after.restart, { charge, run })
+  after.players[1].pendingStrike = { aim }
+  const snapshot = full(after)
+  const delta = encodeSnapshot(after, before, 1, epoch + 50)
+  if (snapshot.type !== 'snapshot' || delta.type !== 'delta') throw new Error('unexpected frame type')
+  assert.deepEqual(snapshot.state, after)
+  assert.deepEqual({ ...before, ...delta.patch }, after)
+})
+
 test('player impacts survive JSON snapshots, deltas and unchanged frames until authoritative deletion', () => {
   const { live } = samples()
   const wire = msg => JSON.parse(JSON.stringify(msg))
@@ -502,6 +609,8 @@ for (const team of [0, 1]) {
     assert.deepEqual(onLine(after), [sub.id])
     assert.equal(after.restart.preparedTick, 3)
     assert.deepEqual(after.restart.charge, before.restart.charge)
+    const publicRestart = structuredClone(after.restart)
+    delete publicRestart.charge
 
     for (const seat of [0, 1]) {
       let now = 0
@@ -516,7 +625,7 @@ for (const team of [0, 1]) {
         const shown = client.sample(ms)
         assert.deepEqual(onLine(shown), [sub.id])
         assert.deepEqual(shown.players, after.players)
-        assert.deepEqual(shown.restart, after.restart)
+        assert.deepEqual(shown.restart, publicRestart)
       }
 
       // An unchanged assignment with normal movement still interpolates.
@@ -794,6 +903,8 @@ for (const phase of ['goal', 'kickoff']) {
 
 function checkReassignment(before, after, ids) {
   const find = (s, id) => s.players.find(p => p.id === id)
+  const publicRestart = structuredClone(after.restart)
+  if (publicRestart.kind === 'penalty') delete publicRestart.charge
   const runner = after.players.find(p => p.team === after.restart.team && p.position === 'MF' &&
     !ids.includes(p.id) && !after.selected.includes(p.id))
   runner.pos.x += 0.4
@@ -808,7 +919,7 @@ function checkReassignment(before, after, ids) {
     for (const ms of [150, 175, 199]) {
       const timing = {}
       const shown = client.sample(ms, timing)
-      assert.deepEqual(shown.restart, after.restart)
+      assert.deepEqual(shown.restart, publicRestart)
       assert.deepEqual(shown.selected, after.selected)
       assert.deepEqual(shown.nextSelected, after.nextSelected)
       const taker = after.restart.takerId

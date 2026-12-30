@@ -8,13 +8,23 @@ function publicValue(key, value) {
   return /(?:token|secret|password|credential)s?$/i.test(key) ? undefined : value
 }
 
-// B12 needs the tracker in authority clones. Compare only public fields so
-// opening or settling an attempt alone cannot emit a lifecycle replacement.
+// Project both baselines before diffing. A private edit alone must not
+// trigger a replacement or disclose the taker's intent to either seat.
 /** @param {State & {lifecycle?:Record<string,unknown>}} state */
 function publicState(state) {
-  if (!state.lifecycle || !Object.hasOwn(state.lifecycle, 'pendingPenalty')) return state
-  const { pendingPenalty, ...lifecycle } = state.lifecycle
-  return { ...state, lifecycle }
+  let view = state
+  if (state.lifecycle && Object.hasOwn(state.lifecycle, 'pendingPenalty')) {
+    const { pendingPenalty, ...lifecycle } = state.lifecycle
+    view = { ...view, lifecycle }
+  }
+  /** @type {(import('../contracts/index.mjs').Restart & {released?:boolean,charge?:unknown,run?:unknown})|null} */
+  const award = state.restart
+  if (award?.kind === 'penalty' && !award.released) {
+    // A residual receiver run also carries aim. Penalties have no receiver.
+    const { charge, run, ...restart } = award
+    view = { ...view, restart }
+  }
+  return view
 }
 
 /** @param {State} s @param {State} base */

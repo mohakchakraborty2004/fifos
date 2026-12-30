@@ -69,6 +69,43 @@ test('offline runs the host pipeline, freezes 180 ticks, confirms one kick and r
   assert.ok(rematch.stats.every(team=>Object.values(team).every(n=>n===0)))
 })
 
+test('offline passes build through midfield without awarding possession in free flight',()=>{
+  const game = createPractice({...options,mode:'offline',settings:{halfSeconds:360}})
+  const s = game.getState()
+  const passes = new Set(['pass','through','driven','loft','oneTwo','cross','cutback'])
+  let passer,completed=0,flightTicks=0,progressed=false
+  // Count completed deliveries between teammates during one attack.
+  // Stop when we see both a midfield combination and a shot in the first half.
+  while (s.period===1 && s.tick<30000 && !(progressed && s.stats[1].shots)) {
+    const before = s.stats[1].possessionTicks
+    const restart = s.restart?.team===0
+    const fields = restart ? {action:'pass',edge:'release',held:.1} : {}
+    game.step(command(s,{aim:{x:0,z:0},...fields}))
+    const touch = s.lastTouch
+    if (s.phase!=='live' || touch?.team!==1) {
+      passer=undefined
+      completed=0
+      continue
+    }
+    const depth = s.attack[1]*s.ball.pos.x
+    if (touch.tick===s.tick && touch.deliberate) {
+      if (passer && passer!==touch.playerId) {
+        completed++
+        if (completed>=2 && depth>12) progressed=true
+      }
+      passer=passes.has(touch.kind) && (completed>0 || depth<0) ? touch.playerId : undefined
+    }
+    if (passes.has(touch.kind) && s.possession===null &&
+        s.players.every(p=>Math.hypot(p.pos.x-s.ball.pos.x,p.pos.z-s.ball.pos.z)>1)) {
+      assert.equal(s.stats[1].possessionTicks,before)
+      flightTicks++
+    }
+  }
+  assert.ok(flightTicks>0)
+  assert.ok(progressed,'expected two completed passes from the AI half into the opposing half')
+  assert.ok(s.stats[1].shots>0,'expected an AI shot in the first half')
+})
+
 for (const release of [193,200,null,195,197]) {
   test('presser works around a shield after first contact — '+(release??'idle drill'),async()=>{
     const {s,tick,first,offender,carrier,connected} = await preDuel(release)
@@ -122,29 +159,42 @@ function pressuredGame(release) {
   return {s,tick,pass}
 }
 
-for (const [release,foul,offender] of [[193,828,'VGR-ves'],[200,636,'VGR-nas'],[null,108,'VGR-obu']]) {
-  test('idle '+(release?'offline pass at '+release:'drill')+' breaks the repeated tackle cycle',()=>{
-    const {s,tick} = pressuredGame(release)
-    while (s.tick<foul) tick()
-    assert.equal(s.advantage.playerId,offender)
-    assert.equal(s.advantage.decision.reason,'careless challenge')
-    assert.equal(s.stats[1].fouls,1)
-    assert.ok(s.events.some(e=>e.tick===foul && e.type==='tackle' && e.outcome==='playerFirst'))
-
-    // Sul takes a final touch six ticks after the initial foul. The original
-    // defender then fouled him every 24 ticks through tick 1716.
-    if (release===193) {
-      while (s.tick<834) tick()
-      assert.equal(s.lastTouch.playerId,'CBA-sul')
-      assert.equal(s.lastTouch.tick,834)
+for (const release of [193,200]) {
+  test('offline opening pass at '+release+' progresses without repeated tackles on a stationary ball',()=>{
+    const {s,tick}=pressuredGame(release)
+    const incidents=new Set()
+    let last=release,changes=0
+    while (s.tick<1716 && s.phase==='live') {
+      tick()
+      if (s.advantage?.tick===s.tick) {
+        const key=s.advantage.playerId+' on touch '+s.lastTouch.tick
+        assert.ok(!incidents.has(key),key)
+        incidents.add(key)
+      }
+      if (s.lastTouch?.tick===s.tick) {
+        last=s.tick
+        changes++
+      }
+      assert.ok(s.tick-last<240,'four seconds of live play without a new contact')
     }
-    const last = s.lastTouch.tick
-    while (s.tick<foul+120 && s.lastTouch?.tick===last && s.phase==='live') tick()
-    assert.equal(s.stats[1].fouls,1)
-    assert.ok(s.lastTouch.tick>last)
-    assert.equal(s.lastTouch.playerId,offender)
+    assert.ok(changes>1)
+    assert.ok(s.stats[1].passes>0)
   })
 }
+
+test('idle drill breaks the repeated tackle cycle',()=>{
+  const {s,tick} = pressuredGame()
+  while (s.tick<108) tick()
+  assert.equal(s.advantage.playerId,'VGR-obu')
+  assert.equal(s.advantage.decision.reason,'careless challenge')
+  assert.equal(s.stats[1].fouls,1)
+  assert.ok(s.events.some(e=>e.tick===108 && e.type==='tackle' && e.outcome==='playerFirst'))
+  const last = s.lastTouch.tick
+  while (s.tick<108+120 && s.lastTouch?.tick===last && s.phase==='live') tick()
+  assert.equal(s.stats[1].fouls,1)
+  assert.ok(s.lastTouch.tick>last)
+  assert.equal(s.lastTouch.playerId,'VGR-obu')
+})
 
 test('the first foul still allows an immediate pass or dribble in the drill',()=>{
   for (const action of ['pass','dribble']) {

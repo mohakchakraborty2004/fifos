@@ -313,6 +313,92 @@ test('crowd projection does not invent a third impact and is independent of line
   assert.deepEqual(run(false), run(true))
 })
 
+test('held keeper evidence captures both pair orientations before a new stumble', () => {
+  for (const homeKeeper of [false, true]) for (const reverse of [false, true]) {
+    const { s, ctx, a, b } = fixture('none')
+    const [keeper, p] = homeKeeper ? [a, b] : [b, a]
+    const sign = homeKeeper ? -1 : 1
+    keeper.position = 'GK'
+    keeper.pos = v(0.5 * sign)
+    p.pos = v()
+    p.vel = v(6 * sign)
+    s.ball.heldBy = keeper.id
+    ctx.commands[p.id] = { ...command('tackle'), move: v(3 * sign, 4) }
+    if (reverse) s.players.reverse()
+    planDuels(s, ctx)
+    assert.equal(ctx.evidence.length, 1)
+    const [{ t, ...e }] = ctx.evidence
+    assert.ok(Math.abs(t - 0.4) < 1e-10)
+    assert.deepEqual(e, { type: 'keeperContact', playerId: p.id, team: p.team, victimId: keeper.id,
+      pos: v(), depth: 0.56 - 0.5, playerIn: 6, keeperIn: 0, speed: 6, drive: 0.6 })
+    assert.equal(p.impact.kind, 'stumble')
+    assert.ok(p.recovery > 0 && p.vel.x * sign < 6 && p.pos.x * sign < 0)
+    assert.deepEqual(ctx.contacts, [])
+    assert.deepEqual(s.events, [])
+  }
+})
+
+test('inward drive is distinct from speed, keeper motion and pre-existing recovery', () => {
+  function observe(move, vel, recovery = 0) {
+    const { s, ctx, a, b } = fixture('none')
+    s.ball.heldBy = b.id
+    b.pos = v(0, 0.55)
+    b.vel = v(0, -2)
+    a.vel = vel
+    a.recovery = recovery
+    ctx.commands[a.id].move = move
+    planDuels(s, ctx)
+    return ctx.evidence[0]
+  }
+  const coast = observe(v(), v(3, 4))
+  assert.equal(coast.playerIn, 4)
+  assert.equal(coast.speed, 5)
+  assert.equal(coast.keeperIn, 2)
+  assert.equal(coast.drive, 0)
+  assert.equal(observe(v(0, 0.25), v()).drive, 0.25)
+  assert.equal(observe(v(0, 1), v(0, 2), dt).drive, 0)
+  assert.equal(observe(v(0, -1), v(0, -1)).playerIn, -1)
+  assert.equal(observe(v(0, -1), v(0, -1)).drive, 0)
+  assert.equal(observe(v(1), v(3)).playerIn, 0)
+})
+
+test('only original opposing pairs with the holder supply evidence', () => {
+  const { s, ctx, a, b } = fixture('none')
+  s.ball.heldBy = b.id
+  b.pos.x = 0.57
+  const teammate = player('third', b.team, 1)
+  s.players.push(teammate)
+  planDuels(s, ctx)
+  assert.ok(b.pos.x < 0.57 && a.pos.x < 0) // projection reached the opponent
+  assert.deepEqual(ctx.evidence, [])
+  // At the next step there are two real opposing contacts. The first
+  // impulse must not change the keeper velocity sampled for the second.
+  teammate.team = a.team
+  b.pos = v(0.5)
+  a.pos = v()
+  a.vel = v(6)
+  b.vel = v(1)
+  teammate.pos = v(1)
+  planDuels(s, ctx)
+  assert.deepEqual(ctx.evidence.map(e => [e.playerId, e.keeperIn]), [[a.id, -1], [teammate.id, 1]])
+})
+
+test('a catch proposal or immediate release block supplies no held-pair evidence', () => {
+  for (const kind of ['catch', 'throw']) {
+    const { s, ctx, a, b } = fixture('none')
+    a.position = 'GK'
+    b.pos.x = 0.52
+    s.ball.pos = xyz(0.33, 1.1)
+    if (kind === 'catch') s.ball.vel.x = 5
+    ctx.contacts.push({ id: kind, playerId: a.id, team: a.team, kind, t: 0,
+      pos: { ...s.ball.pos }, radius: 0.1, vel: xyz(), ...(kind === 'throw' ? { impulse: xyz(4.3) } : {}) })
+    planDuels(s, ctx)
+    assert.deepEqual(ctx.evidence, [])
+    assert.equal(ctx.contacts[1].kind, 'body')
+    assert.equal(ctx.contacts[1].t, 0)
+  }
+})
+
 test('held balls and dead play ignore tackle inputs', () => {
   for (const phase of ['live', 'restart', 'stoppage']) {
     const { s, ctx, a } = fixture()
@@ -413,6 +499,21 @@ test('B04 input through B03, C04, C05 and B02', {
   const { movePlayer } = await import('../movement/index.mjs')
   const { planStrikes } = await import('../strike/index.mjs')
   const { stepBall } = await import('../ball/index.mjs')
+
+  await t.test('the last B03 recovery step has no drive even after its timer expires', () => {
+    const { s, ctx, a, b } = fixture('none')
+    s.ball.heldBy = b.id
+    b.pos = v(0.54)
+    a.vel = v(1)
+    a.recovery = dt
+    ctx.commands[a.id].move = v(1)
+    ctx.recoveryLocked = new Set([a.id])
+    movePlayer(a, ctx.commands[a.id], ctx)
+    assert.equal(a.recovery, 0)
+    planDuels(s, ctx)
+    assert.ok(ctx.evidence[0].playerIn > 0)
+    assert.equal(ctx.evidence[0].drive, 0)
+  })
 
   function play(x, attacking, index = 1) {
     const { live: s } = samples()

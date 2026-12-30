@@ -129,7 +129,7 @@ function separate(players, side) {
  * Called after every ball contact and challenge has been planned. No ball
  * writes. B03 owns subsequent braking, balance regain and recovery countdown.
  * @param {import('../contracts/index.mjs').State} s
- * @param {import('../contracts/index.mjs').Context} ctx
+ * @param {import('../contracts/index.mjs').Context & {recoveryLocked?:ReadonlySet<string>}} ctx
  * @param {Player[]} players
  * @param {{p:Player,victim:Player|null,normal:V2,axis:V2,evidence:{kind:string,t:number}}[]} challenges
  * @returns {Map<string,number>} First disruptive contact fraction by player ID.
@@ -169,6 +169,22 @@ export function resolveImpacts(s, ctx, players, challenges) {
         const gap = Math.hypot(x, z)
         const normal = gap ? { x: x/gap, z: z/gap } : a.facing
         pairs.push({ a: side(a), b: side(b), normal, kind: null, bodies, t })
+        // C08 has already cleared heldBy on release. Observe each opposing
+        // pair once, before any impulse, recovery change or crowd projection.
+        const holder = s.ball.heldBy
+        if (holder && a.team !== b.team && (a.id === holder || b.id === holder)) {
+          const keeper = a.id === holder ? a : b
+          const p = keeper === a ? b : a
+          // Point from opponent to keeper. Coincident centres have no inward axis.
+          const sign = !gap ? 0 : keeper === a ? -1 : 1
+          const locked = ctx.recoveryLocked?.has(p.id) || p.recovery > 0
+          const move = locked ? null : ctx.commands[p.id]?.move
+          const drive = move ? clamp(sign * dot(move, normal) / Math.max(1, Math.hypot(move.x, move.z))) : 0
+          ctx.evidence.push({ type: 'keeperContact', playerId: p.id, team: p.team, victimId: keeper.id,
+            pos: { ...p.pos }, t, depth: Math.max(0, diameter - gap),
+            playerIn: sign * dot(p.vel, normal) || 0, keeperIn: -sign * dot(keeper.vel, normal) || 0,
+            speed: Math.hypot(p.vel.x, p.vel.z), drive })
+        }
       }
     }
   }

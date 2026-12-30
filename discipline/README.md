@@ -39,8 +39,10 @@ Under [Law 12](https://www.theifab.com/laws/latest/fouls-and-misconduct/), an op
 The following thresholds are simulation choices. All must hold.
 
 - The bodies overlap (`depth > 0`). C05 supplies zero drive for coincident centres and movement locked by recovery. A stumble caused by this impact does not cancel the approach.
-- The inward command component `drive` is at least `√½`. Inward speed `playerIn` is at least `√½ × speed`, so a glancing run with a late turn is excluded.
+- The command and motion each fall within 45° of the inward normal. This requires `drive ≥ moveStrength × √½` and `playerIn ≥ speed × √½`. A partial analog command can qualify. It must also satisfy `drive × 9.5 ≥ 0.5`, the minimum inward command capable of sustaining the pressure margin at maximum sprint pace.
 - `playerIn ≥ |keeperIn| + 0.5 m/s`. Both speeds are signed toward the other player. This requires actual closing motion and gives the opponent at least C05's pressure margin over the keeper's contribution.
+
+C05 reports each opponent’s inward speed before contact, commanded inward pace and net speed added by other players excluding the keeper. If that impulse takes the opponent from below 0.5 m/s to at least 0.5 m/s, C10 records the player for the next tick in `discipline.shove`. On consecutive ticks with the same holder, a previously pushed player is exempt while still moving inward at least 0.5 m/s and faster than commanded. A new impulse cannot erase a current charge. Reaching commanded pace, losing inward motion, missing evidence, release or a stoppage ends the exemption.
 
 The defending team receives a direct free kick at the opponent's pre-separation position, also a legal [Law 13](https://www.theifab.com/laws/latest/free-kicks/) spot inside its own goal area. The normal timing, severity and card rules apply. Continued hand control alone gives no advantage. An explicit `clearChance` or `advantage` assessment can permit continuation. The evidence cannot distinguish an earlier voluntary run followed by coasting from a forced approach with zero drive. Very slow pressure, weak analog input and interference without player contact remain outside this test.
 

@@ -3,7 +3,7 @@ import { pitch, restartPosition } from '../pitch/index.mjs'
 
 /**
  * @import {V2, Team, State, Context, Player, Restart, Card} from '../contracts/index.mjs'
- * @import {Call, Foul} from './index.mjs'
+ * @import {Call, Foul, Memory} from './index.mjs'
  * @typedef {object} Report
  * @property {string} [type]
  * @property {string} [kind]
@@ -19,6 +19,10 @@ import { pitch, restartPosition } from '../pitch/index.mjs'
  * @property {number} [force]
  * @property {number} [depth]
  * @property {number} [drive]
+ * @property {number} [moveStrength]
+ * @property {number} [preIn]
+ * @property {number} [targetIn]
+ * @property {number} [deltaIn]
  * @property {number} [playerIn]
  * @property {number} [keeperIn]
  * @typedef {Report & Partial<Record<
@@ -109,6 +113,54 @@ function severity(e, offender, victim, canPlay) {
   return null
 }
 
+const PRESSURE = 0.5 // C05 pressure threshold in m/s
+const EPS = 1e-12
+
+/**
+ * A third-party impulse can put a slow opponent over the charge threshold.
+ * C05 measured this tick's keeper contact before those impulses. Only a
+ * prior shove can excuse it, and only while speed exceeds commanded pace.
+ * Check the previous holder before handling() can replace control.
+ * @param {State} s @param {Context} ctx @param {Memory} m
+ */
+export function forcedApproaches(s, ctx, m) {
+  const prior = m.shove
+  delete m.shove
+  const holder = s.ball.heldBy
+  if (!holder || m.control?.id !== holder || ctx.touches.length || s.phase !== 'live') return
+  const keeper = s.players.find(p => p.id === holder)
+  if (!keeper || effectiveKeeper(s, keeper.team)?.id !== holder) return
+  const previous = prior?.tick === s.tick - 1 && Array.isArray(prior.ids) &&
+    prior.ids.every(id => typeof id === 'string') ? prior.ids : []
+  /** @type {Set<string>} */
+  const blocked = new Set()
+  const ids = []
+  /** @type {Evidence[]} */
+  const reports = ctx.evidence
+  for (const e of reports) {
+    if (e.type !== 'keeperApproach' || e.victimId !== holder || e.team === keeper.team) continue
+    const { playerId, preIn, targetIn, deltaIn } = e
+    if (!playerId || preIn == null || targetIn == null || deltaIn == null ||
+        !Number.isFinite(preIn) || !Number.isFinite(targetIn) || !Number.isFinite(deltaIn)) continue
+    const closing = preIn + EPS >= PRESSURE
+    const excess = closing && previous.includes(playerId) && preIn > targetIn + EPS
+    const pushed = !closing && preIn + deltaIn + EPS >= PRESSURE
+    if (!excess && !pushed) continue
+    const p = s.players.find(p => p.id === playerId && p.team === e.team && !p.red)
+    if (!p) continue
+    if (excess) blocked.add(playerId)
+
+    // Keeper collisions also affect the outgoing velocity. Never carry the
+    // exemption past a break in inward motion, even on a crowded tick.
+    if (preIn + deltaIn + EPS < PRESSURE) continue
+    const x = keeper.pos.x - p.pos.x, z = keeper.pos.z - p.pos.z
+    const gap = Math.hypot(x, z)
+    if (gap && (p.vel.x * x + p.vel.z * z) / gap + EPS >= PRESSURE) ids.push(playerId)
+  }
+  if (ids.length) m.shove = { tick: s.tick, ids }
+  return blocked
+}
+
 /**
  * C05 measures the pair before impulses and separation. Drive already
  * accounts for recovery at movement entry. A new stumble can start here.
@@ -117,12 +169,15 @@ function severity(e, offender, victim, canPlay) {
  * @param {Report} e
  */
 function activeCharge(e) {
-  const { t, pos, depth, drive, playerIn, keeperIn, speed } = e
-  if (t == null || !pos || depth == null || drive == null ||
+  const { t, pos, depth, drive, moveStrength, playerIn, keeperIn, speed } = e
+  if (t == null || !pos || depth == null || drive == null || moveStrength == null ||
       playerIn == null || keeperIn == null || speed == null) return false
   return t >= 0 && t <= 1 && Number.isFinite(pos.x) && Number.isFinite(pos.z) &&
-    depth > 0 && drive >= Math.SQRT1_2 && speed > 0 && playerIn >= speed * Math.SQRT1_2 &&
-    playerIn >= Math.abs(keeperIn) + 0.5
+    depth > 0 && Number.isFinite(moveStrength) && moveStrength <= 1 && drive <= moveStrength + EPS &&
+    // Even at maximum sprint pace, less inward input cannot sustain 0.5 m/s.
+    drive * 9.5 + EPS >= PRESSURE && drive + EPS >= moveStrength * Math.SQRT1_2 &&
+    speed > 0 && playerIn + EPS >= speed * Math.SQRT1_2 &&
+    playerIn + EPS >= Math.abs(keeperIn) + PRESSURE
 }
 
 /**

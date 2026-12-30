@@ -100,12 +100,16 @@ export function intent(s,r,sign,ctx) {
   const aim = direction(r,cmd,sign)
   if (cmd.action === 'run' && cmd.edge === 'press') startRun(s,r,aim)
   if (!strikes.has(cmd.action)) return null
+  // A ball set on the turf is struck with the foot. Physics and keeper
+  // handling both use the contact kind produced from this charge.
+  const aerial = cmd.action === 'header' || cmd.action === 'volley'
+  const action = aerial && s.ball.pos.y <= pitch.ballRadius ? 'shot' : cmd.action
   // B04 reports elapsed time even on coalesced holds. A shorter sample
   // can be the first evidence of a new press after rejected edges.
   // Only an untimed release reuses the last matching charge.
-  const held = cmd.edge === 'release' && cmd.held === 0 && r.charge?.action === cmd.action
+  const held = cmd.edge === 'release' && cmd.held === 0 && r.charge?.action === action
     ? r.charge.held : cmd.held
-  r.charge = {action:cmd.action,aim,held,power:power(held),
+  r.charge = {action,aim,held,power:power(held),
     curl:clamp(cmd.move.z*sign,-1,1)*(cmd.shield ? 55 : 28)}
   return cmd.edge === 'release' ? r.charge : null
 }

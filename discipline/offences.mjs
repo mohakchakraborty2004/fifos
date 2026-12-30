@@ -8,6 +8,7 @@ import { pitch, restartPosition } from '../pitch/index.mjs'
  * @property {string} [type]
  * @property {string} [kind]
  * @property {string} [playerId]
+ * @property {Team} [team]
  * @property {string|null} [victimId]
  * @property {number|null} [ballT]
  * @property {number|null} [playerT]
@@ -16,6 +17,10 @@ import { pitch, restartPosition } from '../pitch/index.mjs'
  * @property {number} [t]
  * @property {number} [speed]
  * @property {number} [force]
+ * @property {number} [depth]
+ * @property {number} [drive]
+ * @property {number} [playerIn]
+ * @property {number} [keeperIn]
  * @typedef {Report & Partial<Record<
  *   'ballFirst'|'reckless'|'dangerous'|'dangerousFollowThrough'|'excessive'|'careless'|
  *   'behind'|'fromBehind'|'late'|'highContact'|'canPlayBall'|'opportunityToPlay'|'attemptToPlay'|
@@ -105,6 +110,22 @@ function severity(e, offender, victim, canPlay) {
 }
 
 /**
+ * C05 measures the pair before impulses and separation. Drive already
+ * accounts for recovery at movement entry. A new stumble can start here.
+ * Require both intent and travel within 45 degrees of the inward normal,
+ * with the opponent contributing at least C05's pressure margin (m/s).
+ * @param {Report} e
+ */
+function activeCharge(e) {
+  const { t, pos, depth, drive, playerIn, keeperIn, speed } = e
+  if (t == null || !pos || depth == null || drive == null ||
+      playerIn == null || keeperIn == null || speed == null) return false
+  return t >= 0 && t <= 1 && Number.isFinite(pos.x) && Number.isFinite(pos.z) &&
+    depth > 0 && drive >= Math.SQRT1_2 && speed > 0 && playerIn >= speed * Math.SQRT1_2 &&
+    playerIn >= Math.abs(keeperIn) + 0.5
+}
+
+/**
  * Classify one C05 report. Return a restart and the independent misconduct
  * that survives successful advantage. No player or event mutations here.
  * @param {State} s @param {Context} ctx @param {Evidence} e @returns {Foul|null}
@@ -115,6 +136,14 @@ export function classify(s, ctx, e) {
   if (!player || player.red) return null
   const victim = s.players.find(p => p.id === e.victimId)
   if (victim?.team === player.team) return null
+  const keeperCharge = e.type === 'keeperContact'
+  if (keeperCharge) {
+    if (!victim || victim.red || player.team !== e.team || s.ball.heldBy !== victim.id ||
+        effectiveKeeper(s, victim.team)?.id !== victim.id || ctx.touches.length || !activeCharge(e)) return null
+    // Continuing to hold the ball supplies no new benefit by itself.
+    e = { ...e, type: 'challenge', careless: true, canPlayBall: false,
+      advantage: e.advantage ?? (e.clearChance === true) }
+  }
   const kind = e.type === 'challenge' ? e.kind : e.type
   const hand = kind === 'handball' || e.handball
   const hold = kind === 'hold' || kind === 'holding' || e.holding
@@ -139,7 +168,7 @@ export function classify(s, ctx, e) {
   // A body or block report alone does not establish an active challenge.
   if ((kind === 'body' || kind === 'block') && !hold && !push && !hand && !impedes &&
       !e.careless && !e.late && level === 'careless challenge') return null
-  let reason = level
+  let reason = keeperCharge && level === 'careless challenge' ? 'charging the goalkeeper' : level
   let indirect = false
   if (hand) {
     if (effectiveKeeper(s, player.team)?.id === player.id && inArea(s, player.team, pos)) return null

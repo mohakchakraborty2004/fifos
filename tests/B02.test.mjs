@@ -942,3 +942,151 @@ test('gather distance uses elapsed simulation seconds across step sizes', () => 
     near(separation(initial, s.ball.pos), 0.75)
   }
 })
+
+// Compare all authoritative outputs, including ordered events and the full
+// referee path, for the same tick with and without a cutoff request.
+function sampled(initial, contacts = []) {
+  function solve(request) {
+    const s = structuredClone(initial)
+    s.tick++
+    const ctx = { dt, contacts: structuredClone(contacts), touches: [], rng: assert.fail,
+      emit(type, data) { s.events.push({ type, ...data }) }, ...request }
+    stepBall(s, ctx)
+    return { s, ctx }
+  }
+  const { s, ctx } = solve()
+  assert.ok(!('ballSample' in ctx))
+  function at(t) {
+    const result = solve({ ballSampleAt: t })
+    assert.deepEqual(result.s, s)
+    for (const key of ['path', 'touches', 'contacts']) assert.deepEqual(result.ctx[key], ctx[key])
+    const value = result.ctx.ballSample
+    assert.equal(value.t, t)
+    assert.notEqual(value.pos, result.s.ball.pos)
+    assert.notEqual(value.vel, result.s.ball.vel)
+    assert.ok(result.ctx.path.every(p => p.pos !== value.pos))
+    return value
+  }
+  assert.deepEqual(at(1), { t: 1, pos: s.ball.pos, vel: s.ball.vel, heldBy: s.ball.heldBy })
+  return { s, ctx, at }
+}
+
+test('cutoff at tick end includes the last impact and reused contexts retain no stale sample', () => {
+  const ctx = { dt, contacts: [contact({ t: 1 })], touches: [], emit() {}, ballSampleAt: 1 }
+  const s = state()
+  stepBall(s, ctx)
+  assert.equal(ctx.touches[0].t, 1)
+  assert.deepEqual(ctx.ballSample.vel, s.ball.vel)
+  near(ctx.ballSample.vel.x, 10)
+  ctx.contacts = []
+  for (const t of [undefined, -0.01, 1.01, NaN, Infinity, null]) {
+    ctx.ballSampleAt = t
+    stepBall(s, ctx)
+    assert.ok(!('ballSample' in ctx))
+  }
+})
+
+test('cutoff keeps post-touch velocity when path subtraction flips the control threshold', () => {
+  const pos = v(0.77, r)
+  const first = contact({ kind: 'dribble', t: 0.4000000000000006, pos, impulse: v(3.50965 * mass), spin: v() })
+  const late = contact({ id: 'b', kind: 'block', t: 0.400000000002, pos, impulse: v(-5) })
+  const { ctx, at } = sampled(state(pos), [first, late])
+  const [a, b] = ctx.touches
+  assert.ok(a.t <= 0.4 + 1e-12 && b.t > 0.4 + 1e-12)
+  const slope = (b.pos.x - a.pos.x) / ((b.t - a.t) * dt)
+  assert.ok(slope > 3.5)
+  const alone = sampled(state(pos), [first])
+  const line = alone.ctx.path.find(p => p.t > a.t)
+  assert.ok((line.pos.x - a.pos.x) / ((line.t - a.t) * dt) < 3.5)
+  assert.deepEqual(at(0.4), alone.at(0.4))
+  near(at(0.4).vel.x, 3.50965, 1e-14)
+  near(at(a.t - 2e-12).vel.x, 0)
+  assert.ok(at(b.t).vel.x < 0)
+})
+
+test('cutoff includes simultaneous touches at zero and in play, excluding later impulses', () => {
+  for (const t of [0, 0.4]) {
+    const a = contact({ t, id: 'a', impulse: v(mass), spin: v() })
+    const b = contact({ t, id: 'b', impulse: v(2 * mass), spin: v() })
+    const late = contact({ t: 0.6, id: 'c', impulse: v(-3) })
+    const { ctx, at } = sampled(state(), [late, b, a])
+    assert.deepEqual(ctx.touches.map(q => q.t), [t, t, 0.6])
+    near(at(t).vel.x, 3)
+    near(at(t + 0.5e-12).vel.x, 3)
+    if (t) near(at(t - 0.5e-12).vel.x, 3)
+    assert.ok(at(0.6).vel.x < 0)
+  }
+})
+
+test('interior cutoff integrates a partial trapezoid independent of later contacts', () => {
+  const first = contact({ kind: 'block', t: 0.141836, impulse: v(3.5221 * mass), spin: v() })
+  const expected = predictFlight(state(v(0, r), v(3.5221)).ball, (0.4 - first.t) * dt)
+  const baseline = sampled(state(), [first]).at(0.4)
+  assert.ok(expected.vel.x > 3.5)
+  near(baseline.vel.x, expected.vel.x, 1e-14)
+  near(baseline.pos.x, expected.pos.x, 1e-14)
+  for (const t of [0.400000000002, 0.48, 0.6]) {
+    const late = contact({ t, id: 'b', kind: 'dribble', impulse: v(-1.72) })
+    const { at, ctx } = sampled(state(), [first, late])
+    assert.equal(ctx.touches.length, 2)
+    assert.deepEqual(at(0.4), baseline)
+    assert.ok(at(t).vel.x < 0)
+  }
+})
+
+test('a later contact pre-empting turf cannot change an earlier sample', () => {
+  const s = state(v(0, 0.118), v(3, -1))
+  const ground = sampled(s)
+  const hit = ground.ctx.path.find(q => q.pos.y === r)
+  const boot = sampled(s, [contact({ t: 0.44, impulse: v(0, 5 * mass) })])
+  assert.ok(hit.t > 0.45 && boot.ctx.path.every(p => p.pos.y > r))
+  assert.deepEqual(ground.at(0.4), boot.at(0.4))
+  assert.ok(ground.at(0.45).vel.y < 0 && boot.at(0.45).vel.y > 0)
+  assert.ok(ground.at(hit.t - 2e-12).vel.y < 0)
+  const after = ground.at(hit.t)
+  assert.deepEqual(after.pos, hit.pos)
+  assert.ok(after.vel.y > 0)
+  assert.deepEqual(ground.at(hit.t - 0.5e-12).vel, after.vel)
+})
+
+test('frame samples switch to the exact rebound at contact and stay close to the swept path', () => {
+  for (const sign of [-1, 1]) {
+    const s = state(v(52 * sign, 1, postZ), v(35 * sign))
+    const { s: final, ctx, at } = sampled(s)
+    const hit = final.events.find(e => e.type === 'post')
+    const point = ctx.path.find(p => p.t === hit.t)
+    assert.ok(at(hit.t - 2e-12).vel.x * sign > 0)
+    const after = at(hit.t)
+    assert.deepEqual(after.pos, point.pos)
+    assert.ok(after.vel.x * sign < 0)
+    assert.deepEqual(at(hit.t - 0.5e-12).vel, after.vel)
+    for (const t of [0.1, 0.4, hit.t - 2e-12, 0.6, 0.9]) {
+      const a = ctx.path.findLast(p => p.t <= t), b = ctx.path.find(p => p.t > t)
+      const u = (t - a.t) / (b.t - a.t)
+      const chord = Object.fromEntries(['x', 'y', 'z'].map(k => [k, a.pos[k] + (b.pos[k] - a.pos[k]) * u]))
+      assert.ok(separation(at(t).pos, chord) < 0.00005)
+    }
+  }
+})
+
+test('cutoff distinguishes the incoming shot, confirmed catch and moving held centre', () => {
+  const s = heldState(1, v(50.4, 1))
+  s.ball.heldBy = s.lastTouch = null
+  s.ball.vel = v(10)
+  const glove = contact({ kind: 'catch', playerId: 'gk', team: 1, t: 0.4, pos: s.ball.pos, impulse: undefined })
+  const { ctx, at } = sampled(s, [glove])
+  assert.equal(at(0.3).heldBy, null)
+  assert.ok(at(0.3).vel.x > 9)
+  for (const t of [0.4, 0.8]) {
+    assert.deepEqual(at(t), { t, pos: ctx.touches[0].pos, vel: v(), heldBy: 'gk' })
+  }
+  const carry = heldState(1, v(52.26, 0.35, postZ))
+  carry.players[0].pos = { x: 52.4, z: postZ }
+  carry.players[0].facing.x = 1
+  const held = sampled(carry)
+  const middle = held.at(0.5)
+  assert.equal(middle.heldBy, 'gk')
+  assert.deepEqual(middle.vel, v())
+  near(middle.pos.x, 52.27)
+  assert.ok(middle.pos.y > 0.35 && middle.pos.y < held.s.ball.pos.y)
+})

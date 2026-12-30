@@ -3,8 +3,10 @@ import { effectiveKeeper } from '../contracts/keeper.mjs'
 
 /** @typedef {import('../contracts/index.mjs').Ball} Ball */
 /** @typedef {import('../contracts/index.mjs').State & {ball:{applied?:string[]}}} State */
-/** @typedef {import('../contracts/index.mjs').Context} Context */
-/** @typedef {{s:State,ctx:Context,used:Set<string>,strikes:Set<string>}} World */
+/** @typedef {import('../contracts/index.mjs').Context & {
+ *   ballSampleAt?:number, ballSample?:{t:number,pos:V3,vel:V3,heldBy:string|null}
+ * }} Context */
+/** @typedef {{s:State,ctx:Context,used:Set<string>,strikes:Set<string>,sampleAt?:number}} World */
 /** @typedef {{a:V3,b:V3,radius:number}} Segment */
 /** @typedef {{lo:V3,hi:V3,part:string,radius:number,type:'post'|'net'}} Surface */
 
@@ -32,6 +34,7 @@ const DRY = { bounce: 0.68, loss: 0.0037, friction: 0.45, rolling: 1.12 }
 const WET = { bounce: 0.66, loss: 0.0096, friction: 0.25, rolling: 0.82 }
 const surface = (weather = 'dry') => weather === 'wet' || weather === 'rain' ? WET : DRY
 const EPS = 1e-9
+const SAMPLE_TIE = 1e-12 // Normalized tick fraction, independent of collision tolerances.
 /** @type {(keyof V3)[]} */
 const axes = ['x', 'y', 'z']
 /** @type {['x'|'z', number][]} */
@@ -460,15 +463,37 @@ function gather(s, keeper, ctx) {
   return carryPath(from, next, ctx.path)
 }
 
+/** @param {Ball} b @param {number} t @param {V3} [pos] */
+function snapshot(b, t, pos = b.pos) {
+  return { t, pos: { ...pos }, vel: { ...b.vel }, heldBy: b.heldBy ?? null }
+}
+
+// A carry can slide around a post. Follow its actual segments, retaining
+// the keeper's zero free-ball velocity even while the centre moves.
+/** @param {Context['path']} path @param {number} t */
+function carriedPosition(path, t) {
+  let a = path[0]
+  for (const b of path) {
+    if (t === b.t) return b.pos
+    if (t < b.t) return add(a.pos, add(b.pos, a.pos, -1), (t - a.t) / (b.t - a.t))
+    a = b
+  }
+  return a.pos
+}
+
 /**
  * Advance an independent ball for one fixed tick. Mutates only ball,
  * lastTouch and the per-tick outputs. Contact IDs identify individual actions.
+ * Request a detached motion sample with ctx.ballSampleAt in [0, 1].
  * @param {State} s
  * @param {Context} ctx
  */
 export function stepBall(s, ctx) {
   const b = s.ball
-  const { dt, contacts } = ctx
+  const { dt, contacts, ballSampleAt } = ctx
+  const sampleAt = typeof ballSampleAt === 'number' && ballSampleAt >= 0 && ballSampleAt <= 1
+    ? ballSampleAt : undefined
+  if (ctx.ballSample !== undefined) delete ctx.ballSample
   const turf = surface(s.settings?.weather)
   b.heldBy ??= null
   b.pos.y = Math.max(floor, b.pos.y)
@@ -480,6 +505,7 @@ export function stepBall(s, ctx) {
     b.vel = vec()
     b.spin = vec()
     sample(ctx.path, b.pos, 1)
+    if (sampleAt !== undefined) ctx.ballSample = snapshot(b, sampleAt, carriedPosition(ctx.path, sampleAt))
     return
   }
 
@@ -487,7 +513,9 @@ export function stepBall(s, ctx) {
   // mid-kick without a second impulse or an unbounded history.
   const used = new Set(b.applied?.filter(id => contacts.some(c => c.id === id)))
   const strikes = new Set(used)
-  advance(b, dt, turf, { s, ctx, used, strikes })
+  advance(b, dt, turf, { s, ctx, used, strikes, sampleAt })
+  // A catch or the iteration limit can end motion before the requested time.
+  if (sampleAt !== undefined && !ctx.ballSample) ctx.ballSample = snapshot(b, sampleAt)
   if (strikes.size) b.applied = [...strikes]
   else delete b.applied
   sample(ctx.path, b.pos, 1)
@@ -505,6 +533,23 @@ function advance(b, dt, turf, world) {
     const velocity = scale(add(b.vel, end.vel), 0.5)
     const hit = firstHit(b, velocity, elapsed, duration, world)
     const h = hit ? hit.time : duration
+    // Wait until the first span ending strictly after all tied impacts.
+    // Integrate only the requested prefix from the real slice start. The
+    // sweep chord can depend on a later ground hit and loses precision on
+    // very short spans. Never split the actual solver step for a sample.
+    if (world?.sampleAt !== undefined && (elapsed + h) / dt > world.sampleAt + SAMPLE_TIE) {
+      const t = world.sampleAt
+      if (elapsed / dt >= t - SAMPLE_TIE) {
+        world.ctx.ballSample = snapshot(b, t)
+      } else {
+        const partial = t * dt - elapsed
+        const vel = forces(b, partial, turf, support).vel
+        const pos = add(b.pos, add(b.vel, vel), partial * 0.5)
+        pos.y = Math.max(floor, pos.y)
+        world.ctx.ballSample = { t, pos, vel, heldBy: null }
+      }
+      world.sampleAt = undefined
+    }
     const next = hit ? forces(b, h, turf, support) : end
     const drift = hit && 'ground' in hit ? scale(add(b.vel, next.vel), 0.5) : velocity
     b.pos = add(b.pos, drift, h)

@@ -220,6 +220,14 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
     streams[side].motion = null
     streams[side].replaced = 0
     streams[side].previous = null
+    // A consumed tap can still be waiting for contact. Pause and same-tick
+    // reconnect can both skip the simulation's disconnected step.
+    for (const player of state.players) {
+      if (player.team === side && player.id === state.selected[side]) {
+        delete player.pendingStrike
+        break
+      }
+    }
   }
 
   function replicate(full, target = null) {

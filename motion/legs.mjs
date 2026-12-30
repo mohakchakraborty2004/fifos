@@ -278,6 +278,9 @@ export function createLeg(THREE, joints, side, sign) {
     sign, side, target, sole, reach, toeLength: toe.position.z, toeHeight: toe.position.y,
     get yaw() { return heading },
     get loaded() { return locked },
+    resetSupport() {
+      locked = touchdown = releasing = false
+    },
     land(out,distance) {
       // A late change of kicking foot can arrive as support is lifting.
       // Settle within one step of the actual ankle, including on a replay.

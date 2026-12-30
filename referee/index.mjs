@@ -1,5 +1,5 @@
 import { pitch, restartPosition } from '../pitch/index.mjs'
-import { recallForBoundary } from '../discipline/index.mjs'
+import { recallForBoundary, recallForOffside } from '../discipline/index.mjs'
 import { effectiveKeeper } from '../contracts/keeper.mjs'
 
 /** @typedef {import('../contracts/index.mjs').Decision & {penaltyComplete?:boolean}} Decision */
@@ -295,6 +295,10 @@ export function decide(s, ctx, offsideDecision = null, foulDecision = null) {
     return { ...offence, restart: { kind: 'penalty', team, pos: { ...pos }, takerId } }
   }
   let ruling = kick ? finishKick(s, kick, exit, offence) : offence
+  if (!kick && offence && offence === offsideDecision) {
+    // Offside involvement can end an earlier advantage before it materialises.
+    ruling = recallForOffside(s, offence, ctx) ?? offence
+  }
   if (!kick && !offence && exit) {
     // Only the winning crossing can resolve advantage. Its team is the
     // scorer or restart recipient, independent of who touched the ball last.

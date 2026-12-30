@@ -27,6 +27,7 @@ function frame(path = shot, lastTouch = touch(0, 0)) {
   return [s, ctx]
 }
 
+/** @type {import('../contracts/index.mjs').Decision} */
 const offside = {
   type: 'restart', team: 1, playerId: 'home-9', t: 0.3, reason: 'offside',
   restart: { kind: 'indirect', team: 1, pos: { x: 41, z: 2 } }
@@ -153,6 +154,75 @@ for (const team of /** @type {const} */ ([0, 1])) {
   }
 }
 
+for (const team of /** @type {const} */ ([0, 1])) {
+  for (const [x, timing] of /** @type {const} */ ([
+    [32, 'block'], [32, 'glance'], [38, 'block'], [38, 'glance'],
+    [38, 'slide first'], [38, 'offside first']
+  ])) {
+    test(`team ${team} offside at tick 21, ${timing}, challenge at ${x} m`, async () => {
+      const { s, teams, tick } = (await matchFactory(42))()
+      const sign = s.attack[team]
+      const shooter = teams[team].find(p => p.position === 'FW')
+      const marker = teams[1 - team].find(p => p.position === 'DF')
+      if (!shooter || !marker) throw new Error('Missing fixture players')
+      const runner = teams[team][6]
+      const sameTick = timing === 'slide first' || timing === 'offside first'
+      const late = timing === 'offside first'
+      s.selected[team] = shooter.id
+      s.selected[1 - team] = marker.id
+      s.nextSelected = [...s.selected]
+      place(shooter, 35 * sign, 0).facing = xy(sign)
+      place(marker, x * sign, 5).facing = xy(sign)
+      place(teams[team][7], (x + (late ? 1.31 : 0.65)) * sign, 5).facing = xy(sign)
+      if (sameTick) place(runner, 45.7 * sign, -0.3)
+      else place(runner, 46 * sign, timing === 'block' ? 0 : 0.34)
+      launch(s, xyz(35.62 * sign, radius))
+
+      const power = [], slide = []
+      power[team] = { action: 'power', edge: 'release', held: 0.7, aim: xy(sign) }
+      slide[1 - team] = { action: 'slide', edge: 'press', aim: xy(sign) }
+      tick(...power)
+      while (s.tick < (sameTick ? 20 : 18)) tick()
+      tick(...slide)
+      if (!sameTick) {
+        assert.ok(s.advantage)
+        assert.equal(marker.yellow, 0)
+        tick()
+        assert.equal(s.phase, 'live')
+        tick()
+        assert.equal(s.ball.vel.x * sign > 0, timing === 'glance')
+      }
+
+      const tackle = s.events.find(e => e.type === 'tackle')
+      const hit = s.lastTouch
+      if (!hit || tackle?.t == null) throw new Error('Missing challenge or touch')
+      assert.equal(hit.playerId, runner.id)
+      assert.equal(hit.tick, 21)
+      assert.equal(tackle.tick, sameTick ? 21 : 19)
+      if (sameTick) assert.equal(tackle.t > hit.t, late)
+      if (late) {
+        assert.equal(s.restart?.kind, 'indirect')
+        assert.equal(s.restart?.team, 1 - team)
+      } else {
+        const original = x === 38 ? { kind: 'penalty', team, pos: xy(41.5 * sign) }
+          : { kind: 'direct', team, pos: tackle.pos }
+        assert.deepEqual(s.restart, original)
+      }
+      assert.deepEqual(s.score, [0, 0])
+      assert.equal(s.advantage, null)
+      tick()
+      assert.deepEqual(s.events.filter(e => e.type === 'whistle').map(e => [e.tick, e.reason]),
+        [[21, late ? 'offside' : 'advantage recalled']])
+      assert.deepEqual(s.events.filter(e => e.type === 'card').map(e => [e.tick, e.playerId, e.color]),
+        late ? [] : [[21, marker.id, 'yellow']])
+      assert.equal(marker.yellow, Number(!late))
+      const stats = s.stats[marker.team]
+      assert.equal('fouls' in stats && stats.fouls, Number(!late))
+      assert.equal('yellowCards' in stats && stats.yellowCards, Number(!late))
+    })
+  }
+}
+
 for (const end of [-1, 1]) for (const outcome of ['own goal', 'corner', 'throw']) {
   test(`an untouched exit (${outcome}, direction ${end}) recalls the slide once`, async () => {
     const { s, runner, marker, tick } = (await matchFactory(42))()
@@ -240,16 +310,33 @@ function pendingSlide(make) {
   return match
 }
 
-test('offside before a crossing keeps its restart and leaves sanctions for finalization', async () => {
+test('offside before a crossing recalls an unfulfilled advantage with the original caution', async () => {
   const make = await matchFactory(42)
   for (const z of [0, 6]) {
-    const { s, context } = pendingSlide(make)
-    const pending = s.advantage
+    const { s, marker, context } = pendingSlide(make)
     const ctx = context()
     ctx.path = [point(0, -52.5, z), point(1, -52.72, z)]
-    assert.equal(decide(s, ctx, offside), offside)
-    assert.equal(s.advantage, pending)
+    const ruling = decide(s, ctx, offside)
+    if (!ruling || ruling.shootout) throw new Error('Expected a match ruling')
+    assert.deepEqual(ruling.restart, { kind: 'direct', team: 0, pos: xy(-20) })
+    assert.equal(ruling.t, offside.t)
+    assert.deepEqual(ruling.cards?.map(c => [c.playerId, c.color]), [[marker.id, 'yellow']])
+    assert.equal(s.advantage, null)
   }
+})
+
+test('a legitimate shot realises advantage before the later offside and crossing', async () => {
+  const { s, runner, tick, context } = pendingSlide(await matchFactory(42))
+  place(runner, 35, 0)
+  launch(s, xyz(35.62, radius))
+  tick({ action: 'power', edge: 'release', held: 0.7 })
+  assert.equal(s.lastTouch.kind, 'power')
+  const pending = s.advantage
+  assert.ok(pending)
+  const ctx = context()
+  ctx.path = [point(0, 52.5), point(1, 52.72)]
+  assert.equal(decide(s, ctx, offside), offside)
+  assert.equal(s.advantage, pending)
 })
 
 test('a shot fulfils advantage only at or before the crossing for a goal kick', async () => {

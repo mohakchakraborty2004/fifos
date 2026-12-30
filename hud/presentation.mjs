@@ -67,13 +67,33 @@ function priority(event) {
   return isShootoutResult(event) ? 6 : highlights[event.type]?.priority ?? 0
 }
 
-/** @param {MatchEvent} event @param {string[]} teams @param {Roster} roster */
-function eventText(event, teams, roster) {
-  const { type, color, team, playerId } = event
+// On an award the team receives the kick, while playerId can identify an
+// opponent. A taker's later whistle has no restart decision.
+const directFouls = new Set([
+  'charging the goalkeeper', 'careless challenge', 'reckless challenge', 'serious foul play',
+  'handball', 'holding', 'pushing', 'obstruction', 'advantage recalled'
+])
+
+/** @param {MatchEvent} event @param {State} s @param {Roster} roster */
+function eventText(event, s, roster) {
+  const { type, color, team, playerId, reason } = event
+  const club = team == null ? null : s.clubs[team]
+  const name = nameOf(roster, playerId)
+  if (type === 'whistle' && event.decision === 'restart' && !event.shootout) {
+    const restart = /** @type {State['restart']} */ (event.restart)
+    if (name && team != null && restart?.team === team && typeof reason === 'string') {
+      const foul = restart.kind === 'indirect'
+        ? ['dangerous play', 'obstruction', 'advantage recalled'].includes(reason)
+        : (restart.kind === 'direct' || restart.kind === 'penalty') && directFouls.has(reason)
+      const offender = s.players.find(p => p.id === playerId)
+      if (foul && offender?.team === 1 - team) return `Foul by ${s.clubs[offender.team]} · ${name}`
+    }
+    return [highlights.whistle.label, club].filter(Boolean).join(' · ')
+  }
   let label = highlights[type].label
   if (isShootoutResult(event)) label = 'Shootout ' + event.decision
   if (type === 'card' && (color === 'red' || color === 'yellow')) label = color + ' card'
-  return [label, team == null ? null : teams[team], nameOf(roster, playerId)].filter(Boolean).join(' · ')
+  return [label, club, name].filter(Boolean).join(' · ')
 }
 
 /** @param {State} s @param {Roster} roster */
@@ -107,7 +127,7 @@ function callouts(s, roster) {
   }
   if (s.phase === 'live' && s.advantage) lines.push('Advantage')
   const limit = s.phase === 'shootout' ? 1 : 2
-  for (const event of ordered.slice(0, limit - lines.length)) lines.push(eventText(event, s.clubs, roster))
+  for (const event of ordered.slice(0, limit - lines.length)) lines.push(eventText(event, s, roster))
   return lines
 }
 
@@ -183,7 +203,7 @@ function summary(s, roster) {
   const events = [...recent.values()]
     .sort((a, b) => b.tick - a.tick || Number(isShootoutResult(b)) - Number(isShootoutResult(a)) ||
       (a.id < b.id ? -1 : 1))
-    .map(event => eventText(event, s.clubs, roster))
+    .map(event => eventText(event, s, roster))
   return { result: resultText(s), rows, events }
 }
 

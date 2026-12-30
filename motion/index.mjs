@@ -96,6 +96,11 @@ function createSolver(THREE, { root, joints }) {
   let tick
   /** @type {MotionContact|null|undefined} */
   let activeContact
+  // Snapshot the support targets before reconstructing any missing ticks.
+  // An intermediate swing can be farther from the plant than either draw.
+  const priorAnkles = legs.map(()=>new THREE.Vector3())
+  /** @type {number|undefined} */
+  let priorDraw
   let supportYaw, kickYaw, kicking, facing
   let height = 0, stride = 0, phase = 0, speed = 0, turn = 0, load = 0, brake = 0
   /** @type {number|undefined} */
@@ -153,14 +158,24 @@ function createSolver(THREE, { root, joints }) {
       }
       standing.land(support,.072)
     }
-    // A quick pass off the dribbling foot can catch the other boot in
-    // mid-swing. Land near its last world position, leaving an existing
-    // plant, a braced cutback or a change of kicking foot alone.
-    // On a live cursor the last solve can be a hidden swing between
-    // packets. Capping from that point would displace the visible plant.
-    if (cursor===undefined && !reset && planted===undefined && brace===undefined && named===kicking &&
-        contact?.kind==='dribble' && previousFoot===kicking && passes.has(kind) &&
-        event.tick-contact.tick<=16 && speed<4) standing.land(support,.126)
+    // Limit a quick pass landing only after the dribble was presented.
+    // The free boot must finish closer to its previous draw and clear of
+    // the outgoing ball. Project onto the confirmed contact normal in XZ.
+    const surface = event.contactPoint
+    if (!reset && priorDraw!==undefined && surface && planted===undefined && brace===undefined &&
+        named===kicking && previousFoot===kicking && contact?.kind==='dribble' &&
+        contact.tick<=priorDraw && event.tick-contact.tick<=16 && passes.has(kind) && speed<4) {
+      const prior = priorAnkles[standing===legs[0] ? 0 : 1]
+      nextStep.copy(support)
+      standing.land(nextStep,.126)
+      const nx = point.x-surface.x, nz = point.z-surface.z
+      const dx = nextStep.x-point.x, dz = nextStep.z-point.z
+      const along = Math.max(0,(dx*nx+dz*nz)/Math.max(1e-8,nx*nx+nz*nz))
+      // Allow the ball radius plus the boot's forefoot and toe box.
+      const clearance = .11 + standing.toeLength + .07
+      if (prior.distanceToSquared(nextStep)<prior.distanceToSquared(support) &&
+          hypot(dx-nx*along,dz-nz*along)>clearance) support.copy(nextStep)
+    }
     const transfer = !reset && carry.ready(kicking) && named === kicking && fore < -.16
     if (transfer) {
       const side = standing.sign*.20
@@ -351,6 +366,11 @@ function createSolver(THREE, { root, joints }) {
       if (touch.kind === 'throw') gloves.open(point,s.ball.pos,elapsed,contact)
     }
     gloves.guide(live && keeperRole(p,s) && (s.ball.heldBy===p.id || contact?.kind==='throw'), linked, contact, s, tickFraction, elapsed)
+    // A live movement cursor may lead or trail the confirmed contact.
+    priorDraw = live ? undefined : tick
+    if (priorDraw!==undefined) {
+      for (let i=0;i<legs.length;i++) priorAnkles[i].copy(legs[i].target)
+    }
   }
 
   function displayOffset(s,fraction) {

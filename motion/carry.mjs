@@ -210,18 +210,24 @@ export function createCarry(THREE, legs) {
       target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,kicking.sole+rise,
         p.pos.z - sin(yaw)*x + cos(yaw)*z)
       kicking.pose(target,yaw+kicking.sign*.27*trap,0,smooth(age/.046)*(1-smooth((age-.296)/.129)))
-      // If the slow roll is drifting out of the central lane, put the
-      // receiving foot down before freeing the opposite heel.
-      if (cushioning && closing<-.20 && closing>-1 && ahead<-.25 &&
-          -kicking.sign*(across+cross*clamp(.17-age,0,.10))>.05) {
-        const x = kicking.sign*.125, z = ahead+.30
+      // When the roll crosses the central lane, plant the receiving
+      // heel before releasing the opposite foot. A quicker roll needs
+      // the support under the hip, clear of the ball's path.
+      const slow = closing > -1
+      const horizon = slow ? .17-age : (ahead+.16)/closing
+      const crossing = -kicking.sign*(across + cross*clamp(horizon,0,.10)) - .05
+      if (cushioning && closing<-.20 && (!slow || ahead<-.25) && crossing>0) {
+        const x = kicking.sign*.125, z = slow ? ahead+.30 : 0
+        // Ease the transfer over two frames of observed lateral travel.
+        const shift = slow ? 1 : smooth(crossing / Math.max(.001, abs(cross)/30))
         target.set(p.pos.x+cos(yaw)*x+sin(yaw)*z,kicking.sole,p.pos.z-sin(yaw)*x+cos(yaw)*z)
-        kicking.pose(target,yaw,0,smooth((age-.04)/.065))
+        kicking.pose(target,yaw,0,shift*smooth((age-.04)/.065))
         if (kicking.loaded) {
           const other = legs[Number(kicking.sign>0)]
           const back = ahead+.19
           target.set(p.pos.x-cos(yaw)*x+sin(yaw)*back,other.sole+.055,p.pos.z+sin(yaw)*x+cos(yaw)*back)
-          other.pose(target,yaw+other.sign*.27,0,smooth((age-.105)/.07))
+          const release = slow ? (age-.105)/.07 : (ahead+.34)/.19
+          other.pose(target,yaw+other.sign*.27,0,smooth(release))
         }
       }
       return 0
@@ -239,6 +245,8 @@ export function createCarry(THREE, legs) {
     // When the ball stops behind the ankle, step out beside it and
     // accept weight before the support leg releases into idle.
     if (cushioning && ahead>-.40 && hypot(ball.vel.x,ball.vel.z)<.3) {
+      // A settled ball cancels any queued lift of the loaded heel.
+      weight = 0
       const t = smooth((age-1/60)/.105)
       const x = across+(kicking.sign*.122-across)*t
       const z = (ahead+.210)*(1-t)+.029*sin(PI*t)+Math.max(0,ahead+.18)*t

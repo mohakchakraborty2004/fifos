@@ -2730,6 +2730,7 @@ test('a pass crossing behind a stationary receiver loads the stride foot and lea
   const {soleProbe,stances} = await import('../sim-qa/stance.mjs')
   for (const [id,yaw,speed,stride,lateral,offset,distance,feet] of /** @type {const} */ ([
     ['CBA-osk',.72,10.4,.28,-.66,-.023,3.12,'LL'],
+    ['CBA-osk',-.72,10.4,.78,.66,.023,3.12,'RR'],
     ['VGR-ven',-1.6,12.1,.78,.66,.023,3.12,'RR'],
     ['CBA-orl',Math.PI/2,9,.28,-.66,-.023,3.12,'LL'],
     ['VGR-ven',0,8.6,.61,-.72,-.049,2.55,'LR']
@@ -2769,7 +2770,9 @@ test('a pass crossing behind a stationary receiver loads the stride foot and lea
         const boots = ['left','right'].map(side=>bootGeometry(mesh,side))
         /** @type {(ReturnType<ReturnType<typeof soleProbe>> & {tick:number})[][]} */
         const samples = [[],[]]
-        levels.push({boots,probes:boots.map(boot=>soleProbe(mesh,boot)),samples})
+        /** @type {typeof samples[number]} */
+        const recovery = []
+        levels.push({boots,probes:boots.map(boot=>soleProbe(mesh,boot)),samples,recovery})
       }
       const label = [id,feet,hz,phase,replay].join('/')
       /** @type {ReturnType<typeof vector>[]} */
@@ -2791,10 +2794,14 @@ test('a pass crossing behind a stationary receiver loads the stride foot and lea
         const ankles = ['leftFoot','rightFoot'].map(k=>model.joints[k].getWorldPosition(vector()))
         for (let k=0;k<prior.length;k++) step=Math.max(step,ankles[k].distanceTo(prior[k]))
         prior=ankles
-        for (const {boots,probes,samples} of levels) {
+        for (const {boots,probes,samples,recovery} of levels) {
           for (const boot of boots) {
             boot.draw()
             inside=Math.max(inside,.11-boot.distanceTo(state.ball.pos))
+          }
+          if (!transfer && state.tick>=hits[1].tick+15) {
+            const support = probes[Number(feet[0]==='L')]
+            recovery.push({...support(),tick:state.tick})
           }
           if (state.tick>=hits[0].tick-2 && state.tick<=hits[1].tick) {
             probes.forEach((probe,k)=>samples[k].push({...probe(),tick:state.tick}))
@@ -2809,7 +2816,7 @@ test('a pass crossing behind a stationary receiver loads the stride foot and lea
       assert.equal(seen,hits.slice(0,2).filter(h=>hz!==30||h.tick%2===phase).length)
       assert.ok(gap<.01 && inside<.01 && span>0 && step<(hz===30 ? .30 : .20),
         JSON.stringify({label,gap,inside,span,step}))
-      for (const {samples} of levels) {
+      for (const {samples,recovery} of levels) {
         const loads = samples.map(sequence=>stances(sequence))
         for (const support of loads)
           assert.ok((support.vertices.max??0)<20,label+' loaded slip')
@@ -2819,7 +2826,83 @@ test('a pass crossing behind a stationary receiver loads the stride foot and lea
           assert.ok(samples[0].every((q,i)=>Math.min(q.minMm,samples[1][i].minMm)<5),label+' support')
         } else {
           assert.ok(loads[Number(feet[0]==='L')].loadedSamples>=count-1,label+' support')
+          // A stopped ball should not trigger a late lift between 30 Hz draws.
+          const settled = stances(recovery)
+          assert.ok(recovery.length>=4 && settled.loadedSamples===recovery.length,label+' late lift')
+          assert.ok((settled.vertices.max??Infinity)<20,label+' recovery drift')
         }
+      }
+    }
+  }
+})
+
+test('a roll across the heels transfers support clear of the second touch in replay', async () => {
+  const {createPractice} = await import('../integration/practice.mjs')
+  const {command,xy} = await import('../sim-qa/support.mjs')
+  const {bootGeometry} = await import('../sim-qa/boot-contacts.mjs')
+  const {soleProbe,stances} = await import('../sim-qa/stance.mjs')
+  /** @param {number} degrees */
+  const direction = degrees=>xy(Math.cos(degrees*Math.PI/180),Math.sin(degrees*Math.PI/180))
+  for (const angle of [60.07,60.1]) {
+    const game = createPractice({mode:'offline',seed:42}), s = game.getState()
+    const receiver = s.players.find(/** @param {import('../contracts/index.mjs').Player} p */ p=>p.id==='CBA-osk')
+    if (!receiver) throw Error('missing receiver')
+    const tracks = [1,2,3].map(interval=>{
+      const model = modelFor(receiver)
+      const levels = surfaces(model.root).map(/** @param {THREE.SkinnedMesh} mesh */ mesh=>{
+        const boots = ['left','right'].map(side=>bootGeometry(mesh,side))
+        const support = soleProbe(mesh,boots[0])
+        /** @type {(ReturnType<typeof support> & {tick:number})[]} */
+        const samples = []
+        return {boots,support,samples}
+      })
+      return {interval,model,levels,previous:0,seen:false}
+    })
+    // Replay the pass, one-two and return pass with fixed world axes.
+    const passes = /** @type {const} */ ([
+      [192,214,'pass',xy()],[456,486,'oneTwo',direction(-90)],[527,552,'pass',direction(angle)]
+    ])
+    const hits = []
+    for (let tick=1;tick<=651;tick++) {
+      const move = tick>=314 && tick<=486 ? direction(-30) : xy()
+      const c = command(s,0,{move,aim:move,assist:.5})
+      for (const [start,end,action,aim] of passes) {
+        if (tick<start || tick>end) continue
+        c.action=action
+        c.aim=aim
+        c.held=(Math.min(tick+1,end)-start)*DT
+        c.edge=tick===start ? 'press' : tick===end ? 'release' : 'hold'
+      }
+      game.step(c)
+      const hit = s.lastTouch?.playerId===receiver.id && s.lastTouch.tick===tick ? s.lastTouch : null
+      if (hit && tick>=610) hits.push([tick,hit.foot])
+      for (const track of tracks) {
+        const {interval,model,levels} = track
+        if (interval===2 && tick%2===0 || interval===3 && (tick<480 || tick%3)) continue
+        model.draw(s,60/(tick-track.previous),{replay:true,tickFraction:hit ? 1 : undefined},receiver)
+        track.previous=tick
+        if (tick<614) continue
+        for (const {boots,support,samples} of levels) {
+          for (const boot of boots) {
+            boot.draw()
+            const gap = boot.distanceTo(s.ball.pos)-.11
+            assert.ok(gap>=-.01,JSON.stringify({angle,interval,tick,gap}))
+          }
+          if (hit?.foot==='R') {
+            assert.ok(Math.abs(boots[1].distanceTo(hit.pos)-.11)<.01)
+            track.seen=true
+          }
+          if (track.seen) samples.push({...support(),tick})
+        }
+      }
+    }
+    assert.deepEqual(hits,[[616,'L'],[627,'R']])
+    for (const {seen,levels,model} of tracks) {
+      model.dispose()
+      assert.ok(seen)
+      for (const {samples} of levels) {
+        const load = stances(samples)
+        assert.ok(load.loadedSamples===samples.length && (load.vertices.max??Infinity)<20)
       }
     }
   }

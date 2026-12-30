@@ -137,10 +137,22 @@ function createSolver(THREE, { root, joints }) {
     let planted = !reset && retain && brace===undefined ? standing.anchor(support) : undefined
     if (kind==='slide' && support.distanceTo(origin)>standing.reach*.62) planted = undefined
     if (!repeat) supportYaw = brace ?? planted ?? reception.anchor(standing,kicking,support)
+    const fore = (point.x - origin.x) * sin(yaw) + (point.z - origin.z) * cos(yaw)
+    // A heel cushion can finish with the ball stopped between the feet.
+    // Open the toe on the confirmed side so the knee stays outside the plant.
+    const heel = kind==='dribble' && named===kicking && speed<.6 && fore<0 &&
+      ((fore<-.35 && Math.abs(side)<.05) ||
+       (contact?.heel===true && event.tick-contact.tick<24 && Math.abs(side)<.085))
     if (kind==='dribble' && named && !reset && planted===undefined && !repeat && speed<=3) {
+      // A late heel exchange can leave the receiving foot airborne.
+      // Land toward its own hip, away from the newly occupied lane.
+      if (heel && contact?.heel && previousFoot===standing) {
+        const x = standing.sign*.125
+        support.set(origin.x+cos(yaw)*x,standing.sole,origin.z-sin(yaw)*x)
+        supportYaw = yaw
+      }
       standing.land(support,.072)
     }
-    const fore = (point.x - origin.x) * sin(yaw) + (point.z - origin.z) * cos(yaw)
     const transfer = !reset && carry.ready(kicking) && named === kicking && fore < -.16
     if (transfer) {
       const side = standing.sign*.20
@@ -170,11 +182,6 @@ function createSolver(THREE, { root, joints }) {
         skip = clamp((.24+d)*speed/cross,0,.32)
       }
     }
-    // A heel cushion can finish with the ball stopped between the feet.
-    // Open the toe on the confirmed side so the knee stays outside the plant.
-    const heel = kind==='dribble' && named===kicking && speed<.6 && fore<0 &&
-      ((fore<-.35 && Math.abs(side)<.05) ||
-       (contact?.heel===true && event.tick-contact.tick<24 && Math.abs(side)<.085))
     if (heel) kickYaw = yaw + kicking.sign*.27
     boot.place(kicking,point,event.contactPoint,kickYaw)
     const power = shots.has(kind) ? 1 : passes.has(kind) || kind === 'kick' ? .74 :

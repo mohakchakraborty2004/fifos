@@ -1,5 +1,5 @@
 import { createRenderBudget, createLowBudget } from './render-budget.mjs'
-import { chargePower, sameControl } from './controls.mjs'
+import { chargePower, createOnlineMeter, sameControl } from './controls.mjs'
 import { receiveEvent } from './events.mjs'
 import { DT, RECONNECT_MS, WS_PATH } from '../contracts/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
@@ -27,6 +27,7 @@ let editor = null
 let input = null
 /** @type {0|1} */
 let seat = 0
+const onlineMeter = createOnlineMeter()
 let attacking = true, power = 0, ping, sequence = 0
 let noticeTimer, lastFrame = 0
 /** @type {string | undefined} */
@@ -185,6 +186,8 @@ function connect() {
 }
 
 function releaseInput() {
+  onlineMeter.reset()
+  power = 0
   removeEventListener('keydown',networkInput)
   removeEventListener('keyup',networkInput)
   lastSample = 0
@@ -196,7 +199,9 @@ function releaseInput() {
 // frames can arrive in a burst. A pong on this ordered socket separates
 // the backlog from the next authoritative update generated after our ping.
 const maxFrameGap = 1300
-let frameAt, probe, suspended, sequenceMatch, serverOffset = Infinity
+let frameAt, probe, sequenceMatch, serverOffset = Infinity
+/** @type {{continuous:boolean} | null} */
+let suspended = null
 /** @type {number | null} */
 let probeDeadline = null
 function waitForFrame() {
@@ -227,7 +232,6 @@ function resetViews() {
   if (temporaryLow && (local || !room || room.phase === 'lobby')) {
     changeView(element('settings').querySelector('[name="quality"]').value)
   } else resetRenderBudget()
-  power = 0
   attacking = true
 }
 
@@ -276,7 +280,6 @@ function focusField() {
 function openPanel(open) {
   focusField()
   releaseInput()
-  power = 0
   open()
 }
 
@@ -405,6 +408,7 @@ function receive(msg) {
       // Check every accepted frame, including those queued before the pong.
       // A turnover and recovery between endpoints still invalidates the hold.
       suspended.continuous &&= sameControl(latest,state,seat)
+      if (!suspended.continuous) onlineMeter.reset()
       if (probe == null && now-received <= maxFrameGap) {
         input.resume({continuous:suspended.continuous,freshAt:performance.now()})
         suspended = null
@@ -418,6 +422,8 @@ function receive(msg) {
     // private input floor advances only our next send, never C01's ack.
     const floor = msg.type === 'snapshot' && Number.isSafeInteger(msg.inputSeq) ? msg.inputSeq : -1
     sequence = Math.max(sequence,msg.ack,floor)
+    const confirmedPower = onlineMeter.confirm(state,seat,msg.ack)
+    power = suspended ? 0 : confirmedPower
     // Only accepted authoritative frames go to replay, tactics and audio.
     confirm(state)
   }
@@ -442,12 +448,10 @@ function resetLocal() {
 
 /** @param {number} dt @param {ReturnType<typeof createInput>} controls */
 function sample(dt,controls) {
-  const command = controls.sample({tick:latest.tick+1,matchId:latest.matchId,attacking,dt,
+  return controls.sample({tick:latest.tick+1,matchId:latest.matchId,attacking,dt,
     penaltyTaker: (latest.phase==="restart" || latest.phase==="shootout") && latest.restart?.kind==="penalty" &&
       latest.restart.team===seat && !latest.restart.released && latest.restart.takerId===latest.selected[seat],
     forward:scene.forward()})
-  power = chargePower(latest,seat,command)
-  return command
 }
 
 // Catch up simulation time locally only. Network input samples never run in this loop.
@@ -456,6 +460,7 @@ function step() {
   enableInput()
   if (!input) return
   const command = sample(DT,input)
+  power = chargePower(latest,seat,command)
   // A new keyboard handler starts at 1 after every dialog. Local play
   // consumes one command per simulation tick for the entire match.
   command.seq = command.tick
@@ -481,7 +486,10 @@ function networkInput() {
   lastSample = now
   const command = sample(DT,input)
   command.seq = sequence+1
-  if (sync.input(command)) sequence++
+  if (sync.input(command)) {
+    sequence++
+    power = onlineMeter.sample(latest,seat,command,now)
+  }
 }
 
 // Resolution and temporary tier changes never write the user's selection.

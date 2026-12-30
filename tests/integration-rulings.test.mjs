@@ -6,7 +6,7 @@ import {createInput} from '../input/index.mjs'
 import {create,step,message} from '../integration/simulation.mjs'
 import {createSync,encodeSnapshot} from '../sync/index.mjs'
 import {emitEvent} from '../integration/events.mjs'
-import {chargePower} from '../integration/controls.mjs'
+import {chargePower,createOnlineMeter} from '../integration/controls.mjs'
 import {createReplay} from '../replay/index.mjs'
 import {present} from '../hud/presentation.mjs'
 import {effectiveKeeper} from '../contracts/keeper.mjs'
@@ -3229,10 +3229,19 @@ for (const team of /** @type {const} */ ([0,1])) {
       if (source!=='loose') s.lastTouch={kind:'pass',playerId:passer.id,team:passer.team,
         tick:0,t:.2,pos:{...s.ball.pos},deliberate:true,save:false}
       const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+      const meter=createOnlineMeter()
       const queued=source.startsWith('queued')
       const release=queued?25:source==='first time'?21:45
       while (s.tick<release-1) {
-        host.input(team,command(s,team,{action:'shot',edge:s.tick?'hold':'press',held:s.tick/60}))
+        const c=command(s,team,{action:'shot',edge:s.tick?'hold':'press',held:s.tick/60})
+        host.input(team,c)
+        const frame=views[team].state
+        meter.confirm(frame,team,views[team].ack)
+        const display=meter.sample(frame,team,c,s.tick*1000/60)
+        if (s.tick===24) {
+          const retained=!opposing && source!=='loose'
+          assert.ok(Math.abs(display-(retained?chargePower(frame,team,c):0))<1e-10)
+        }
         if (queued && s.tick===23) {
           // The hold is consumed on the receiving touch. The release was
           // admitted at the same instant, so it cannot earn a 24th tick.
@@ -3299,4 +3308,113 @@ for (const team of /** @type {const} */ ([0,1])) {
       assert.deepEqual(views[seat].state.restart,s.restart)
     }
   })
+}
+
+for (const team of /** @type {const} */ ([0,1])) {
+  for (const mode of ['initial','goal hold','fresh','sustained']) {
+    test('seat '+team+' online J meter follows kickoff charge — '+mode,/** @param {test.TestContext} t */ async t=>{
+      const {s}=(await matchFactory(42))()
+      const initial=mode==='initial'
+      if (initial) {
+        s.phase='countdown'
+        s.restart={kind:'kickoff',team,pos:xy()}
+      } else {
+        const sign=-s.attack[team]
+        launch(s,xyz(52.58*sign,.5),xyz(5*sign))
+        step(s)
+        assert.equal(s.phase,'goal')
+        assert.equal(s.restart?.team,team)
+      }
+      // Keep selection constant so the phase alone must invalidate the hold.
+      const taker=s.selected[team]
+      const player=s.players.find(p=>p.id===taker)
+      if (!player) throw new Error('Missing kickoff taker')
+      place(player,0,1)
+      const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+      const target=new EventTarget()
+      const input=createInput({target:/** @type {Window} */ (target)})
+      t.after(()=>input.dispose())
+      const meter=createOnlineMeter()
+      const kickoff=initial?180:181
+      const start=mode==='fresh'?kickoff:kickoff-90
+      const release=kickoff+(mode==='sustained'?60:6)
+      advance(start)
+      input.confirmContext(true)
+      input.sample({matchId:s.matchId,tick:start,attacking:true,dt:1/60,forward:xy(0,-1)})
+      for (let tick=start;tick<=release;tick++) {
+        const frame=views[team].state
+        assert.equal(frame.restart?.team,team)
+        input.confirmContext(true)
+        meter.confirm(frame,team,views[team].ack)
+        if (tick===start || tick===release) {
+          target.dispatchEvent(Object.assign(new Event(tick===start?'keydown':'keyup'),{code:'KeyJ'}))
+        }
+        const c=input.sample({matchId:s.matchId,tick:frame.tick+1,attacking:true,dt:1/60,forward:xy(0,-1)})
+        assert.equal(c.action,'pass')
+        if (tick===kickoff && tick!==start) assert.ok(c.held>1.49)
+        host.input(team,c)
+        const display=meter.sample(frame,team,c,tick*1000/60)
+        const hud=present(frame,new Map(),team,{power:display})
+        assert.equal(hud.local?.power,display)
+        advance(tick+1)
+        if (tick<kickoff || tick===release) {
+          assert.equal(display,0)
+          continue
+        }
+        const restart=/** @type {Restart & {charge:{power:number}}} */ (s.restart)
+        assert.equal(restart.takerId,taker)
+        // The HUD shows the last accepted 20 Hz frame between snapshots.
+        const award=/** @type {import('../restarts/index.mjs').PendingRestart} */ (frame.restart)
+        assert.equal(display,award.charge?.power??0)
+        if (tick===kickoff+3 || tick===release-1) host.restore(team)
+        if (views[team].state.tick===s.tick) {
+          const confirmed=meter.confirm(views[team].state,team,views[team].ack)
+          assert.equal(confirmed,restart.charge.power)
+          if (tick===release-1) assert.ok(Math.abs(confirmed-Math.min(1,(tick-kickoff)/51))<1e-10)
+        }
+      }
+      assert.equal(s.phase,'live')
+      assert.equal(s.lastTouch?.playerId,taker)
+      if (mode!=='sustained') assert.ok(Math.abs(Math.hypot(s.ball.vel.x,s.ball.vel.z)-8.740)<.001)
+    })
+  }
+
+  for (const reset of ['pause','disconnect','snapshot','other seat']) {
+    test('seat '+team+' buffered receiving pass across '+reset,/** @param {test.TestContext} t */ async t=>{
+      const {s,teams}=(await matchFactory(42))()
+      const sign=s.attack[team],receiver=teams[team][8]
+      s.selected[team]=receiver.id
+      place(receiver,0,0).facing=xy(sign)
+      launch(s,xyz(2.35*sign,.11),xyz(-5*sign))
+      const {host,views,advance,seats}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+      advance(6)
+      host.input(team,command(s,team,{action:'pass',edge:'press'}))
+      advance(12)
+      host.input(team,command(s,team,{action:'pass',edge:'release',held:.1}))
+      advance(13)
+      assert.ok(Object.hasOwn(receiver,'pendingStrike'))
+      if (reset==='pause') {
+        host.pause(true)
+        t.mock.timers.tick(3000)
+        host.pause(false)
+      } else if (reset!=='snapshot') {
+        const side=reset==='disconnect'?team:1-team
+        const socket=seats[side].socket
+        seats[side].socket=0
+        host.clear(side)
+        seats[side].socket=socket
+      }
+      for (const seat of [0,1]) host.restore(seat)
+      assert.equal(s.tick,13)
+      assert.equal(views[team].ack,13)
+      const retained=reset==='snapshot'||reset==='other seat'
+      assert.equal(Object.hasOwn(receiver,'pendingStrike'),retained)
+      advance(21)
+      for (const state of [s,...views.map(v=>v.state)]) {
+        if (retained) assert.deepEqual([state.lastTouch?.kind,state.lastTouch?.tick,state.lastTouch?.playerId],
+          ['pass',20,receiver.id])
+        else assert.equal(state.lastTouch,null)
+      }
+    })
+  }
 }

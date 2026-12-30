@@ -204,6 +204,9 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     if (!qa(room) && room.settings.halfSeconds < 60) room.settings.halfSeconds = defaults.halfSeconds
     resetVotes(room)
     welcome(p)
+    // A first guest missed the original broadcast if the creator dropped while waiting.
+    const until = room.seats[room.hostSeat]?.until
+    if (until != null) send(p.socket, disconnectMessage(room.hostSeat, until))
     lobby(room)
   }
 

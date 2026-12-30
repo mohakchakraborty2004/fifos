@@ -981,6 +981,50 @@ async function wirePeer(t, port, options = {}) {
   }
 }
 
+for (const delay of [40_000, 44_999]) {
+  test(`WS first join after ${delay} ms inherits the absent creator's deadline`, { timeout: 5000 },
+    /** @param {test.TestContext} t */
+    async t => {
+      t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100_000 })
+      const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/ws' })
+      t.after(() => wss.close())
+      setup(t, {}, wss)
+      await once(wss, 'listening')
+      const dial = () => wirePeer(t, wss.address().port)
+      const creator = await dial()
+      await creator.send({ type: 'create', nickname: 'Ada' })
+      const { token, room } = creator.last('welcome')
+      const until = Date.now() + 45_000
+      const closed = once([...wss.clients][0], 'close')
+      creator.socket.terminate()
+      await closed
+      t.mock.timers.tick(delay)
+      const guest = await dial()
+      await guest.send({ type: 'join', nickname: 'Bea', code: room.code })
+      assert.deepEqual(guest.frames.map(m => m.type), ['welcome', 'disconnect', 'lobby', 'pong'])
+      assert.equal(guest.last('welcome').room.seats[0].connected, false)
+      assert.deepEqual(guest.last('disconnect'), { v: 1, type: 'disconnect', seat: 0, until, serverTime: Date.now() })
+
+      const retry = await dial()
+      if (delay === 40_000) {
+        await retry.send({ type: 'resume', token })
+        assert.equal(retry.last('welcome').seat, 0)
+        assert.equal(retry.last('disconnect'), undefined)
+        await retry.send({ type: 'resumed', resumeId: retry.last('welcome').resumeId })
+      }
+      t.mock.timers.tick(until - Date.now())
+      await guest.send()
+      const hostSeat = guest.last('lobby').room.seats[0]
+      if (delay === 40_000) {
+        assert.equal(hostSeat.connected, true)
+      } else {
+        assert.equal(hostSeat, null)
+        await retry.send({ type: 'resume', token })
+        assert.equal(retry.last('error').code, 'INVALID_TOKEN')
+      }
+    })
+}
+
 for (const seat of [0, 1]) {
   test(`WS lobby disconnect for seat ${seat} keeps the original deadline on late restore`, { timeout: 5000 }, async t => {
     t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100_000 })
@@ -992,6 +1036,7 @@ for (const seat of [0, 1]) {
     const home = await dial(), away = await dial()
     await home.send({ type: 'create', nickname: 'Ada' })
     await away.send({ type: 'join', nickname: 'Bea', code: home.last('welcome').room.code })
+    assert.equal(away.last('disconnect'), undefined)
     const peers = [home, away], sockets = [...wss.clients]
     const observer = peers[1 - seat]
     const until = Date.now() + 45_000

@@ -48,7 +48,8 @@ test('restart gives kickoff to the conceding side and retains unique events', ()
 
 test('reconnect uses private envelopes and resumes from a known acknowledgement', () => {
   const [lost,resume,welcome,snap] = reconnect
-  assert.equal(lost.until-(snap.serverTime-500),RECONNECT_MS)
+  assert.equal(lost.until-lost.serverTime,RECONNECT_MS)
+  assert.equal(snap.serverTime-lost.serverTime,500)
   assert.equal(welcome.seat,lost.seat)
   assert.notEqual(welcome.token,resume.token)
   assert.equal(snap.state.matchId,welcome.room.matchId)

@@ -859,6 +859,53 @@ test('a stale roster keeps Reload through the other seat’s load acknowledgemen
   assert.equal(await button(away,'Reload').count(),0)
 })
 
+for (const skew of [-60000,60000]) test('first join inherits the creator’s remaining grace under clock skew '+skew,options,async t=>{
+  const browser=await launch(t)
+  const [creator,guest]=await Promise.all([browser.newPage(),browser.newPage()])
+  const {start}=await import('../server.mjs')
+  // Only the loopback host jumps ahead. The browser counts down in real time.
+  t.mock.timers.enable({apis:['Date'],now:Date.now()})
+  const host=start({port:0,testMode:true})
+  t.after(host.close)
+  await new Promise(resolve=>host.server.once('listening',resolve))
+  const origin='http://127.0.0.1:'+host.server.address().port
+  await creator.addInitScript(()=>{
+    window.WebSocket=class extends WebSocket {
+      constructor(...args){ super(...args); window.socket=this }
+      send(data){
+        if (JSON.parse(data).type==='resume') window.restore=()=>super.send(data)
+        else super.send(data)
+      }
+    }
+  })
+  await Promise.all([creator.goto(origin),guest.goto(origin)])
+  const first=await create(creator)
+  await creator.evaluate(()=>window.socket.close())
+  await creator.waitForFunction(()=>!!window.restore)
+  t.mock.timers.tick(40000)
+  await guest.evaluate(epoch=>{
+    const now=Date.now, offset=epoch-now()
+    Date.now=()=>now()+offset
+  },Date.now()+skew)
+  await button(guest,'Join Room').click()
+  await guest.getByLabel('Room code').fill(first)
+  await guest.getByLabel('Nickname').fill('Leo')
+  await button(guest,'Join Room').click()
+  const heading=guest.locator('#lobby h1')
+  await heading.filter({hasText:'Opponent disconnected'}).waitFor()
+  await guest.locator('#lobby h1 [data-count]').filter({hasText:/^5s$/}).waitFor({timeout:1500})
+  if (skew<0) {
+    await creator.evaluate(()=>window.restore())
+    await button(guest,'Ready').waitFor()
+    assert.equal(await code(creator),first)
+    assert.equal(await heading.locator('[data-count]').textContent(),'')
+  } else {
+    t.mock.timers.tick(5000)
+    await heading.filter({hasText:'Opponent left'}).waitFor()
+    await button(guest,'Change Teams').waitFor()
+  }
+})
+
 for (const skew of [-60000,60000]) test('waiting lobby separates local and server grace under clock skew '+skew,options,async t=>{
   const {home,away}=await heartbeatPair(t,'lobby')
   await home.evaluate(ms=>{

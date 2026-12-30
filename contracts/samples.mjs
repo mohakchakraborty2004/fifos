@@ -66,7 +66,7 @@ export function samples() {
   const load = {v,type:'load',matchId,seed:live.seed,rosterVersion,room:{...room,phase:'loading',matchId}}
   /** @type {(import('./index.mjs').ServerMessage|import('./index.mjs').ClientMessage)[]} */
   const reconnect = [
-    {v,type:'disconnect',seat:1,until:serverTime+RECONNECT_MS},
+    {v,type:'disconnect',seat:1,serverTime,until:serverTime+RECONNECT_MS},
     {v,type:'resume',token:'sample-only'},
     {v,type:'welcome',seat:1,token:'sample-fresh',room:{...room,matchId,phase:'live',
       seats:[{...home,loaded:true},{...away,loaded:true}]}},

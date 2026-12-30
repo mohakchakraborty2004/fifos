@@ -60,6 +60,41 @@ function keeperRole(p,s) {
   return p.position==='GK' || !!p.keeper || s.restart?.keeperId===p.id
 }
 
+/** Capture an unloaded swing across a change of selection. The two
+ * endpoints are fixed even when the same cursor is presented again.
+ * @param {Parameters<typeof createMotion>[1]['joints']} joints
+ * @param {number} start
+ */
+function airbornePose(joints,start) {
+  const hips = joints.hips.position
+  const from = hips.clone(), to = hips.clone()
+  const bones = Object.values(joints).map(({quaternion:q})=>({q,from:q.clone(),to:q.clone()}))
+  let captured = false
+  return {
+    at:start,
+    restore() {
+      hips.copy(to)
+      for (const b of bones) b.q.copy(b.to)
+    },
+    /** @param {number} now */
+    display(now) {
+      if (!captured) {
+        to.copy(hips)
+        for (const b of bones) b.to.copy(b.q)
+        captured = true
+      }
+      this.at = now
+      const f = clamp((now-start)/2,0,1)
+      if (f===1) return false
+      hips.lerpVectors(from,to,f)
+      // Let the pelvis descend gently while the rear boot is off the turf.
+      hips.y += Math.max(0,from.y-to.y)*f*(1-f)
+      for (const b of bones) b.q.slerpQuaternions(b.from,b.to,f)
+      return true
+    }
+  }
+}
+
 function createSolver(THREE, { root, joints }) {
   const { hips, spine, chest, neck, head } = joints
   const rest = hips.position.clone()
@@ -104,6 +139,8 @@ function createSolver(THREE, { root, joints }) {
   let returning
   /** @type {ReturnType<typeof createLeg>|undefined} */
   let weightBearing
+  /** @type {ReturnType<typeof airbornePose>|undefined} */
+  let handoffPose
   let shotTime = 0, returnStepTime = 0, approachStart = 0, approachEnd = 0
   const before = legs.map(()=>new THREE.Vector3())
   const approach = new THREE.Vector3()
@@ -257,6 +294,8 @@ function createSolver(THREE, { root, joints }) {
    */
   function update(p, s, dt, tickFraction, poseTick) {
     if (disposed) return
+    // Never feed an interpolated display pose back into the solver.
+    handoffPose?.restore()
     gloves.restore()
     const distance = hypot(p.pos.x - root.position.x, p.pos.z - root.position.z)
     // A restart is awarded before C12 places its taker. Discard old
@@ -300,6 +339,8 @@ function createSolver(THREE, { root, joints }) {
     const cut = replaced || placed || previous.phase!==s.phase || s.phase!=='live' ||
       !!s.ball.heldBy || !!p.impact || keeperRole(p,s) || distance>.35 ||
       (tick!==undefined && s.tick-tick>12) || (rebase && !handoff)
+    const airborne = handoff && elapsed===0 && !cut && shot?.phase==='recovering' &&
+      shot.end && legs.every(leg=>!leg.loaded) && kicking && kicking.target.y-kicking.sole>kicking.toeLength
     const timing = shotClock.update(s,p.id,live,cut,switched,handoff,activeContact?.tick)
     const interrupted = shot && !timing
     shot = timing?.path
@@ -309,6 +350,16 @@ function createSolver(THREE, { root, joints }) {
       // leg's descent without displacing either loaded sole.
       if (kicking && !kicking.loaded) returning=kicking
       activeContact=kicking=null
+    }
+    // With no movement advance the fresh remote pose can be held for
+    // several draws. Finish the swing over two ticks of the same shot clock.
+    const now = shotClock.cursor
+    if (airborne && !timing && now!=null && now>shotTime && now-shotTime<=2.25 &&
+        activeContact?.tick===shotClock.retired) {
+      handoffPose = airbornePose(joints,shotTime)
+    } else if (handoffPose && (elapsed!==0 || !live || switched || cut || shot ||
+        now==null || now<handoffPose.at || shotClock.retired<0)) {
+      handoffPose = undefined
     }
     cursor = live ? poseTick : undefined
     selected = own
@@ -400,6 +451,7 @@ function createSolver(THREE, { root, joints }) {
     previous.recovery = p.recovery
     if (shot && timing) shotTime=timing.now
     sample(p, s, yawGoal, reset, tickFraction, advance)
+    if (handoffPose && (activeContact || now==null || !handoffPose.display(now))) handoffPose=undefined
     const contact = activeContact
     gloves.settle(contact,s.tick)
     const touch = s.lastTouch

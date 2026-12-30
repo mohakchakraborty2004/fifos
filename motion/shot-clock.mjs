@@ -131,7 +131,7 @@ export function createShotClock(read=readPresentation) {
       release:!!old && !path, abort:path?.phase==='aborting' && old?.phase==='tracking'}
   }
 
-  return {update, get retired(){return retired}}
+  return {update, get cursor(){return cursor}, get retired(){return retired}}
 }
 
 /** Begin a confirmed approach once. A second touch close behind the

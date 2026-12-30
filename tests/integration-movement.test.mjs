@@ -335,3 +335,48 @@ test('old shield and movement do not cross a restart or steer a replacement',asy
     check()
   }
 })
+
+test('a stationary penalty taker recovers at rest and can move again after the shot',()=>{
+  for (const team of [0,1]) {
+    const initial=create({clubs:['CBA','VGR'],matchId:'planted',seed:42})
+    const sign=initial.attack[team]
+    initial.phase='restart'
+    initial.restart={kind:'penalty',team,pos:xy(41.5*sign)}
+    step(initial,[null,null],[true,true])
+    const id=initial.restart.takerId
+    const taker=s=>s.players.find(p=>p.id===id)
+    Object.assign(taker(initial),{stamina:.51,balance:.7,recovery:2/60,stride:.3})
+    function play(stance) {
+      const s=structuredClone(initial)
+      const p=taker(s)
+      function input(fields) {
+        const c=command(s,team,fields)
+        step(s,team?[null,c]:[c,null],[true,true])
+      }
+      const trace=[]
+      for (let i=0;i<6;i++) {
+        input({...stance,action:'shot',edge:i?'hold':'press',held:.1})
+        trace.push(structuredClone(p))
+      }
+      input({action:'cancel',edge:'press'})
+      assert.equal(s.restart.charge,undefined)
+      assert.equal(p.recovery,0)
+      assert.ok(p.stamina>.51 && p.balance>.7)
+      assert.equal(p.stride,.3)
+      input({action:'shot',edge:'release',held:.5,aim:xy(.6*sign,.8),move:xy(0,1)})
+      assert.equal(s.phase,'live')
+      assert.equal(s.lastTouch.playerId,id)
+      assert.equal(s.lastTouch.tick,s.tick)
+      assert.ok(s.ball.vel.z>7 && sign*s.ball.spin.y>27)
+      assert.equal(p.stride,.3)
+      const spot={...p.pos}
+      for (let i=0;i<15;i++) input({move:xy(0,-1)})
+      assert.equal(s.selected[team],id)
+      assert.ok(p.pos.z<spot.z && p.stride>.3)
+      return trace
+    }
+    const standing=play({})
+    assert.deepEqual(play({move:xy(.6,.8),sprint:true}),standing)
+    assert.deepEqual(play({move:xy(-.6,-.8),shield:true,aim:xy(0,-1)}),standing)
+  }
+})

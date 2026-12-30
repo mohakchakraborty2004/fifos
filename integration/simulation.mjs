@@ -94,7 +94,8 @@ function route(s, inputs, connected, carry, ctx) {
 }
 
 function play(s, inputs, connected, carry, ctx) {
-  prepareRestart(s,ctx)
+  const prepared = prepareRestart(s,ctx)
+  const penaltyTaker = prepared?.kind === 'penalty' && !prepared.released ? prepared.takerId : null
   // A wind-up belongs to the human taker. A connected input gap keeps
   // it, but a handoff must leave the AI free to take its own restart.
   if (s.restart?.charge && !connected[s.restart.team]) delete s.restart.charge
@@ -102,7 +103,9 @@ function play(s, inputs, connected, carry, ctx) {
   planAI(s,ctx)
   planKeepers(s,ctx)
   for (const p of s.players) if (!p.red) {
-    const command = ctx.commands[p.id]
+    // The taker is fixed on the mark. Tick recovery at rest without turning
+    // private input into a visible stride. executeRestart still gets the command.
+    const command = p.id === penaltyTaker ? null : ctx.commands[p.id]
     // Only locomotion sees the held stance. Keep the neutral gap command for
     // touches, contests and strikes, and respect any keeper override.
     const aim = shieldAim?.[p.id]

@@ -9,12 +9,14 @@ function input(p, s, fraction) {
   const {matchId, tick, phase, possession, lastTouch, ball} = s
   const players = []
   for (const q of s.players) {
-    // At most 1.8 m of motion can be reconstructed across a packet gap.
-    // Shield and landing checks have a further reach of less than 1.7 m.
-    if (!q.red && q.id !== id && Math.hypot(q.pos.x-pos.x,q.pos.z-pos.z) < 3.6) {
+    if (q.red || q.id===id) continue
+    const distance = Math.hypot(q.pos.x-pos.x,q.pos.z-pos.z)
+    // The actor moves at most 1.8 m across a reconstructed gap while
+    // other players stay at their endpoint positions. Keep that margin
+    // around both the near-body checks and the 21 m off-ball glance.
+    if (distance < 3.6) {
       players.push({team:q.team,pos:q.pos,vel:q.vel})
-    } else if (q.team===team && !q.red && q.id!==id && Math.hypot(q.pos.x-pos.x,q.pos.z-pos.z)<=21) {
-      // Teammate position is sufficient for an off-ball glance.
+    } else if (q.team===team && distance<=21+1.8) {
       players.push({team:q.team,pos:q.pos})
     }
   }

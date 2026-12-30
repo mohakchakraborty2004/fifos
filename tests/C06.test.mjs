@@ -2411,6 +2411,92 @@ test('live player clocks turn prediction and fractional interpolation independen
   b.dispose()
 })
 
+function banRun() {
+  const s=samples().live
+  const p=landingActor(s,'CBA-ban')
+  Object.assign(s,{players:[p],possession:null,lastTouch:null,events:[],selected:[null,null]})
+  s.ball.pos={x:30,y:.11,z:0}
+  p.facing={x:1,z:0}
+  return {s,p}
+}
+
+test('live sprint dribble discards a previous support only on a cursor reset',()=>{
+  for (const [before,after,from,to] of /** @type {const} */ ([
+    [false,true,137,140], [true,false,137,140],
+    [false,true,137,137], [true,false,137,134.5], [false,true,131.5,141],
+    [false,false,137,140], [true,true,137,140]
+  ])) {
+    const {s,p}=banRun()
+    const model=modelFor(p),fresh=modelFor(p)
+    try {
+      const foot=()=>model.joints.rightFoot.getWorldPosition(vector())
+      s.tick=137
+      s.selected[0]=before?p.id:'CBA-sar'
+      p.pos={x:-.36,z:0}
+      p.vel={x:7.2,z:0}
+      p.stride=.631316
+      model.draw(s,60,{poseTick:from})
+      const plant=foot()
+      assert.ok(plant.y<.09)
+      s.tick=140
+      s.selected[0]=after?p.id:'CBA-sar'
+      p.pos={x:0,z:0}
+      p.stride=.73
+      s.ball.pos={x:.5,y:.11,z:-.13}
+      s.lastTouch={tick:s.tick,t:.3,playerId:p.id,kind:'dribble',team:p.team,
+        foot:'L',pos:s.ball.pos,save:false,deliberate:true}
+      const options={poseTick:to,tickFraction:1}
+      model.draw(s,60,options)
+      const pose=rigPose(model)
+      if (before!==after) {
+        fresh.draw(s,60,options)
+        const airborne=fresh.joints.rightFoot.getWorldPosition(vector())
+        assert.ok(airborne.y>plant.y+.025)
+        close(foot().distanceTo(airborne),0)
+        assert.deepEqual(pose,rigPose(fresh))
+      } else close(foot().distanceTo(plant),0)
+      model.draw(s,120,options)
+      assert.deepEqual(rigPose(model),pose)
+    } finally { model.dispose(); fresh.dispose() }
+  }
+})
+
+test('sparse replay retains teammates in glance range on intermediate ticks',()=>{
+  for (const z of [16,17]) {
+    const {s,p}=banRun()
+    const mate=landingActor(samples().live,'CBA-sar')
+    mate.pos={x:12,z}
+    s.players.push(mate)
+    p.vel={x:0,z:-7.2}
+    const straight=modelFor(p),insert=modelFor(p),correct=modelFor(p)
+    try {
+      /** @param {ReturnType<typeof modelFor>} model @param {number} tick */
+      function draw(model,tick) {
+        s.tick=tick
+        p.pos={x:0,z:-(tick-140)*.12}
+        p.stride=(tick-140)*.03289
+        model.draw(s,60,{replay:true})
+        return rigPose(model)
+      }
+      for (const model of [straight,insert,correct]) {
+        draw(model,140)
+        draw(model,143)
+      }
+      // Tick 143 is outside 21 m for z=17 but its first substep is inside.
+      // Rebuild this prefix by inserting 146 or correcting an existing 146.
+      mate.pos.z=12
+      draw(correct,146)
+      draw(correct,149)
+      mate.pos.z=z
+      draw(insert,149)
+      for (const tick of [146,149,143,146,149,152]) {
+        const expected=draw(straight,tick)
+        for (const model of [insert,correct]) assert.deepEqual(draw(model,tick),expected)
+      }
+    } finally { straight.dispose();insert.dispose();correct.dispose() }
+  }
+})
+
 test('a closing shuffle keeps distinct lanes, alternates support and tracks hip heading',async t=>{
   const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
   for (const z of [-1,1]) for (const [hz,phase] of [[30,0],[30,1],[60,0],[120,0]]) {

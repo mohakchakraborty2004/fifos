@@ -459,6 +459,9 @@ function createSolver(THREE, { root, joints }) {
     const weight = sin(2 * PI * cadence) * activity
     const width = .023 + (.041 * guard + .025 * load) * activity + .093 * shuffle
     for (const leg of legs) {
+      // Contacts can read the support anchor before constrain runs.
+      // A fall can restart gait without changing the movement cursor.
+      if (reset) leg.resetSupport()
       leg.gait(root, (cadence + (leg.sign < 0 ? .5 : 0)) % 1, duty, 1 / hz, vx, vz, run, turn, width, reset || response.down > .12, matched[leg.side])
       const x = leg.sign * (leg.reach * .116 + width)
       target.set(p.pos.x + cos(yaw) * x, leg.sole, p.pos.z - sin(yaw) * x)

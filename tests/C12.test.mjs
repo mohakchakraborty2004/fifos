@@ -192,6 +192,93 @@ test('drop respects the penalty area, four metres, first ground bounce and early
   assert.equal(s.phase,'live')
 })
 
+for (const team of [0,1]) {
+  const field = team ? 'VGR-ves' : 'CBA-kav'
+  const reserve = team ? 'VGR-cor' : 'CBA-nor'
+  function areaDrop(dismissed=true,period=1) {
+    const s = kickoffVacancy(team,dismissed?[team]:[],period)
+    s.phase = 'restart'
+    s.restart = {kind:'drop',team,pos:{x:-45*s.attack[team],z:3}}
+    s.players.find(p=>p.id===field).pos = {...s.restart.pos}
+    return s
+  }
+
+  test('area drop for team '+team+' prefers the acting keeper to nearby or nominated players',()=>{
+    for (const period of [1,2]) for (const dismissed of [false,true]) {
+      for (const nominee of [undefined,field,clubs[team].xi[0]]) {
+        const s = areaDrop(dismissed,period)
+        const keeper = effectiveKeeper(s,team)
+        if (nominee) s.restart.takerId = nominee
+        step(s)
+        assert.equal(s.restart.takerId,keeper.id)
+        assert.equal(s.selected[team],keeper.id)
+        assert.ok(dist(keeper.pos,s.restart.pos)<1)
+        for (const p of s.players) if (!p.red && p!==keeper) assert.ok(dist(p.pos,s.restart.pos)>=4)
+      }
+    }
+  })
+
+  for (const replaceKeeper of [false,true]) {
+    test('area drop for team '+team+' updates during descent when replacing '+(replaceKeeper?'keeper':'outfielder'),()=>{
+      const s = areaDrop()
+      const former = effectiveKeeper(s,team)
+      s.restart.takerId = former.id
+      while (s.tick<3) step(s)
+      const before = structuredClone(s.restart)
+      const ball = structuredClone(s.ball)
+      assert.equal(before.released,true)
+      const outId = replaceKeeper ? former.id : field
+      assert.ok(message(s,team,{v:1,type:'tactics',matchId:s.matchId,seq:1,outId,inId:reserve}).ok)
+      assert.deepEqual(s.restart,{...before,takerId:reserve})
+      assert.equal(s.selected[team],reserve)
+      assert.notEqual(s.nextSelected[team],reserve)
+      assert.ok(dist(effectiveKeeper(s,team).pos,s.restart.pos)<1)
+      if (!replaceKeeper) {
+        assert.ok(dist(former.pos,s.restart.pos)>=4)
+        assert.equal(former.keeper,undefined)
+      }
+      assert.deepEqual(s.ball,ball)
+      const restored = structuredClone(s)
+      refreshDefendingRestart(s,former.id,team)
+      assert.deepEqual(s,restored)
+      while (s.restart && s.tick<35) step(s)
+      assert.equal(s.phase,'live')
+      assert.equal(s.lastRestart.tick,28)
+      assert.equal(s.lastRestart.takerId,reserve)
+      assert.equal(s.lastRestart.dropFirstPlayerId,undefined)
+      assert.equal(s.lastRestart.otherTouched,false)
+      assert.equal(s.lastTouch,null)
+      assert.deepEqual(s.events.filter(e=>e.type==='restart').map(e=>e.reason),['ready','taken'])
+    })
+  }
+
+  test('area drop for team '+team+' repairs a stale restored nominee without restarting the fall',()=>{
+    const s = areaDrop()
+    step(s)
+    s.restart.takerId = field
+    const ball = structuredClone(s.ball)
+    frame(s)
+    assert.equal(s.restart.takerId,effectiveKeeper(s,team).id)
+    assert.equal(s.restart.preparedTick,1)
+    assert.deepEqual(s.ball,ball)
+  })
+
+  test('outside the area a drop for team '+team+' keeps its outfield nominee',()=>{
+    for (const [x,z] of [[35.99,3],[45,20.17]]) {
+      const s = areaDrop()
+      s.restart.pos = {x:-x*s.attack[team],z}
+      s.restart.takerId = field
+      step(s)
+      const previous = effectiveKeeper(s,team).id
+      assert.ok(message(s,team,{v:1,type:'tactics',matchId:s.matchId,seq:1,outId:previous,inId:reserve}).ok)
+      assert.equal(refreshDefendingRestart(s,previous,team),false)
+      step(s)
+      assert.equal(s.restart.takerId,field)
+      assert.equal(s.selected[team],field)
+    }
+  })
+}
+
 for (const kind of ['throw','goalKick']) {
   test(kind+' delay starts on signal and expires at exactly 300 ticks, even on release',()=>{
     const s = state(kind,1,{x:49,z:-7})

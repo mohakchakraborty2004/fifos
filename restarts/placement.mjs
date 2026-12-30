@@ -15,6 +15,8 @@ export function available(s,p) {
 const side = z => z < 0 ? -1 : 1
 const inBox = (pos, end) => pos.x * end >= pitch.penaltyArea.frontX &&
   Math.abs(pos.z) <= pitch.penaltyArea.halfWidth
+/** @param {Restart} r */
+export const isAreaDrop = r => r.kind === 'drop' && inBox(r.pos,side(r.pos.x))
 const inside = ({x,z}) => ({ x: clamp(x,-52.5,52.5), z: clamp(z,-34,34) })
 
 /** Canonical ball mark. The attack sign is always that of the restarting team. */
@@ -51,12 +53,14 @@ function place(p, pos, look) {
   if (length) p.facing = {x:(look.x-pos.x)/length,z:(look.z-pos.z)/length}
 }
 
-function choose(players, r, keeperDrop) {
-  const keeper = players.find(p => p.position === 'GK')
-  if (keeperDrop && keeper) return keeper
+/** @param {Player[]} players @param {Restart} r @param {Player} [dropKeeper] */
+function choose(players, r, dropKeeper) {
+  if (dropKeeper) return dropKeeper
   const requested = players.find(p => p.id === r.takerId)
   if (requested) return requested
+  const keeper = players.find(p => p.position === 'GK')
   if (r.kind === 'goalKick' && keeper) return keeper
+  /** @param {Player} p */
   const rank = p => r.kind === 'penalty'
     ? -(p.attributes.shooting + p.attributes.composure)
     : distance(p.pos,r.pos) + (p.position === 'GK' ? 100 : 0)
@@ -174,12 +178,12 @@ export function refreshTakingTeam(s,r,previousKeeperId) {
   const keeper = effectiveKeeper(s,team)
   const changed = previousKeeperId != null && previousKeeperId !== keeper?.id
   const current = own.find(p=>p.id===r.takerId)
-  const replace = r.preparedTick != null && !current
+  const keeperDrop = isAreaDrop(r)
+  const replace = r.preparedTick != null && (!current || (keeperDrop && keeper != null && current !== keeper))
   if (!changed && !replace) return false
 
   const field = own.filter(p=>p!==keeper && p.position!=='GK')
   const standIn = field.find(p=>p.id===previousKeeperId)
-  const keeperDrop = r.kind === 'drop' && inBox(r.pos,-s.attack[team])
   const keeperTakes = replace && (r.kind === 'goalKick' || keeperDrop)
   if (changed) {
     if (standIn) delete standIn.keeper
@@ -190,7 +194,7 @@ export function refreshTakingTeam(s,r,previousKeeperId) {
   }
   if (replace) {
     delete r.charge
-    const taker = choose(own,r,keeperDrop)
+    const taker = choose(own,r,keeperDrop ? keeper : undefined)
     if (!taker) {
       delete r.takerId
       return true
@@ -199,7 +203,7 @@ export function refreshTakingTeam(s,r,previousKeeperId) {
     // pitch or on the penalty mark. Project only the affected players.
     const incoming = s.selected[team]
     r.takerId = taker.id
-    arrange(s,r,s.attack[team],own.filter(p=>p===taker || p===standIn || p.id===incoming))
+    arrange(s,r,s.attack[team],own.filter(p=>p===taker || p===current || p===standIn || p.id===incoming))
     s.selected[team] = taker.id
   }
   if (r.run && !field.some(p=>p.id===r.run?.playerId && p.id!==r.takerId)) delete r.run
@@ -227,11 +231,11 @@ export function assignPenaltyKeeper(s,r) {
 /** Choose the taker and wall once per award, or again after a removal. */
 export function assign(s,r,sign) {
   const eligible = s.players.filter(p => available(s,p))
-  const keeperDrop = r.kind === 'drop' && inBox(r.pos,side(r.pos.x))
+  const keeperDrop = isAreaDrop(r)
   if (keeperDrop) r.team = s.attack.indexOf(-side(r.pos.x))
   const own = eligible.filter(p => p.team === r.team)
   const opponents = eligible.filter(p => p.team !== r.team)
-  const taker = choose(own,r,keeperDrop)
+  const taker = choose(own,r,keeperDrop ? effectiveKeeper(s,r.team) : undefined)
   if (!taker) return false
   r.takerId = taker.id
   if (r.kind === 'direct' || r.kind === 'indirect') {

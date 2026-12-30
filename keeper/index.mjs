@@ -253,10 +253,20 @@ export function planKeepers(s, ctx) {
     const dx = dest.x - p.pos.x, dz = dest.z - p.pos.z
     const gap = Math.hypot(dx,dz)
     const scale = gap < 0.09 ? 0 : 1 / Math.max(1.3, gap)
+    let move = {x:dx*scale,z:dz*scale}
+    let aim = held ? outlet(s,p,sign) : unit(b.x-p.pos.x,b.z-p.pos.z)
+    if (settled && !g.recovery && p.recovery <= 0 && distance(p.pos,b) <= 1.25) {
+      // A return step can dribble a teammate's ball while still braking.
+      // Let the planted foot clear it before stepping back into position.
+      const away = unit(p.pos.x-b.x,p.pos.z-b.z)
+      const closing = -(p.vel.x*away.x + p.vel.z*away.z)
+      const facing = p.facing.x*away.x + p.facing.z*away.z
+      if (closing < 0.5 || facing > 0) aim = away
+      if (closing > 0 || facing < 0.8 || dx*away.x + dz*away.z <= 0) move = {x:0,z:0}
+    }
     const release = !shootout && held && g.held >= 1.4
     ctx.commands[p.id] = {
-      matchId:s.matchId, tick:s.tick, seq:s.tick, move:{x:dx*scale,z:dz*scale},
-      aim:held ? outlet(s,p,sign) : unit(b.x - p.pos.x,b.z - p.pos.z),
+      matchId:s.matchId, tick:s.tick, seq:s.tick, move, aim,
       action:release ? 'pass' : rush ? 'rush' : gap < 3 ? 'contain' : 'none',
       edge:release ? 'release' : 'hold', held:g.held, sprint:gap > 3 || rush || !!g.dive,
       shield:false, assist:0

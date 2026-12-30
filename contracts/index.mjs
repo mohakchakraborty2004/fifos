@@ -162,6 +162,31 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {string} id
  */
 /**
+ * @typedef {Object} KeeperContactEvidence Opposing body contact while the keeper retains hand control
+ * @property {'keeperContact'} type
+ * @property {string} playerId Opponent
+ * @property {Team} team Opponent's team
+ * @property {string} victimId Keeper holding the ball
+ * @property {V2} pos Opponent's position before separation
+ * @property {number} t Estimated pair contact fraction in this tick
+ * @property {number} depth Overlap in metres before separation
+ * @property {number} playerIn Opponent velocity toward the keeper in m/s, signed
+ * @property {number} keeperIn Keeper velocity toward the opponent in m/s, signed
+ * @property {number} speed Opponent ground speed in m/s
+ * @property {number} moveStrength Command magnitude capped at one, zero during recovery
+ * @property {number} drive Inward component of the unit-limited move command, zero during recovery
+ */
+/**
+ * @typedef {Object} KeeperApproachEvidence One movement report per opposing player during hand control
+ * @property {'keeperApproach'} type
+ * @property {string} playerId Opponent
+ * @property {Team} team Opponent's team
+ * @property {string} victimId Keeper holding the ball
+ * @property {number} preIn Inward velocity after movement, before collisions, in m/s
+ * @property {number} targetIn Desired inward velocity from movement in m/s
+ * @property {number} deltaIn Net inward velocity change from bodies other than the holder in m/s
+ */
+/**
  * @typedef {Object} Context Per tick. Only physics integrates ball and writes touches and lastTouch.
  * @property {number} tick Authoritative simulation tick
  * @property {{tick:number}|null} [pendingPenalty] Private origin of an unresolved non-shootout penalty
@@ -175,7 +200,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {Record<string,Command>} commands
  * @property {Contact[]} contacts
  * @property {Touch[]} touches
- * @property {object[]} evidence
+ * @property {object[]} evidence Includes KeeperContactEvidence and KeeperApproachEvidence during hand control
+ * @property {Map<string,V2>} [keeperTargets] Desired world velocities in m/s by player ID before applying traction on a held-ball step
+ * @property {ReadonlySet<string>} [recoveryLocked] Players whose movement input was locked on entry to a held-ball step
  * @property {V3} prevBall
  * @property {number} [ballSampleAt] Fraction of this tick to sample at advantage expiry, inclusive of 0 and 1
  * @property {{t:number,pos:V3,vel:V3,heldBy:string|null}} [ballSample] Ball at the requested instant, after simultaneous contacts

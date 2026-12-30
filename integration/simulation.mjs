@@ -103,7 +103,11 @@ function play(s, inputs, connected, carry, ctx) {
   const shieldAim = route(s,inputs,connected,carry,ctx)
   planAI(s,ctx)
   planKeepers(s,ctx)
+  if (s.phase === 'live' && s.ball.heldBy) ctx.keeperTargets = new Map()
   for (const p of s.players) if (!p.red) {
+    // Movement ignores input even on the tick it counts recovery down to zero.
+    // Preserve that fact for held-ball contacts without changing the command.
+    if (s.ball.heldBy && p.recovery > 0) (ctx.recoveryLocked ??= new Set()).add(p.id)
     // The taker is fixed on the mark. Tick recovery at rest without turning
     // private input into a visible stride. executeRestart still gets the command.
     const command = p.id === penaltyTaker ? null : ctx.commands[p.id]

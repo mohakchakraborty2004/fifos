@@ -245,10 +245,60 @@ export function assign(s,r,sign) {
   return true
 }
 
+// C05 uses a 28 cm body radius once play resumes.
+const body = 0.28
+/** @param {V2} p */
+const clearPost = p => Math.hypot(Math.abs(p.x)-pitch.postX,Math.abs(p.z)-pitch.postZ) >= body+pitch.postRadius
+
+/** Keep the usual reach at the goal line by stepping sideways away from the post.
+ * @param {V2} mark @param {number} sign
+ */
+function defensiveStance(mark,sign) {
+  const behind = {x:mark.x-sign*0.52,z:mark.z}
+  if (Math.abs(behind.x)<=pitch.halfLength && clearPost(behind)) return behind
+  const away = Math.sign(mark.z)*Math.sign(Math.abs(mark.z)-pitch.postZ) || sign
+  return {x:mark.x,z:mark.z+away*0.52}
+}
+
+/** Move only an obstructing teammate, keeping their depth and trying both
+ * sides so a crowded mark never pushes the keeper through the goal line.
+ * @param {Player} p @param {V2} point @param {V2} stance
+ * @param {Restart} r @param {Player[]} players
+ */
+function clearStance(p,point,stance,r,players) {
+  const gap = 2*body
+  const ballGap = body+pitch.ballRadius
+  if (distance(point,stance)>=gap && distance(point,r.pos)>=ballGap && clearPost(point)) return point
+  // Project occupied circles onto the teammate's line of constant x.
+  /** @type {{z:number,half:number}[]} */
+  const blocked = []
+  /** @param {V2} centre @param {number} radius */
+  function avoid(centre,radius) {
+    const dx = point.x-centre.x
+    if (Math.abs(dx)<radius) blocked.push({z:centre.z,half:Math.sqrt(radius*radius-dx*dx)})
+  }
+  avoid(stance,gap)
+  avoid(r.pos,ballGap)
+  for (const z of [-pitch.postZ,pitch.postZ]) avoid({x:side(point.x)*pitch.postX,z},body+pitch.postRadius)
+  for (const other of players) {
+    if (other!==p && other.team===r.team && !other.red && other.id!==r.takerId) avoid(other.pos,gap)
+  }
+  const end = side(stance.x)
+  const [a,b] = [end,-end].map(dir=>{
+    let z = point.z
+    // Each step clears at least one obstacle permanently in this direction.
+    let hit
+    while ((hit = blocked.find(b=>Math.abs(z-b.z)<b.half))) z = hit.z+dir*(hit.half+0.001)
+    return z
+  })
+  return {x:point.x,z:Math.abs(point.z-a)<=Math.abs(point.z-b) ? a : b}
+}
+
 /** Project both before input and after movement so even a sprint cannot encroach. */
 export function arrange(s,r,sign,players=s.players) {
   const {pos,kind,team} = r
   const free = kind === 'direct' || kind === 'indirect'
+  const stance = free && inBox(pos,-sign) ? defensiveStance(pos,sign) : null
   const defendingKeeper = free && r.wall?.length ? effectiveKeeper(s,team === 0 ? 1 : 0) : undefined
   const flag = {x:52.5*sign,z:side(pos.z)*34}
   const waitingKeeper = s.phase === 'shootout' ? effectiveKeeper(s,team)?.id : undefined
@@ -260,7 +310,7 @@ export function arrange(s,r,sign,players=s.players) {
     if (keeperDrop ? p.red : !available(s,p)) continue
     const opponent = p.team !== team
     if (p.id === r.takerId) {
-      let spot = {x:pos.x-sign*0.52,z:pos.z}
+      let spot = stance ?? {x:pos.x-sign*0.52,z:pos.z}
       if (kind === 'throw') spot = {x:pos.x,z:pos.z+side(pos.z)*0.3}
       if (kind === 'corner') spot = {x:pos.x+0.15*sign,z:flag.z+0.18*side(pos.z)}
       if (kind === 'drop') spot = {x:pos.x-side(pos.x)*0.7,z:pos.z}
@@ -307,6 +357,8 @@ export function arrange(s,r,sign,players=s.players) {
         q.x = -35.8*sign
         if (free && distance(q,pos)<9.15) q.x = pos.x+sign*9.2
       }
+    } else if (stance) {
+      q = clearStance(p,q,stance,r,s.players)
     } else if (r.wall?.length >= 3 && r.wall.some(w => distance(q,w.pos)<1)) {
       q = {x:r.wall[1].pos.x-sign*2,z:r.wall[1].pos.z}
     }

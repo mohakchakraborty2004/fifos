@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { effectiveKeeper } from '../contracts/keeper.mjs'
+import { pitch } from '../pitch/index.mjs'
 import { createMatch, stepMatch, recordInjury, substitute } from '../match/index.mjs'
 import { startShootout } from '../match/shootout.mjs'
 import { clubs } from '../roster/index.mjs'
@@ -522,6 +523,97 @@ test('free kicks respect wall clearance, goal-line exception and penalty area ex
     }
   }
 })
+
+for (const team of [0,1]) {
+  const sign = team ? -1 : 1
+  for (const kind of ['direct','indirect']) {
+    test(kind+' in the own box keeps the assigned taker clear of teammates for team '+team,()=>{
+      for (const [x,z,kx,kz] of [[48.868211,-1.382,49.388252,-1.343101],
+        [47.080475,-0.028207,47.577823,0],[48.800133,-1.438939,49.42,-1.39]]) {
+        const mark = {x:-sign*x,z:sign*z}
+        const s = state(kind,team,{...mark})
+        const [keeper,taker] = s.players.filter(p=>p.team===team)
+        keeper.pos = {x:-sign*kx,z:sign*kz}
+        taker.pos = {x:mark.x+sign*2,z:mark.z}
+        const other = s.players.find(p=>p.team===team && p.position==='FW')
+        const before = structuredClone(other)
+        for (let tick=1;tick<=61;tick++) {
+          const ctx = frame(s)
+          assert.deepEqual(s.restart.pos,mark)
+          assert.equal(s.restart.preparedTick,1)
+          assert.equal(s.restart.takerId,taker.id)
+          assert.ok(Math.abs(dist(taker.pos,mark)-0.52)<1e-9)
+          assert.ok(dist(taker.pos,keeper.pos)>=0.56)
+          // Movement between prepare and execute can bring a teammate back in.
+          if (tick===30 || tick===61) keeper.pos = {...taker.pos}
+          input(s,ctx,'pass',{edge:tick===1?'press':tick===61?'release':'hold',
+            aim:{x:sign,z:tick%2?0.25:-0.25},held:0.1})
+          executeRestart(s,ctx)
+          assert.ok(dist(taker.pos,keeper.pos)>=0.56)
+          assert.deepEqual(other,before)
+          assert.equal(ctx.contacts.length,Number(tick===61))
+          if (tick===61) {
+            stepBall(s,ctx)
+            assert.equal(confirmRestart(s,ctx),true)
+            assert.equal(s.lastTouch.playerId,taker.id)
+            assert.equal(s.lastRestart.tick,61)
+            assert.deepEqual(s.lastRestart.pos,mark)
+          }
+        }
+      }
+    })
+  }
+
+  test('own-area free kick on team '+team+' keeps AI release and keeper fallback timing',()=>{
+    for (const keeperTakes of [false,true]) {
+      const s = freeKick(team,'direct',false)
+      const [keeper,defender] = s.players.filter(p=>p.team===team)
+      const taker = keeperTakes ? keeper : defender
+      const mark = {x:-sign*47.080475,z:sign*0.028207}
+      s.restart = {kind:'direct',team,pos:{...mark},takerId:taker.id}
+      const other = keeperTakes ? defender : keeper
+      other.pos = {x:-sign*47.577823,z:0}
+      const release = keeperTakes ? 61 : 1
+      while (s.tick<release) {
+        step(s,[null,null],[false,false])
+        assert.ok(dist(keeper.pos,defender.pos)>=0.56)
+        if (s.tick<release) assert.equal(s.restart.takerId,taker.id)
+      }
+      assert.equal(s.phase,'live')
+      assert.deepEqual(s.lastRestart.pos,mark)
+      assert.equal(s.lastTouch.playerId,taker.id)
+      assert.equal(s.lastTouch.tick,release)
+      assert.equal(s.events.filter(e=>e.type==='kick').length,1)
+    }
+  })
+
+  test('own-area free kick on team '+team+' keeps a crowded quick delivery on the pitch and clear of posts',()=>{
+    for (const [x,z] of [[52.48,0],[51.92,pitch.postZ],[52.27,-pitch.postZ]]) {
+      const mark = {x:-sign*x,z:sign*z}
+      const s = state('direct',team,{...mark})
+      const own = s.players.filter(p=>p.team===team)
+      for (const p of own) p.pos = {...mark}
+      if (x===51.92) own[0].pos.x = -sign*pitch.postX
+      const ctx = frame(s)
+      const taker = own.find(p=>p.id===s.restart.takerId)
+      assert.ok(Math.abs(dist(taker.pos,mark)-0.52)<1e-9)
+      for (const [i,p] of own.entries()) {
+        assert.ok(Math.abs(p.pos.x)<=pitch.halfLength && Math.abs(p.pos.z)<=pitch.halfWidth)
+        assert.ok(Math.hypot(Math.abs(p.pos.x)-pitch.postX,Math.abs(p.pos.z)-pitch.postZ)>=0.28+pitch.postRadius)
+        for (const q of own.slice(i+1)) assert.ok(dist(p.pos,q.pos)>=0.56)
+      }
+      const placed = structuredClone(own)
+      input(s,ctx,'pass',{held:0.1})
+      executeRestart(s,ctx)
+      assert.deepEqual(own,placed)
+      assert.equal(ctx.contacts.length,1)
+      stepBall(s,ctx)
+      assert.equal(confirmRestart(s,ctx),true)
+      assert.equal(s.lastTouch.playerId,taker.id)
+      assert.deepEqual(s.lastRestart.pos,mark)
+    }
+  })
+}
 
 function freeKick(team,kind,dismissed=true) {
   const s = create({clubs:['CBA','VGR'],matchId:'wall',seed:42})

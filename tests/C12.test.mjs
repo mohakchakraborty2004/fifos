@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { createMatch, stepMatch, recordInjury, substitute } from '../match/index.mjs'
+import { startShootout } from '../match/shootout.mjs'
 import { clubs } from '../roster/index.mjs'
 import { stepBall } from '../ball/index.mjs'
 import { evaluateFouls } from '../discipline/index.mjs'
@@ -1011,6 +1012,84 @@ function bringOnKeeper(s) {
   const outId = team ? 'VGR-ves' : 'CBA-ban'
   assert.equal(substitute(s,team,outId,inId,{dt:1/60,clubs,emit(){}}).ok,true)
   return inId
+}
+
+test('penalty pass controls keep their launch profile and count once as shots',()=>{
+  for (const team of [0,1]) {
+    function launch(kind,action) {
+      const s = state(kind,team)
+      const ctx = frame(s)
+      input(s,ctx,action,{edge:'press',held:0.425})
+      assert.equal(executeRestart(s,ctx),null)
+      assert.equal(s.restart.charge.action,action)
+      const next = frame(s)
+      input(s,next,action,{held:0,aim:{x:0.6,z:-0.8},move:{x:0,z:0.5}})
+      const contact = executeRestart(s,next)
+      assert.equal(next.contacts.length,1)
+      assert.equal(contact.spin.y,14*s.attack[team])
+      stepBall(s,next)
+      assert.equal(confirmRestart(s,next),true)
+      assert.deepEqual(next.touches.map(t=>t.kind),[contact.kind])
+      assert.deepEqual(s.events.filter(e=>e.type==='kick').map(e=>e.kind),[contact.kind])
+      stepMatch(s,null,next)
+      assert.equal(s.stats[team].shots,Number(kind==='penalty'))
+      assert.equal(s.stats[team].passes,Number(kind!=='penalty'))
+      return {contact,ball:s.ball}
+    }
+    for (const action of ['pass','through','cutback','oneTwo','driven','loft','cross']) {
+      const profile = action==='driven' ? 'power' : ['loft','cross'].includes(action) ? 'chip' : 'shot'
+      const reference = launch('penalty',profile)
+      assert.equal(reference.contact.kind,profile)
+      const attempt = launch('penalty',action)
+      assert.deepEqual(attempt.contact,{...reference.contact,kind:'shot'})
+      assert.deepEqual(attempt.ball,reference.ball)
+      assert.equal(launch('direct',action).contact.kind,action)
+    }
+  }
+})
+
+for (const shootout of [false,true]) for (const team of [0,1]) {
+  test((shootout?'shootout':'regulation')+' J and K penalties have one identical outcome for team '+team,()=>{
+    function take(key) {
+      const s = penaltySetup(team,false)
+      if (shootout) {
+        s.competition.shootoutKick = team
+        startShootout(s,{emit(){}})
+      }
+      const target = new EventTarget()
+      const controls = createInput({target})
+      for (const code of [key,'ArrowRight',team?'ArrowUp':'ArrowDown']) {
+        target.dispatchEvent(Object.assign(new Event('keydown'),{code}))
+      }
+      for (let tick=1;tick<=31;tick++) {
+        if (tick===31) target.dispatchEvent(Object.assign(new Event('keyup'),{code:key}))
+        const inputs = [null,null]
+        inputs[team] = controls.sample({tick,matchId:s.matchId,attacking:true,penaltyTaker:true})
+        assert.equal(inputs[team].action,key==='KeyJ'?'pass':'shot')
+        step(s,inputs)
+        if (tick===30) {
+          assert.ok(Math.abs(s.restart.charge.held-0.5)<1e-9)
+          assert.equal(encodeSnapshot(s,null,0,100).state.restart.charge,undefined)
+        }
+      }
+      controls.dispose()
+      assert.equal(s.lastTouch.kind,'shot')
+      assert.equal(s.lastRestart.kind,'penalty')
+      const launch = structuredClone(s.ball)
+      while (s.tick<90 && s.phase!=='goal' && !s.shootout?.kicks.length) step(s)
+      assert.equal(s.events.filter(e=>e.type==='kick').length,1)
+      assert.equal(s.stats[team].passes,0)
+      assert.equal(s.stats[team].shots,shootout?0:1)
+      assert.equal(s.stats[team].shotsOnTarget,shootout?0:1)
+      assert.equal(s.score[team],shootout?0:1)
+      if (shootout) {
+        assert.equal(s.shootout.score[team],1)
+        assert.deepEqual(s.shootout.kicks.map(k=>k.decision),['goal'])
+      } else assert.equal(s.events.filter(e=>e.type==='goal').length,1)
+      return {launch,events:s.events,stats:s.stats}
+    }
+    assert.deepEqual(take('KeyJ'),take('KeyK'))
+  })
 }
 
 test('a reserve keeper catches the same penalty before or after a stand-in was prepared',()=>{

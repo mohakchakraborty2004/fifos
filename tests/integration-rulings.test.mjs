@@ -2129,8 +2129,10 @@ for (const team of [0,1]) test('seat '+team+' cannot rehandle its own throw afte
   }
 })
 
-for (const team of [0,1]) for (const change of [null,'stand-in','forward']) {
-  test('area drop on both restored seats, team '+team+', replace '+(change??'nobody'),t=>{
+for (const team of [0,1]) for (const [change,at] of [
+  ['stand-in',3],['forward',3],['injury',3],['injury',27],['unchanged',0]
+]) {
+  test('area drop on both restored seats, team '+team+', '+change+' at '+at,t=>{
     const s = create({clubs:['CBA','VGR'],matchId:'area-drop',seed:42})
     const sign = s.attack[team]
     effectiveKeeper(s,team).red = true
@@ -2155,8 +2157,20 @@ for (const team of [0,1]) for (const change of [null,'stand-in','forward']) {
     check(s)
     for (const seat of [0,1]) host.restore(seat)
     for (const {client} of views) check(client.sample())
-    if (change) {
-      advance(3)
+    if (change==='injury') {
+      advance(at)
+      assert.ok(recordInjury(s,{playerId:keeper.id,reason:'knock'}))
+      taker = effectiveKeeper(s,team).id
+      assert.notEqual(taker,keeper.id)
+      advance(at+1)
+      for (const seat of [0,1]) host.restore(seat)
+      for (const {state} of views) {
+        const former = state.players.find(p=>p.id===keeper.id)
+        assert.ok(Math.hypot(former.pos.x-mark.x,former.pos.z-mark.z)>=4)
+        if (at===3) check(state)
+      }
+    } else if (at) {
+      advance(at)
       const before = structuredClone(s)
       const outId = change==='stand-in'?keeper.id:forward
       taker = team?'VGR-cor':'CBA-nor'
@@ -2180,8 +2194,10 @@ for (const team of [0,1]) for (const change of [null,'stand-in','forward']) {
         assert.ok(timing.ballTick>3 && timing.ballTick<6)
       }
     }
-    advance(27)
-    for (const {state} of views) check(state)
+    if (s.tick<28) {
+      advance(27)
+      for (const {state} of views) check(state)
+    }
     advance(28)
     for (const seat of [0,1]) host.restore(seat)
     for (const {state} of views) {
@@ -2190,6 +2206,20 @@ for (const team of [0,1]) for (const change of [null,'stand-in','forward']) {
       assert.equal(state.lastRestart.tick,28)
       assert.equal(state.lastRestart.takerId,taker)
       assert.equal(state.lastRestart.dropFirstPlayerId,undefined)
+      assert.equal(state.lastRestart.otherTouched,false)
+    }
+    // A non-nominee is still free to be the first actual player on the ball.
+    const first = s.players.find(p=>p.id===(team?'VGR-mor':'CBA-yul'))
+    effectiveKeeper(s,team).pos = xy(-51*sign)
+    first.pos = xy(mark.x-.5*sign,mark.z)
+    first.facing = xy(sign)
+    s.selected[team] = first.id
+    host.input(team,command(s,team,{action:'power',edge:'release',held:.85,aim:xy(sign,.08)}))
+    advance(29)
+    for (const seat of [0,1]) host.restore(seat)
+    for (const {state} of views) {
+      assert.equal(state.lastTouch.playerId,first.id)
+      assert.equal(state.lastRestart.dropFirstPlayerId,first.id)
       assert.equal(state.lastRestart.otherTouched,false)
     }
   })

@@ -292,13 +292,19 @@ function confirm(state) {
   if (state.phase === 'fulltime') opponentGrace = null
   if (state.phase === 'fulltime' && (noticeCode === 'NOT_PLAYING' || noticeCode === 'LOW_HAZE')) notice('')
   confirmInputContext(state)
-  replay.record(state)
+  // Offline frames reach replay directly, without the network projection.
+  const offline = !!local
+  let frame = state
+  if (offline && state.discipline && Object.hasOwn(state.discipline,'shove')) {
+    const {shove,...discipline} = state.discipline
+    frame = {...state,discipline}
+  }
+  replay.record(frame)
   playSound(state)
   editor?.update(state)
   if (state.phase === 'countdown' && room) {
     lobby.update({status:{phase:'countdown',countdown:Math.ceil(state.countdown)}})
   }
-  const offline = !!local
   const visible = offline || !['countdown','fulltime'].includes(state.phase)
   // A restore can supply a snapshot before its pong and first fresh frame.
   const checking = visible && !offline && !input && probeDeadline != null

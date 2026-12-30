@@ -563,6 +563,7 @@ async function localGame(t,halfSeconds=2) {
       },step(c) {
         const before=window.state.selected[0]
         const s=step(c)
+        window.afterStep?.(s)
         window.commands.push({tick:s.tick,seq:c.seq,action:c.action,edge:c.edge,before,after:s.selected[0]})
         return s
       }}
@@ -571,6 +572,65 @@ async function localGame(t,halfSeconds=2) {
   const advance = ticks => page.evaluate(n=>window.advance(n),ticks)
   return {page,advance}
 }
+
+test('local replay omits private keeper pushes without changing confirmed play',options,/** @param {object} t */ async t=>{
+  const {page}=await localGame(t)
+  await page.route('**/replay/index.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
+    export * from './index.mjs?real'
+    import {createReplay as create} from './index.mjs?real'
+    export function createReplay(options) {
+      window.reel=create(options)
+      // Drive the replay clock explicitly after the loop records all frames.
+      return {...window.reel,sample:()=>null}
+    }`}))
+  await page.reload()
+  await button(page,'Practice').click()
+  await button(page,'Start Practice').click()
+  await page.locator('#field:focus').waitFor()
+  const result=await page.evaluate(()=>{
+    /**
+     * @typedef {import('../contracts/index.mjs').State} Frame
+     * @typedef {Frame & {discipline:{shove?:{tick:number,ids:string[]}}}} LocalFrame
+     * @typedef {{state:LocalFrame,afterStep:(s:LocalFrame)=>void,advance:(ticks:number)=>void,
+     *   reel:ReturnType<typeof import('../replay/index.mjs').createReplay>}} Harness
+     */
+    const game=/** @type {typeof window & Harness} */ (window)
+    const expected=/** @type {Frame[]} */ ([])
+    const authority=/** @type {string[]} */ ([])
+    // Supply private history only on two of the actual confirmation ticks.
+    game.afterStep=s=>{
+      if (s.tick%3) return
+      const discipline=s.discipline
+      if (s.tick===6 || s.tick===9) discipline.shove={tick:s.tick,ids:[s.selected[1]]}
+      else delete discipline.shove
+      if (s.tick===15) s.phase='goal'
+      const frame=structuredClone(s)
+      delete frame.discipline.shove
+      expected.push(frame)
+      authority.push(JSON.stringify(s))
+    }
+    const intact=[]
+    for (let i=0;i<5;i++) {
+      game.advance(3)
+      intact.push(JSON.stringify(game.state)===authority[i])
+    }
+    // A forward seek reconstructs the skipped frames before displaying the goal.
+    const hidden=/** @type {Frame[]} */ ([])
+    /** @param {number} ms */
+    const sample=ms=>game.reel.sample(ms,advance)
+    /** @param {Frame} frame */
+    function advance(frame) { hidden.push(frame) }
+    const first=sample(0)
+    const goal=sample(251)
+    const seek=[101,151,51,101,201].map(sample)
+    /** @param {unknown} a @param {unknown} b */
+    const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+    return {intact,first:first?.tick,goal:goal?.tick,
+      hidden:equal(hidden,expected.slice(0,4)),
+      seek:equal(seek,[1,2,0,1,3].map(i=>expected[i]))}
+  })
+  assert.deepEqual(result,{intact:[true,true,true,true,true],first:0,goal:15,hidden:true,seek:true})
+})
 
 test('Q in live possession changes an off-ball run with the same seed and aim',options,async t=>{
   const {page,advance} = await localGame(t)

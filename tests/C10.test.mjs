@@ -1775,7 +1775,7 @@ test('a defending challenge while power is in flight preserves the goal and only
     const make = await matchFactory(42)
     for (const team of [0, 1]) for (const action of ['tackle', 'slide']) {
       const goalTick = team ? 36 : 37
-      for (const at of [19, goalTick - 1, goalTick]) {
+      for (const x of [32, 38]) for (const at of [19, goalTick - 1, goalTick]) {
         const { s, teams, tick } = make()
         const sign = s.attack[team]
         const shooter = teams[team].find(p => p.position === 'FW')
@@ -1791,11 +1791,12 @@ test('a defending challenge while power is in flight preserves the goal and only
         assert.equal(s.lastTouch.kind, 'power')
         assert.equal(s.lastTouch.tick, 1)
         assert.equal(s.possession, null)
-        place(marker, 32 * sign, 5).facing = xy(sign)
-        place(teams[team][7], 32.65 * sign, 5).facing = xy(sign)
+        place(marker, x * sign, 5).facing = xy(sign)
+        place(teams[team][7], (x + 0.65) * sign, 5).facing = xy(sign)
         play(null, { action, edge: 'press', aim: xy(sign) })
         if (at < goalTick) {
           assert.equal(s.advantage?.team, team)
+          assert.equal(s.advantage.decision.restart.kind, x === 38 ? 'penalty' : 'direct')
           assert.equal(s.advantage.shot, false)
           assert.equal(marker.yellow, 0)
         }
@@ -1880,7 +1881,7 @@ test('in-flight advantage respects actual frame rebounds, saves, misses and the 
     const { launch, xyz } = await import('../sim-qa/support.mjs')
     const { updatePossession } = await import('../dribble/index.mjs')
     const make = await matchFactory(42)
-    for (const mode of ['wide', 'wrong end', 'catch', 'block', 'post out', 'post in', 'indirect']) {
+    for (const x of [32, 38]) for (const mode of ['wide', 'wrong end', 'catch', 'block', 'post out', 'post in', 'indirect']) {
       const { s, teams, runner, marker, context, adjudicate, stepBall } = make()
       const sign = mode === 'wrong end' ? -1 : 1
       const z = mode === 'wide' ? 6 : mode === 'post out' ? 3.72 : mode === 'post in' ? 3.57 : 0
@@ -1891,7 +1892,7 @@ test('in-flight advantage respects actual frame rebounds, saves, misses and the 
         takerId: runner.id, t: 0.15, otherTouched: false }
       const ctx = context()
       ctx.evidence.push(challenge({ playerId: marker.id, victimId: runner.id,
-        reckless: true, t: 0.1, pos: point(32, 5) }))
+        reckless: true, t: 0.1, pos: point(x, 5) }))
       if (mode === 'catch' || mode === 'block') {
         const playerId = mode === 'catch' ? teams[1].find(p => p.position === 'GK').id : marker.id
         ctx.contacts.push({ id: 'stop', kind: mode, playerId, team: 1, t: 0.3,
@@ -1909,10 +1910,86 @@ test('in-flight advantage respects actual frame rebounds, saves, misses and the 
         updatePossession(s, next)
         assert.equal(adjudicate(next).type, 'goal')
       } else {
-        assert.equal(d.restart.kind, 'direct', mode)
+        assert.equal(d.restart.kind, x === 38 ? 'penalty' : 'direct', mode)
         assert.equal(s.score[0] + s.score[1], 0)
       }
       assert.equal(s.stats[1].fouls, 1)
       assert.equal(marker.yellow, 1)
+    }
+  })
+
+function penaltyFlight() {
+  const s = match({ tick: 18 })
+  s.lastTouch = { ...touch('A', 'power', 0.15), tick: 1 }
+  s.ball = { pos: ball(44), vel: { x: 25, y: 0, z: 0 }, spin: { x: 0, y: 0, z: 0 } }
+  const offence = challenge({ pos: point(38, 5), reckless: true, t: 0.1 })
+  const award = tick(s, [offence])
+  assert.equal(award.type, 'advantage')
+  assert.equal(s.advantage.decision.restart.kind, 'penalty')
+  return { s, award }
+}
+
+test('only an existing strike may delay a penalty, and period settlement restores it exactly once', () => {
+  for (const prior of [false, true]) {
+    const { s, award } = penaltyFlight()
+    const ctx = { dt: 1 / 60, evidence: [], touches: [] }
+    const ruling = prior ? tick(s) : award
+    assert.equal(finalizeSanctions(s, ruling, ctx), ruling)
+    assert.ok(s.advantage)
+    const result = settlePeriodSanctions(s, ruling, ctx)
+    assert.equal(result.t, 1)
+    assert.equal(result.offenceTick, prior ? 19 : undefined)
+    assert.deepEqual(result.restart, { kind: 'penalty', team: 0, pos: point(41.5) })
+    assert.deepEqual(colors(result), ['yellow'])
+    assert.equal(ctx.advantageFoulTeam, undefined)
+    assert.equal(settlePeriodSanctions(s, null, ctx), null)
+  }
+  for (const possession of [null, 0]) {
+    const s = match({ possession })
+    const d = tick(s, [challenge({ pos: point(38), clearChance: true })], [touch('A', 'power', 0.8)])
+    assert.equal(d.restart.kind, 'penalty')
+    assert.equal(s.advantage, null)
+  }
+})
+
+test('a corner, miss, save, block or retained possession cannot replace a pending penalty',
+  requires('referee/index.mjs'), async () => {
+    const { decide } = await import('../referee/index.mjs')
+    for (const mode of ['corner', 'throw', 'miss', 'catch', 'block', 'retained', 'new shot',
+      'deflected goal', 'earlier offside', 'deadline']) {
+      const { s } = penaltyFlight()
+      const goal = mode === 'deflected goal' || mode === 'earlier offside'
+      const out = mode === 'corner' || mode === 'miss'
+      const start = mode === 'throw' ? ball(40, 34) : ball(52.5, out ? 6 : 0)
+      const end = mode === 'throw' ? ball(40, 34.22) : goal || out ? ball(52.72, start.z) : start
+      s.tick += mode === 'deadline' ? 120 : 1
+      s.ball.pos = end
+      const ctx = { dt: 1 / 60, evidence: [], prevBall: start, prevLastTouch: s.lastTouch,
+        touches: [], path: [{ t: 0, pos: start }, { t: 1, pos: end }] }
+      if (mode === 'corner' || mode === 'throw' || mode === 'block' || mode === 'deflected goal') {
+        ctx.touches.push({ ...touch('B', 'block', 0.2, start), tick: s.tick, deliberate: false })
+        s.ball.vel.x = -5
+      } else if (mode === 'catch') {
+        ctx.touches.push({ ...touch('K', 'catch', 0.2, start), tick: s.tick })
+        s.ball.heldBy = 'K'
+        s.possession = 1
+      } else if (mode === 'retained') s.possession = 0
+      else if (mode === 'new shot') ctx.touches.push({ ...touch('A', 'shot', 0.2, start), tick: s.tick })
+      if (ctx.touches.length) s.lastTouch = ctx.touches[0]
+      const offside = mode === 'earlier offside' ? { type: 'restart', team: 1, t: 0.05, reason: 'offside',
+        restart: { kind: 'indirect', team: 1, pos: point(44) } } : null
+      const candidate = evaluateFouls(s, ctx)
+      const d = finalizeSanctions(s, decide(s, ctx, offside, candidate), ctx)
+      if (mode === 'deflected goal') assert.equal(d.type, 'goal')
+      else if (offside) assert.equal(d.reason, 'offside')
+      else {
+        assert.equal(d.reason, 'advantage recalled', mode)
+        assert.equal(d.offenceTick, 19)
+        assert.deepEqual(d.restart, { kind: 'penalty', team: 0, pos: point(41.5) })
+        if (mode === 'deadline') assert.equal(d.t, 0.1)
+      }
+      assert.deepEqual(colors(d), ['yellow'])
+      assert.equal(s.advantage, null)
+      assert.equal(settlePeriodSanctions(s, null, ctx), null)
     }
   })

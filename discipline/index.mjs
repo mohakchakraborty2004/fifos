@@ -110,6 +110,9 @@ export function recallForBoundary(state, ruling, ctx) {
     delete m.submitted
   }
   delete ctx.advantageAtStart
+  if (pending.decision.restart?.kind === 'penalty') {
+    return ruling.type === 'goal' && ruling.team === pending.team ? null : recall(s, m, pending, t)
+  }
   if (pending.team === ruling.team || (!sameTick && pending.shot)) return null
   if (ctx.touches.some(hit => hit.team === pending.team && SHOTS.has(hit.kind) &&
       (!sameTick || hit.t >= pending.t) && hit.t <= t + 1e-12)) return null
@@ -190,22 +193,35 @@ function priority(d) {
     (d.restart?.kind === 'penalty' ? 1 : d.restart?.kind === 'direct' ? 0.5 : 0)
 }
 
-/**
- * Estimate an immediate chance, never a goal ruling. Use the actual swept
- * path first, since the ball can already be in the net or bouncing back.
- * @param {State} s @param {Context} ctx @param {Call} decision @param {Touch[]} touches
- */
+/** A parry or passive block can leave the original shot heading in.
+ * @param {Touch} hit */
+function endsFlight(hit) {
+  return hit.kind === 'catch' || (hit.deliberate && !hit.save)
+}
+
+/** @param {State} s @param {Context} ctx @param {Call} decision @param {Touch[]} touches */
 function shotInFlight(s, ctx, decision, touches) {
   const { team, t } = decision
   let strike = ctx.prevLastTouch === undefined ? s.lastTouch : ctx.prevLastTouch
   for (const hit of touches) {
     if (hit.t >= t) break
-    strike = hit
+    if (endsFlight(hit)) strike = hit
   }
   if (!strike?.deliberate || strike.save || !SHOTS.has(strike.kind)) return false
   if (strike.tick < s.tick && ctx.prevPossession === 1 - team) return false
   const age = (s.tick - strike.tick + t - strike.t) * ctx.dt
   if (!(age > 0 && age < WINDOW_SECONDS)) return false
+  const interrupted = decision.restart?.kind === 'penalty'
+    ? touches.find(hit => hit.t >= t && endsFlight(hit)) : undefined
+  return threatensGoal(s, ctx, team, interrupted?.t)
+}
+
+/**
+ * Estimate an immediate chance, never a goal ruling. Use the actual swept
+ * path first, since the ball can already be in the net or bouncing back.
+ * @param {State} s @param {Context} ctx @param {Team} team @param {number} [until]
+ */
+function threatensGoal(s, ctx, team, until = Infinity) {
   // Direction determines who benefits, including a strike towards one's own goal.
   const sign = s.attack[team]
   const target = pitch.halfLength + pitch.ballRadius
@@ -218,13 +234,17 @@ function shotInFlight(s, ctx, decision, touches) {
   const path = ctx.path ?? []
   for (let i = 1; i < path.length; i++) {
     const a = path[i - 1].pos, b = path[i].pos
-    if (sign * a.x <= target && sign * b.x > target) return onTarget(a, b)
+    if (sign * a.x <= target && sign * b.x > target) {
+      const u = (sign * target - a.x) / (b.x - a.x)
+      const t = path[i - 1].t + u * (path[i].t - path[i - 1].t)
+      return t < until - 1e-12 && onTarget(a, b)
+    }
   }
 
   // Only free flight can extend the opportunity into another tick. A prior
   // strike starts pending advantage but cannot itself realize it.
   let ball = s.ball
-  if (s.possession !== null || ball.heldBy || sign * ball.pos.x > target) return false
+  if (until <= 1 || s.possession !== null || ball.heldBy || sign * ball.pos.x > target) return false
   for (let i = 0; i * ctx.dt < WINDOW_SECONDS && sign * ball.vel.x > 0; i++) {
     const next = predictFlight(ball, ctx.dt, s.settings.weather)
     if (sign * next.pos.x >= target) return onTarget(ball.pos, next.pos)
@@ -237,8 +257,11 @@ function shotInFlight(s, ctx, decision, touches) {
  * @param {Context} ctx @param {Touch[]} touches */
 function canContinue(s, m, foul, shot, ctx, touches) {
   const { decision, advantage, clearChance } = foul
-  if (advantage === false || decision.restart?.kind === 'penalty') return false
-  if (s.possession !== decision.team && !clearChance && !shot &&
+  if (advantage === false) return false
+  // Only let a penalty wait for a shot already on its way. Possession, a
+  // promising attack or a new strike after the foul cannot replace it.
+  const penalty = decision.restart?.kind === 'penalty'
+  if ((penalty || (s.possession !== decision.team && !clearChance && !shot)) &&
       !shotInFlight(s, ctx, decision, touches)) return false
   if (!decision.cards.length) return true
   const cards = withDismissals(s, [...m.cards, ...decision.cards])
@@ -333,6 +356,16 @@ export function evaluateFouls(state, ctx) {
   delete ctx.advantageAtStart
   if (pending) {
     const expiresAt = deadline(pending, s.tick, ctx.dt)
+    if (pending.decision.restart?.kind === 'penalty') {
+      // Only a legal goal from this flight can improve on the spot kick.
+      // C11 can still select an earlier crossing or a preceding interruption.
+      const playedAt = touches.find(endsFlight)?.t ?? Infinity
+      const stopAt = Math.min(expiresAt, playedAt, foul?.decision.t ?? Infinity)
+      if (stopAt > 1 && threatensGoal(s, ctx, pending.team)) return null
+      ctx.advantageAtStart = { pending, cards: m.cards.slice() }
+      const t = Math.max(0, Math.min(1, stopAt))
+      return recall(s, m, pending, t, foul?.decision.t === t ? foul.delayed : null)
+    }
     const cutoff = expiresAt + 1e-12
     const shot = touches.some(t => t.team === pending.team && SHOTS.has(t.kind) &&
       t.t <= cutoff && (!foul || t.t < foul.decision.t))
@@ -366,7 +399,8 @@ export function evaluateFouls(state, ctx) {
   if (!foul) return null
   const { decision, delayed } = foul
   const { team, playerId, reason, t } = decision
-  const shot = touches.some(touch => touch.team === team && touch.t >= t && SHOTS.has(touch.kind))
+  const shot = decision.restart?.kind !== 'penalty' &&
+    touches.some(touch => touch.team === team && touch.t >= t && SHOTS.has(touch.kind))
   if (!canContinue(s, m, foul, shot, ctx, touches)) return stop(s, m, decision)
   s.advantage = { team, playerId, tick: s.tick, t, decision, delayed: delayed ?? null, shot }
   return { type: 'advantage', team, playerId, reason, t, cards: [] }
@@ -410,6 +444,12 @@ export function settlePeriodSanctions(state, ruling, ctx) {
   if (pending) {
     const inPlay = pending.tick < s.tick || pending.t <= until + 1e-12
     const scored = ruling?.type === 'goal' && ruling.team === pending.team
+    // B12 calls here before a period would end. Keep the original penalty
+    // alive if the flight is unresolved and C11 has not stopped play.
+    if (inPlay && pending.decision.restart?.kind === 'penalty' &&
+        (!ruling || ruling.type === 'play' || ruling.type === 'advantage')) {
+      return recall(s, m, pending, until)
+    }
     // A standing boundary ruling replaces this tick's advantage before B12
     // counts fouls. A second settlement at period end must retain the team.
     if (inPlay && pending.tick === s.tick && s.phase === 'live' && ruling && isBoundary(ruling)) {

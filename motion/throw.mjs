@@ -1,9 +1,48 @@
 import { clamp } from './legs.mjs'
 
+// Only the Three.js operations used by the release solve. The runtime
+// provides Three through the scene, without bundled TypeScript declarations.
+/**
+ * @typedef {import('../contracts/index.mjs').V3} V3
+ * @typedef {import('../contracts/index.mjs').Ball} Ball
+ * @typedef {'left'|'right'} Side
+ * @typedef {V3 & {
+ *   set(x:number,y:number,z:number):Vector, copy(v:V3):Vector,
+ *   add(v:V3):Vector, multiplyScalar(scale:number):Vector, addScaledVector(v:V3,scale:number):Vector,
+ *   subVectors(a:V3,b:V3):Vector, applyQuaternion(q:Rotation):Vector,
+ *   distanceTo(v:V3):number, distanceToSquared(v:V3):number,
+ *   cross(v:V3):Vector, dot(v:V3):number, lengthSq():number, length():number,
+ *   normalize():Vector, clampLength(min:number,max:number):Vector, lerp(v:V3,t:number):Vector
+ * }} Vector
+ * @typedef {{
+ *   copy(q:Rotation):Rotation, invert():Rotation, angleTo(q:Rotation):number,
+ *   multiply(q:Rotation):Rotation, premultiply(q:Rotation):Rotation,
+ *   slerpQuaternions(a:Rotation,b:Rotation,t:number):Rotation,
+ *   setFromUnitVectors(a:Vector,b:Vector):Rotation, setFromAxisAngle(axis:Vector,a:number):Rotation,
+ *   rotateTowards(q:Rotation,angle:number):Rotation
+ * }} Rotation
+ * @typedef {{
+ *   quaternion:Rotation, parent:{getWorldQuaternion(q:Rotation):Rotation},
+ *   getWorldQuaternion(q:Rotation):Rotation, getWorldPosition(v:Vector):Vector,
+ *   localToWorld(v:Vector):Vector, worldToLocal(v:Vector):Vector
+ * }} Joint
+ * @typedef {{points:Vector[],cuff:{rest:Vector,weight:number,point:Vector}[]}} Pad
+ * @typedef {{node:Joint,base:Rotation,shown:Rotation}} BonePose
+ * @typedef {{tick:number,kind:string,fraction:number}} ContactTiming
+ */
+
 // A network release can arrive while the keeper still follows an older
 // position cursor. Keep the displayed arm path continuous through the
 // selection change. Never feed these rotations into the next IK solve.
+/**
+ * @param {{Vector3:new()=>Vector, Quaternion:new()=>Rotation}} THREE
+ * @param {Record<string,Joint>} joints
+ * @param {number} height
+ * @param {(side:Side)=>Pad} pads
+ */
 export function createThrowGuide(THREE,joints,height,pads) {
+  /** @typedef {ReturnType<typeof capture>} Arm */
+  /** @type {Arm[]|undefined} */
   let arms
   const lastBall = new THREE.Vector3()
   const palm = new THREE.Vector3(), local = new THREE.Vector3()
@@ -12,6 +51,7 @@ export function createThrowGuide(THREE,joints,height,pads) {
   const inverse = new THREE.Quaternion(), turn = new THREE.Quaternion()
   const basis = new THREE.Quaternion(), identity = new THREE.Quaternion()
 
+  /** @param {Side} side */
   function capture(side) {
     return {side,hand:joints[side+'Hand'],center:new THREE.Vector3(),
       pivot:new THREE.Vector3(),basis:new THREE.Quaternion(),
@@ -25,6 +65,7 @@ export function createThrowGuide(THREE,joints,height,pads) {
       bone.node.quaternion.copy(bone.base)
   }
 
+  /** @param {BonePose[]} bones @param {number} weight */
   function blend(bones,weight) {
     for (const {node,shown,base} of bones) node.quaternion.slerpQuaternions(shown,base,weight)
   }
@@ -33,6 +74,7 @@ export function createThrowGuide(THREE,joints,height,pads) {
   // can swing the palm far across the field. Measure that displacement first,
   // then carry the old reach direction into the new shoulder frame. The
   // elbow and wrist remain local, and the IK solution itself stays intact.
+  /** @param {Arm} arm */
   function transport(arm) {
     offset.subVectors(arm.center,arm.pivot)
       .applyQuaternion(inverse.copy(arm.basis).invert()).applyQuaternion(basis).add(armOrigin)
@@ -47,6 +89,7 @@ export function createThrowGuide(THREE,joints,height,pads) {
 
   // Prefer a short path back to IK. Reject a shorter path that would
   // pass through the ball as the predicted and confirmed poses meet.
+  /** @param {Arm} arm @param {Pad} pad @param {Ball} ball @param {number} elapsed */
   function follow({hand,bones,center},{points,cuff},ball,elapsed) {
     let cost=Infinity, weight=1
     let maxTurn=0
@@ -111,6 +154,14 @@ export function createThrowGuide(THREE,joints,height,pads) {
     }
   }
 
+  /**
+   * @param {boolean} active
+   * @param {boolean} linked
+   * @param {ContactTiming|null|undefined} contact
+   * @param {Pick<import('../contracts/index.mjs').State,'tick'|'ball'>} s
+   * @param {number|undefined} fraction
+   * @param {number} elapsed
+   */
   function update(active,linked,contact,s,fraction,elapsed) {
     const {tick,ball}=s
     const release=contact?.kind==='throw' && tick-contact.tick<30
@@ -118,7 +169,7 @@ export function createThrowGuide(THREE,joints,height,pads) {
       arms=undefined
       return
     }
-    const after=release && (tick!==contact.tick || fraction>contact.fraction)
+    const after=release && (tick!==contact.tick || (fraction!==undefined && fraction>contact.fraction))
     const continuous=arms && linked && after
     arms ??= [capture('left'),capture('right')]
     // A held player can still see the ball move. Use only its displayed

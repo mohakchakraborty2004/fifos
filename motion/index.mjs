@@ -13,6 +13,16 @@ import { createGloves } from './gloves.mjs'
 import { createLanding } from './landing.mjs'
 import { clamp, createLeg, smooth, wrap } from './legs.mjs'
 
+/**
+ * @typedef {import('../contracts/index.mjs').State} State
+ * @typedef {import('../contracts/index.mjs').V3} V3
+ * @typedef {import('./throw.mjs').ContactTiming & {
+ *   named:boolean, exchange:boolean, skip:number, power:number, braced:boolean,
+ *   extended:boolean, missed:boolean, rear:boolean, slidePlant:boolean,
+ *   cycle:number, previousCycle?:number, landingYaw:number, oldYaw?:number,
+ *   transfer:boolean, running:boolean, foot:boolean, side:number, stumble?:number
+ * }} MotionContact
+ */
 const { atan2, cos, exp, hypot, sin, PI } = Math
 const HZ = 60
 const contactTypes = new Set(['kick', 'touch', 'tackle', 'save'])
@@ -78,9 +88,20 @@ function createSolver(THREE, { root, joints }) {
   const origin = new THREE.Vector3()
   const initialPosition = root.position.clone()
   const initialRotation = root.quaternion.clone()
-  let match, player, tick, contact, supportYaw, kickYaw, kicking, facing
+  /** @type {string|undefined} */
+  let match
+  /** @type {string|undefined} */
+  let player
+  /** @type {number|undefined} */
+  let tick
+  /** @type {MotionContact|null|undefined} */
+  let activeContact
+  let supportYaw, kickYaw, kicking, facing
   let height = 0, stride = 0, phase = 0, speed = 0, turn = 0, load = 0, brake = 0
-  let cursor, selected
+  /** @type {number|undefined} */
+  let cursor
+  /** @type {boolean|undefined} */
+  let selected
   let contactFloor = -Infinity, goalTick
   let leanIn = 0, guard = 0, anticipate = 0, activity = 0, gaze = 0, disposed = false
 
@@ -88,6 +109,7 @@ function createSolver(THREE, { root, joints }) {
     const kind = event.save || event.type === 'save' ? 'save' : event.kind ?? event.action ?? event.type
     const pos = event.pos ?? s.ball.pos
     point.set(pos.x, pos.y ?? .11, pos.z)
+    const contact = activeContact
     const oldYaw = contact?.running && (s.tick-contact.tick)<32 && kind === 'dribble' &&
       Math.abs(wrap(yaw-contact.landingYaw)) < .28 ? contact.landingYaw : undefined
     previousStep.copy(origin)
@@ -151,7 +173,7 @@ function createSolver(THREE, { root, joints }) {
     boot.place(kicking,point,event.contactPoint,kickYaw)
     const power = shots.has(kind) ? 1 : passes.has(kind) || kind === 'kick' ? .74 :
       kind === 'slide' || kind === 'tackle' ? .85 : .36
-    contact = {
+    activeContact = {
       named:!!named, exchange, skip, tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
       extended:named===kicking && Math.abs(side)>.71 && fore<0, missed:event.outcome === 'miss', rear:fore < -.4 && Math.abs(side)<.26,
       slidePlant:kind==='slide' && planted!==undefined,
@@ -165,10 +187,16 @@ function createSolver(THREE, { root, joints }) {
 
   const carry = createCarry(THREE,legs)
   const reception = createReception(THREE,legs)
-  const previous = {}
+  // Only a completed update supplies the start point for interpolation.
+  /** @type {{phase?:State['phase'], onLine?:boolean, held?:boolean, impact?:import('./dynamics.mjs').Impact,
+   *   x:number, z:number, vx:number, vz:number, balance:number, recovery:number, ball:V3}} */
+  const previous = {x:0,z:0,vx:0,vz:0,balance:0,recovery:0,ball:{x:0,y:0,z:0}}
   const between = {pos:{}, vel:{}, facing:{}}
+  /** @type {Partial<Pick<State,'tick'|'matchId'|'phase'|'restart'|'players'|'events'|'lastTouch'|'possession'> &
+   *   {end:number,ball:Pick<State['ball'],'pos'|'vel'|'heldBy'>}>} */
   const frame = {}
-  const incoming = { pos:{}, vel:{} }
+  /** @type {Pick<State['ball'],'pos'|'vel'|'heldBy'>} */
+  const incoming = { pos:{x:0,y:0,z:0}, vel:{x:0,y:0,z:0} }
   /** @param {import('../contracts/index.mjs').Player & {impact?:import('./dynamics.mjs').Impact,keeper?:{mode:string,dive?:number,penaltySide?:number,committed?:{z:number},hand:import('../contracts/index.mjs').V3,sign?:number,target?:{x:number,y:number,z:number,t:number}}}} p
    * @param {import('../contracts/index.mjs').State} s
    * @param {number} dt Rendered seconds since last update.
@@ -182,7 +210,7 @@ function createSolver(THREE, { root, joints }) {
     // A restart is awarded before C12 places its taker. Discard old
     // anchors on the explicit placement, even within the same phase.
     const award = previous.phase==='stoppage' && s.phase==='restart' && distance<.001 &&
-      contact?.kind==='dribble' && root.position.distanceTo(s.ball.pos)<.64
+      activeContact?.kind==='dribble' && root.position.distanceTo(s.ball.pos)<.64
     const waiting = award || keeperRole(p,s) && previous.phase==='goal' && s.phase==='kickoff' && distance<.001
     // A shootout retake repositions the keeper inside the same phase.
     // Discard the previous launch only at the actual line placement.
@@ -191,11 +219,11 @@ function createSolver(THREE, { root, joints }) {
     const placed = retake || (!waiting && previous.phase !== s.phase &&
       ['restart', 'kickoff', 'setup', 'countdown', 'halftime'].includes(s.phase)) ||
       (s.phase==='restart' && distance>.2 && s.events.some(e=>e.type==='restart' &&
-        e.playerId===p.id && e.reason==='ready' && e.tick>tick && e.tick<=s.tick))
+        e.playerId===p.id && e.reason==='ready' && tick!==undefined && e.tick>tick && e.tick<=s.tick))
     // Selected prediction can run ahead of the packet, while another
     // athlete on the same draw can be held or between two samples.
     // Only positive movement deltas drive the continuous pose graph.
-    const live = Number.isFinite(poseTick)
+    const live = poseTick!==undefined && Number.isFinite(poseTick)
     const own = s.selected?.[p.team]===p.id
     const yawGoal = atan2(p.facing.x, p.facing.z)
     const elapsed = live ? poseTick-(cursor ?? poseTick) : s.tick-(tick ?? s.tick)
@@ -209,20 +237,20 @@ function createSolver(THREE, { root, joints }) {
     const throwSwitch = switched && s.lastTouch?.kind==='throw' && s.lastTouch.playerId===p.id &&
       s.lastTouch.tick<=s.tick && s.tick-s.lastTouch.tick<=6 && keeperRole(p,s)
     const adjacent = live && cursor!=null && match===s.matchId && player===p.id &&
-      elapsed>=0 && distance<.56 && s.tick>=tick && !placed && previous.phase===s.phase
-    const transfer = adjacent && throwSwitch && elapsed<=6 && gloves.dive>.02
+      elapsed>=0 && distance<.56 && tick!==undefined && s.tick>=tick && !placed && previous.phase===s.phase
+    const transfer = adjacent && throwSwitch && elapsed<=6 && (gloves.dive ?? 0)>.02
     const linked = adjacent && elapsed<=3 && (!switched || throwSwitch)
     cursor = live ? poseTick : undefined
     selected = own
     const reset = (rebase && !transfer) || placed || match !== s.matchId || player !== p.id || tick === undefined ||
       s.tick < tick || s.tick - tick > 12 || distance > 1.8
     if (reset) contactFloor = placed ? s.tick : -Infinity
-    const gap = s.tick - tick
+    const gap = tick===undefined ? NaN : s.tick-tick
     const count = live ? Math.max(1,Math.ceil(elapsed-1e-8)) : Math.max(1,gap)
     const advance = elapsed/count
     // Reconstruct intermediate presentation samples for skipped ticks. Use
     // only observed endpoints. Never advance the simulation or invent hits.
-    if (!reset && count > 1 && Number.isInteger(count)) {
+    if (!reset && tick!==undefined && count > 1 && Number.isInteger(count)) {
       const first = tick
       const startYaw = facing
       const startStride = stride
@@ -241,7 +269,7 @@ function createSolver(THREE, { root, joints }) {
       between.team = p.team
       between.position = p.position
       const impulsive = hypot(p.vel.x - previous.vx, p.vel.z - previous.vz) > 11 * elapsed / HZ
-      const onset = impulsive && p.impact?.tick > first && p.impact.tick <= s.tick ? p.impact.tick : null
+      const onset = impulsive && p.impact && p.impact.tick > first && p.impact.tick <= s.tick ? p.impact.tick : null
       // An expired impact can still cover an intermediate missing tick.
       // Keep C05's velocity discontinuity at its actual time.
       between.impact = p.impact ?? previous.impact
@@ -251,14 +279,14 @@ function createSolver(THREE, { root, joints }) {
         frame.tick = first + (live ? Math.floor(f*gap) : i)
         // At low refresh rates the next snapshot can already contain the
         // rebound. Keep the prior approach up to the accepted collision.
-        if (s.lastTouch?.tick > frame.tick && s.lastTouch.tick <= s.tick) {
+        if (s.lastTouch && s.lastTouch.tick > frame.tick && s.lastTouch.tick <= s.tick) {
           frame.ball = incoming
           // During a gather held velocity is zero. Keep the grip while
           // filling a skipped frame before the confirmed release.
           const release = previous.held && s.lastTouch.kind === 'throw' &&
             s.lastTouch.playerId === p.id && s.lastTouch.pos
           incoming.heldBy = release ? p.id : null
-          for (const axis of ['x','y','z']) {
+          for (const axis of /** @type {const} */ (['x','y','z'])) {
             const from = previous.ball[axis]
             incoming.pos[axis] = release
               ? from + (release[axis]-from)*(frame.tick-first)/Math.max(1,s.lastTouch.tick-first-1+(s.lastTouch.t ?? 1))
@@ -280,7 +308,6 @@ function createSolver(THREE, { root, joints }) {
       }
     }
     previous.held = s.ball.heldBy === p.id
-    previous.ball ??= {}
     Object.assign(previous.ball, s.ball.pos)
     Object.assign(incoming.vel, s.ball.vel)
     previous.onLine = s.restart?.keeperId===p.id
@@ -293,10 +320,11 @@ function createSolver(THREE, { root, joints }) {
     previous.balance = p.balance
     previous.recovery = p.recovery
     sample(p, s, yawGoal, reset, tickFraction, advance)
+    const contact = activeContact
     gloves.settle(contact,s.tick)
     const touch = s.lastTouch
     if (touch?.playerId === p.id && touch.tick === s.tick && contact?.tick === s.tick &&
-        !s.ball.heldBy && Number.isFinite(tickFraction) && tickFraction > contact.fraction && tickFraction <= 1) {
+        !s.ball.heldBy && tickFraction!==undefined && Number.isFinite(tickFraction) && tickFraction > contact.fraction && tickFraction <= 1) {
       const elapsed = (tickFraction-contact.fraction)/HZ
       if (touch.kind === 'parry') gloves.withdraw(point,s.ball.pos,elapsed)
       if (touch.kind === 'throw') gloves.open(point,s.ball.pos,elapsed,contact)
@@ -305,7 +333,8 @@ function createSolver(THREE, { root, joints }) {
   }
 
   function displayOffset(s,fraction) {
-    const elapsed = Number.isFinite(fraction) && fraction<=1 && fraction>contact.fraction ?
+    const contact = activeContact
+    const elapsed = contact && Number.isFinite(fraction) && fraction<=1 && fraction>contact.fraction ?
       (fraction-contact.fraction)/HZ : 0
     boot.withdraw(sampled,point,s.ball.pos,elapsed)
   }
@@ -397,14 +426,15 @@ function createSolver(THREE, { root, joints }) {
     const transfer = recovery.regroup(p,root,landing,reset,s)
 
     if (reset) {
-      contact = kicking = null
+      activeContact = kicking = null
       reception.clear()
     }
     const event = latestContact(p, s)
-    if (event && event.tick >= contactFloor && s.tick - event.tick < 25 && (!contact || event.tick > contact.tick)) {
+    if (event && event.tick >= contactFloor && s.tick - event.tick < 25 && (!activeContact || event.tick > activeContact.tick)) {
       startContact(event, s, lateral, yaw, reset)
     }
     // A replay, paused tick or repeated snapshot must never restart the swing.
+    const contact = activeContact
     const age = contact ? (s.tick - contact.tick + 1 - contact.fraction) / HZ : Infinity
     const envelope = 1 - smooth((age - .055) / .34)
     const dribble = contact?.kind === 'dribble'
@@ -426,7 +456,7 @@ function createSolver(THREE, { root, joints }) {
     const follow = smooth((age - 1 / HZ) / .12)
     const kickSide = kicking?.sign ?? 1
     let wind = 0
-    if (strike) {
+    if (strike && contact) {
       const travel = origin.distanceTo(root.position)
       const release = contact.extended ? smooth((age-.213)/.103) : contact.transfer ?
         Math.max(smooth((age - .17) / .12), smooth((travel - .34) / .34)) :
@@ -475,7 +505,7 @@ function createSolver(THREE, { root, joints }) {
     const preparing = (!strike || dribble) && !held && hands < .01
     // A skipped frame shares the later ball snapshot unless it precedes
     // an impact. Align the local approach with the reconstructed runner.
-    const lag = p === between && s.ball !== incoming ? (frame.end-s.tick)/HZ : 0
+    const lag = p === between && s.ball !== incoming ? ((frame.end ?? s.tick)-s.tick)/HZ : 0
     const front = ahead - lag*(s.ball.vel.x*sin(yaw)+s.ball.vel.z*cos(yaw))
     const across = sideBall - lag*(s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw))
     // Retiming starts after impact. Retain the previous support target
@@ -586,13 +616,13 @@ function createSolver(THREE, { root, joints }) {
       const firstStep = recovery.releasing(leg)
       const recoverMiss = contact?.missed && age<.1
       const releasingPlant=moving && dribble && contact.named && contact.cycle>1.8 && leg!==kicking && age<.10 && leg.loaded
-      const limit = releasingPlant ? 8 : regain>.22 && regain<.48 && age>.32 ? 4.5 : recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact.exchange)) ||
+      const limit = releasingPlant ? 8 : regain>.22 && regain<.48 && age>.32 ? 4.5 : recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact?.exchange)) ||
         (contact?.running && age<.57) ? 15 : firstStep ? 3.4 :
         pivot.stance>.018 && speed<5.4 && !strike ? (speed<3.6 ? 5.7 : 9.6) : 0
       const replant = moving && dribble && ((gait.marking>.85 && age>.065) ||
         (contact.named && (carry.planted===leg || (speed>3 && age>.04 &&
           (age<.11 || leg.target.y-leg.sole<.009)))))
-      const swing = strike && kicking===leg && age<(contact.extended ? .20 : .29) && !replant
+      const swing = strike && kicking===leg && age<(contact?.extended ? .20 : .29) && !replant
       if (keeper) gloves.brace(leg)
       const settling = s.phase==='shootout' && gloves.returning && p.keeper?.mode==='set' && !p.keeper.penaltySide && !s.restart
       const resetSpeed = settling ? (leg.loaded ? 2.4 : 4.2) : 0
@@ -622,16 +652,16 @@ function createSolver(THREE, { root, joints }) {
       (1-smooth((age-.01)/.166)) : 0
     hips.position.z += stretch*.19 + .205*overrun
     hips.position.y -= .112*stretch*stretch + .024*overrun
-    const dive = gloves.dive
-    const bank = gloves.side * dive
-    const faceGoal = wrap(gloves.yaw-yaw)
+    const {dive=0,side:diveSide=0,yaw:goalYaw=0,low=0} = gloves
+    const bank = diveSide * dive
+    const faceGoal = wrap(goalYaw-yaw)
     hips.position.z += dive*.14*cos(faceGoal) - bank*.25*sin(faceGoal)
     hips.position.x += dive*.14*sin(faceGoal) + bank*.25*cos(faceGoal)
     // A header may first arrive at contact. Bound takeoff and landing even
     // when the preceding trajectory was missing from the snapshot.
     const jump = header * smooth((age + 1 / HZ) / .16) * clamp(point.y - rest.y * 1.77, -.16, .38)
     hips.position.y += Math.min(jump, 0) - gloves.drop
-    if (strike && !contact.braced) {
+    if (strike && contact && !contact.braced) {
       // A small weight shift extends reachable passes without moving the root.
       const reach = target.distanceTo(root.position)
       // Once a running player has travelled beyond the bracing step,
@@ -661,9 +691,9 @@ function createSolver(THREE, { root, joints }) {
       roll * .42 + .14 * strike * kickSide)
     if (dive) {
       spine.rotation.set(spine.rotation.x*(1-dive)+.18*dive, spine.rotation.y*(1-dive),
-        spine.rotation.z*(1-dive)-bank*(.48+.38*gloves.low))
+        spine.rotation.z*(1-dive)-bank*(.48+.38*low))
       chest.rotation.set(chest.rotation.x*(1-dive)+.12*dive, chest.rotation.y*(1-dive),
-        chest.rotation.z*(1-dive)-bank*(.22+.12*gloves.low))
+        chest.rotation.z*(1-dive)-bank*(.22+.12*low))
     }
     neck.rotation.set(-drive * .43, .32 * gaze, -.21 * roll)
     head.rotation.set(-drive * .32 + .2 * near + .25 * header, .68 * gaze, -.25 * roll)
@@ -691,7 +721,7 @@ function createSolver(THREE, { root, joints }) {
     height = hips.position.y
     // Move the entire skeleton for aerial contact. The root stays on the pitch.
     hips.position.y += Math.max(jump, 0)
-    timedStrike = upright && strike>0 && contact.tick===s.tick &&
+    timedStrike = upright && strike>0 && contact?.tick===s.tick &&
       Number.isFinite(event?.t) && event.t>=0 && event.t<1 && !!event.contactPoint
     if (timedStrike) {
       displayOffset(s,tickFraction)

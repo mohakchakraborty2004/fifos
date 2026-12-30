@@ -1,4 +1,3 @@
-import { groundPass, drawPass, obstructed } from './pass.mjs'
 import { createFlight } from './flight.mjs'
 
 /** @typedef {import('../contracts/index.mjs').State} State */
@@ -50,7 +49,7 @@ function interpolatePlayer(out, a, b, weight) {
  */
 export function createBuffer() {
   const flight = createFlight()
-  /** @type {{state:import('./pass.mjs').Frame,time:number,serverTime:number,arrival:number}[]} */
+  /** @type {{state:Pick<State,'tick'|'players'|'ball'|'lastTouch'> & {weather?:string},time:number,serverTime:number,arrival:number}[]} */
   const frames = []
   /** @type {Map<string,number>} First usable pose after a per-player cut. */
   const starts = new Map()
@@ -59,8 +58,6 @@ export function createBuffer() {
   let jitter = 0
   let cursor = -Infinity
   let ballStart = -Infinity
-  /** @type {import('./pass.mjs').Pass|undefined} */
-  let pass
 
   /** @param {State} state @param {number} serverTime @param {number} arrival @param {0|1} [seat]
    * @param {string[]} [placements] Players repositioned even if the distance is small. */
@@ -70,7 +67,6 @@ export function createBuffer() {
     if (prev && arrival - prev.arrival > 500) {
       // A shared pause or suspended tab breaks the previous clock mapping.
       frames.length = 0
-      pass = undefined
       starts.clear()
       flight.reset()
       offset = Infinity
@@ -89,20 +85,10 @@ export function createBuffer() {
       const travelChange = (arrival - prev.arrival) - (serverTime - prev.serverTime)
       jitter += (Math.min(100, Math.abs(travelChange)) - jitter) / 8
       const touch = state.lastTouch
-      const changed = touch?.tick !== prev.state.lastTouch?.tick ||
-        touch?.playerId !== prev.state.lastTouch?.playerId ||
-        state.ball.heldBy !== prev.state.ball.heldBy
-      // One pending strike at most. A second touch or uncertain handover
-      // goes straight to the authoritative frame, never a queue of kicks.
-      if (pass && (changed || state.tick - prev.state.tick > 3 ||
-          state.selected.some((id, i) => id !== prev.state.selected[i]) ||
-          starts.has(pass.touch.playerId) || state.settings?.weather !== prev.state.weather ||
-          JSON.stringify(touch) !== JSON.stringify(prev.state.lastTouch))) {
-        if (changed || cursor < pass.end * TICK_MS) ballStart = time
-        pass = undefined
-      } else if (changed) {
-        pass = touch && !starts.has(touch.playerId) ? groundPass(prev.state, state) : undefined
-        if (!pass) ballStart = time
+      if (touch?.tick !== prev.state.lastTouch?.tick ||
+          touch?.playerId !== prev.state.lastTouch?.playerId ||
+          state.ball.heldBy !== prev.state.ball.heldBy) {
+        ballStart = time
       }
     }
     // Follow the earliest arrival, drifting slowly towards a higher latency.
@@ -110,17 +96,16 @@ export function createBuffer() {
     const { tick, players, ball, lastTouch } = state
     selected = state.selected[seat]
     const weather = state.phase === 'live' && !state.restart ? state.settings?.weather : undefined
-    frames.push({ state: { tick, players, ball, lastTouch, weather, selected: state.selected }, time, serverTime, arrival })
+    frames.push({ state: { tick, players, ball, lastTouch, weather }, time, serverTime, arrival })
     if (frames.length > MAX_FRAMES) frames.shift()
     for (const [id, start] of starts) if (start <= frames[0].time) starts.delete(id)
   }
 
   /** @param {State} out @param {0|1} seat @param {number} now
    * @param {Record<string,number>} [playerTicks]
-   * @param {{splitTouch?:import('./pass.mjs').SplitTouch}} [timing]
    * @returns {number|undefined} Simulation tick of the ball actually displayed.
    */
-  function apply(out, seat, now, playerTicks, timing) {
+  function apply(out, seat, now, playerTicks) {
     if (frames.length < 2) return out.tick
     const delay = FRAME_MS + Math.min(100, 2 * jitter)
     cursor = Math.max(cursor, Math.min(frames[frames.length - 1].time, now - offset - delay))
@@ -150,29 +135,7 @@ export function createBuffer() {
       }
     }
 
-    if (pass) {
-      const current = pass
-      // Reliable evidence may arrive separately. Once cancelled the pass
-      // cannot reappear when that event eventually leaves the history.
-      if ((poseTick < pass.end && obstructed(out, a.state, b.state, pass)) ||
-          out.events.some(e => e.tick > current.start && e.tick <= out.tick && e.id !== current.eventId)) {
-        ballStart = current.end * TICK_MS
-        pass = undefined
-      } else {
-        if (poseTick >= pass.hit) pass.crossing ??= poseTick
-        if (timing && (pass.crossing === undefined || poseTick === pass.crossing)) {
-          timing.splitTouch = { ...pass.touch }
-        }
-        if (b.state.tick === pass.end) {
-          drawPass(pass, a.state, b.state, poseTick, out.ball)
-          return poseTick
-        }
-        if (poseTick > pass.end && pass.crossing !== poseTick) pass = undefined
-        else if (poseTick < pass.hit) Object.assign(out.ball.spin, b.state.ball.spin)
-      }
-    }
-
-    // Other contacts are immediate. Do not rewind the ball across them
+    // Show an official contact immediately. Do not rewind the ball across it
     // when the rest of the delayed scene catches up.
     if (a.time >= ballStart) {
       if (!flight.apply(a.state, b.state, poseTick, out)) {

@@ -286,16 +286,13 @@ export function createSync({
    * predictedKick {seq,action,edge,age} is a local animation
    * cue in seconds, never an Event. Acknowledgement or expiry removes it.
    * @param {number} [nowMs] performance.now() or requestAnimationFrame time
-   * @param {{ballTick?:number,playerTicks?:Record<string,number>,splitTouch?:import('./pass.mjs').SplitTouch}} [timing]
-   * splitTouch identifies a delayed confirmed pass through the first
-   * displayed crossing (including repeats). Absent after a cut or advance.
+   * @param {{ballTick?:number,playerTicks?:Record<string,number>}} [timing]
    * Optional caller-owned output. ballTick and playerTicks[id] describe the
    * displayed motion in simulation ticks, including interpolation or replay
    * of unacknowledged movement. The state tick remains the event clock.
    * @returns {State|null}
    */
   function sample(nowMs = now(), timing) {
-    if (timing) delete timing.splitTouch
     if (disposed || !latest) {
       if (timing) {
         delete timing.ballTick
@@ -305,10 +302,13 @@ export function createSync({
     }
     const out = structuredClone({ ...latest, events: events.sample() })
     if (timing) timing.playerTicks = Object.fromEntries(out.players.map(p => [p.id, out.tick]))
-    const player = prediction && out.players.find(p => p.id === out.selected[seat])
-    if (prediction && player) {
+    const ballTick = buffer.apply(out, seat, nowMs, timing?.playerTicks)
+    if (timing) timing.ballTick = Number.isFinite(ballTick) ? ballTick : undefined
+    if (prediction) {
       // Only overlay motion. Even if B03 expired the private impact, C06
       // needs the authoritative impact and presentation tick together.
+      const player = out.players.find(p => p.id === out.selected[seat])
+      if (!player) return out
       if (timing?.playerTicks) timing.playerTicks[player.id] = out.tick + pending.length
       player.pos = displayedPosition(prediction, nowMs)
       player.vel = { ...prediction.vel }
@@ -320,10 +320,6 @@ export function createSync({
         Object.assign(player, { predictedKick: { seq, action, edge, age } })
       }
     }
-    // The local overlay is excluded from interpolation, but its displayed
-    // position matters when testing the clearance of a delayed ball.
-    const ballTick = buffer.apply(out, seat, nowMs, timing?.playerTicks, timing)
-    if (timing) timing.ballTick = Number.isFinite(ballTick) ? ballTick : undefined
     return out
   }
 

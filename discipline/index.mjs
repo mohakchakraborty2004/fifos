@@ -1,4 +1,5 @@
 import { restartPosition } from '../pitch/index.mjs'
+import { updatePossession } from '../dribble/index.mjs'
 import { classify } from './offences.mjs'
 import { handling, restartDelay } from './handling.mjs'
 
@@ -7,7 +8,9 @@ import { handling, restartDelay } from './handling.mjs'
  * @typedef {Decision & {t:number, cards:Card[], offenceReason?:string, offenceTick?:number}} Call
  * @typedef {{decision:Call, delayed?:Card|null, clearChance?:boolean, advantage?:boolean}} Foul
  * @typedef {{team:Team, playerId?:string, tick:number, t:number, decision:Call, delayed:Card|null, shot:boolean}} Pending
- * @typedef {Context & {prevPossession?:Team|null, advantageAtStart?:{pending:Pending, cards:Card[]}}} FoulContext
+ * @typedef {{t:number} & Pick<State['ball'], 'pos'|'vel'|'heldBy'>} BallSample
+ * @typedef {Context & {prevPossession?:Team|null, ballSampleAt?:number, ballSample?:BallSample,
+ *   advantageAtStart?:{pending:Pending, cards:Card[]}}} FoulContext
  * @typedef {object} Memory
  * @property {Card[]} cards
  * @property {{t:number,cards:Card[]}} [submitted] Deferred cards carried by a candidate until arbitration
@@ -200,6 +203,61 @@ function canContinue(s, m, foul, shot) {
   return true
 }
 
+/** @param {Pending} pending @param {number} tick @param {number} dt */
+function deadline(pending, tick, dt) {
+  return WINDOW_SECONDS / dt - (tick - pending.tick) + pending.t
+}
+
+/**
+ * Before physics, request a ball sample only on the live expiry tick.
+ * @param {State} state @param {Context} ctx @returns {number|undefined}
+ */
+export function advantageExpiry(state, ctx) {
+  const s = /** @type {Match} */ (state)
+  if (!s.advantage || s.phase !== 'live' || s.restart) return
+  const t = deadline(s.advantage, s.tick, ctx.dt)
+  if (t >= 0 && t <= 1) return t
+}
+
+/**
+ * Reuse C03's control test at the sampled instant. Expose only the touching
+ * player, rewound like C05, and no touches to commit to the dribble timer.
+ * @param {State} s @param {Context} ctx @param {Touch} hit @param {BallSample} sample
+ */
+function sampledPossession(s, ctx, hit, sample) {
+  const p = s.players.find(player => player.id === hit.playerId)
+  if (!p) return null
+  const dt = (sample.t - 1) * ctx.dt
+  const player = { ...p, pos: { x: p.pos.x + p.vel.x * dt, z: p.pos.z + p.vel.z * dt } }
+  const ball = { pos: sample.pos, vel: sample.vel, heldBy: sample.heldBy ?? null, spin: s.ball.spin }
+  const view = { ...s, players: [player], lastTouch: hit, ball }
+  updatePossession(view, { ...ctx, touches: [] })
+  return view.possession
+}
+
+/**
+ * Legacy contexts without an entering possession use the final result, as
+ * does an expiry at the very end of a tick. For fractional expiry a stale
+ * or missing requested sample cannot establish a change of possession.
+ * @param {State} s @param {FoulContext} ctx @param {Touch[]} touches @param {number} expiry
+ */
+function controlAtExpiry(s, ctx, touches, expiry) {
+  const { prevPossession, ballSample: sample } = ctx
+  const final = touches.at(-1)
+  if (expiry >= 1 || prevPossession === undefined) return { possession: s.possession, last: final }
+  let count = touches.length
+  while (count && touches[count - 1].t > expiry + 1e-12) count--
+  const last = touches[count - 1]
+  if (last && sample && Math.abs(sample.t - expiry) <= 1e-12) {
+    return { possession: sampledPossession(s, ctx, last, sample), last }
+  }
+  // Direct probes predating sampling may only use a timely final contact.
+  if (last && last === final && !sample && ctx.ballSampleAt === undefined) {
+    return { possession: s.possession, last }
+  }
+  return { possession: prevPossession, last: undefined }
+}
+
 /**
  * Evaluate once per tick after ball physics, including during stoppages.
  * C11 arbitrates the returned fraction against lines and offside.
@@ -222,20 +280,13 @@ export function evaluateFouls(state, ctx) {
   const pending = s.advantage
   delete ctx.advantageAtStart
   if (pending) {
-    const expiresAt = WINDOW_SECONDS / ctx.dt - (s.tick - pending.tick) + pending.t
+    const expiresAt = deadline(pending, s.tick, ctx.dt)
     const cutoff = expiresAt + 1e-12
     const shot = touches.some(t => t.team === pending.team && SHOTS.has(t.kind) &&
       t.t <= cutoff && (!foul || t.t < foul.decision.t))
     const expired = expiresAt <= 1
-    // A touch after the whistle cannot establish or take away control at
-    // expiry. An explicit null means the ball entered the tick loose.
-    const last = touches.at(-1)
-    let possession = s.possession
-    let takeover = last?.team === possession ? last.t : 0
-    if (last && last.t > cutoff && ctx.prevPossession !== undefined) {
-      possession = ctx.prevPossession
-      takeover = 0
-    }
+    const { possession, last } = controlAtExpiry(s, ctx, touches, expiresAt)
+    const takeover = last?.team === possession ? last.t : 0
     const lost = possession === null ? expired
       : possession !== pending.team && takeover <= cutoff
     // A crossing can precede this tick's shot, foul or expiry. Keep the prior

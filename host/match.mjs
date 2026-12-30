@@ -7,11 +7,19 @@ const RAW_BURST = BURST + QUEUE_LIMIT
 const MAX_BORROW = 2
 const CARRY_TICKS = 6
 const CARRY_MS = 100
+const KICKS = new Set(['pass', 'driven', 'through', 'loft', 'cross', 'cutback', 'oneTwo',
+  'shot', 'placed', 'power', 'chip', 'volley', 'header'])
+const LIVE_SECONDS = 0.7
+const RESTART_SECONDS = 0.85
 
+/** @typedef {import('../contracts/index.mjs').Command} Command */
+/** @param {() => number} clock */
 function controls(clock) {
   return {
-    seq: -1, tick: 0, ack: -1, revision: 0, pending: [], previous: null, motion: null,
+    seq: -1, tick: 0, ack: -1, revision: 0, pending: /** @type {Command[]} */ ([]), previous: null, motion: null,
     clock, limit: limiter(60, BURST, clock),
+    charge: /** @type {{action:string,now:number,tick:number}|null} */ (null),
+    control: /** @type {(()=>boolean)|null} */ (null),
     credit: RAW_BURST, refilledAt: clock(), replaced: 0
   }
 }
@@ -41,14 +49,13 @@ function needsLoan(stream, command) {
   return true
 }
 
-function enqueue(stream, command, state) {
+function admit(stream, command, state) {
   const borrow = needsLoan(stream, command)
   validateInput(command, state, stream.seq, stream.tick)
   const queue = stream.pending
   const last = queue.at(-1)
-  if (continuous(last) && continuous(command) && last.action === command.action) {
-    // Use the latest sample verbatim. held is elapsed time, not an increment.
-    queue[queue.length - 1] = command
+  const replace = continuous(last) && continuous(command) && last.action === command.action
+  if (replace) {
     stream.replaced = Math.min(MAX_BORROW, stream.replaced + 1)
   } else {
     stream.limit()
@@ -57,10 +64,10 @@ function enqueue(stream, command, state) {
       stream.credit--
       stream.replaced--
     }
-    queue.push(command)
   }
   stream.seq = command.seq
   stream.tick = command.tick
+  return replace
 }
 
 /**
@@ -78,14 +85,75 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
   let stopped = false
   let paused = false
 
+  // Keep the control check until even a queued release has drained. A
+  // handoff invalidates earned time without changing edge order or ACKs.
+  /** @param {ReturnType<typeof controls>} stream */
+  function checkControl(stream) {
+    if (!stream.control || stream.control()) return
+    stream.control = stream.charge = null
+    for (const command of stream.pending) {
+      if (KICKS.has(command.action)) command.held = 0
+    }
+  }
+
+  /** @param {number} side @param {Command} command */
+  function boundKick(side, command) {
+    const stream = streams[side]
+    const { action, edge } = command
+    if (!KICKS.has(action)) {
+      stream.charge = null
+      return command
+    }
+
+    // Only accepted receipts start or advance a wind-up. The limiter
+    // sampled the host's monotonic clock for this exact admission.
+    const now = stream.refilledAt
+    const { tick, phase, period, restart, possession } = state
+    const playerId = state.selected[side]
+    const live = phase === 'live' && !restart && !state.ball.heldBy
+    const taking = (phase === 'kickoff' || phase === 'restart' || phase === 'shootout') &&
+      restart?.team === side && !restart.released && restart.kind !== 'drop' &&
+      ((restart.preparedTick == null && !restart.takerId) || restart.takerId === playerId)
+    if (!playerId || (!live && !taking)) {
+      stream.charge = null
+      return { ...command, held: 0 }
+    }
+    if (!stream.control) {
+      const lastTeam = state.lastTouch?.team
+      const attempt = state.shootout?.attempt
+      const kind = restart?.kind
+      const prepared = restart?.preparedTick
+      stream.control = () => state.phase === phase && state.period === period &&
+        state.selected[side] === playerId && state.restart === restart &&
+        (live ? !state.ball.heldBy && state.possession === possession && state.lastTouch?.team === lastTeam
+          : restart.team === side && restart.kind === kind && !restart.released &&
+            (prepared == null || prepared === restart.preparedTick) &&
+            (restart.preparedTick == null || restart.takerId === playerId) && state.shootout?.attempt === attempt)
+    }
+    const start = edge !== 'press' && stream.charge?.action === action ? stream.charge : null
+    stream.charge = edge === 'release' ? null : start ?? { action, now, tick }
+    // Neither stalled simulation time, queued drain time, client ticks
+    // nor a same-instant burst can buy extra power. A tap still fires.
+    const held = start ? Math.max(0, Math.min(command.held, live ? LIVE_SECONDS : RESTART_SECONDS,
+      (now - start.now) / 1000, (tick - start.tick) / 60)) : 0
+    return { ...command, held }
+  }
+
   function input(side, command) {
     check(!stopped && !paused, 'NOT_PLAYING', 'Wait for play to resume.')
-    enqueue(streams[side], command, state)
+    const stream = streams[side]
+    checkControl(stream)
+    const replace = admit(stream, command, state)
+    const accepted = boundKick(side, command)
+    if (replace) stream.pending[stream.pending.length - 1] = accepted
+    else stream.pending.push(accepted)
   }
 
   function consume(stream) {
+    checkControl(stream)
     const command = stream.pending.shift()
     if (!command) return null
+    if (!stream.pending.length && !stream.charge) stream.control = null
     stream.ack = command.seq
     return command
   }
@@ -140,6 +208,7 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
 
   function clear(side) {
     streams[side].pending.length = 0
+    streams[side].control = streams[side].charge = null
     streams[side].motion = null
     streams[side].replaced = 0
     streams[side].previous = null
@@ -183,6 +252,7 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
   }
 
   function publish(phase, period, score, regular) {
+    streams.forEach(checkControl)
     events()
     const transition = phase !== state.phase || period !== state.period ||
       score.some((goals, team) => goals !== state.score[team])
@@ -201,7 +271,7 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
       const now = monotonicNow()
       const carry = streams.map((stream, side) => movement(stream, side, inputs[side], now))
       const start = onStepMs && performance.now()
-      simulation.step(state, inputs, connected, carry)
+      simulation.step(state, inputs, connected, carry, true)
       if (onStepMs) onStepMs(performance.now() - start)
       publish(phase, period, score, true)
     } catch {

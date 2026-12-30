@@ -26,14 +26,15 @@ function setup(t, options = {}, wss = new EventEmitter()) {
       const { room, ...match } = config
       return { ...samples().live, ...match, tick: 0, clock: 0 }
     },
-    step(state, inputs, connected, carry) {
+    step(state, inputs, connected, carry, authoritativeHeld = false) {
       state.tick++
-      steps.push({ state, inputs, connected, carry })
+      steps.push({ state, inputs, connected, carry, authoritativeHeld })
       for (const [seat, command] of inputs.entries()) {
         if (command) state.players[seat * 11].pos.x += command.move.x
       }
     },
-    message(state, seat, msg) { messages.push({ state, seat, msg }) }
+    message(state, seat, msg) { messages.push({ state, seat, msg }) },
+    lobbyMessage: /** @type {Function|undefined} */ (undefined)
   }
   const codec = { encodeSnapshot }
   const host = createHost({ wss, simulation, clubs, rosterVersion, codec, createDirectory, options,
@@ -90,6 +91,9 @@ function setup(t, options = {}, wss = new EventEmitter()) {
   return { host, pair, connect, loops, steps, messages, configs, simulation }
 }
 
+/** @type {ReturnType<typeof setup>['simulation']['step']} */
+const hostStep = integrated.step
+
 function input(matchId, overrides = {}) {
   return { command: { ...samples().command, matchId, tick: 1, seq: 1, ...overrides } }
 }
@@ -110,8 +114,8 @@ test('two active rooms advance independently, with seat-local input and 20 Hz de
   loops[0].advance(1 / 60)
   loops[1].advance(3 / 60)
   loops[0].advance(5 / 60)
-  assert.deepEqual(steps[0].inputs, [input(id).command, null])
-  assert.deepEqual(steps[1].inputs, [null, input(other, { move: { x: -1, z: 0 } }).command])
+  assert.deepEqual(steps[0].inputs, [input(id, { held: 0 }).command, null])
+  assert.deepEqual(steps[1].inputs, [null, input(other, { move: { x: -1, z: 0 }, held: 0 }).command])
   assert.ok(steps.slice(2).every(s => s.inputs.every(c => c === null)))
   assert.equal(steps[0].state.tick, 6)
   assert.equal(steps[1].state.tick, 3)
@@ -536,7 +540,8 @@ test('only accepted match tactics advance the sequence across retries, reloads a
 
 for (const team of [0, 1]) for (const kind of ['corner', 'throw', 'direct']) {
   test(`replacing the prepared ${kind} taker on seat ${team} drops only their pending controls`, t => {
-    const { pair, connect, loops, simulation } = setup(t, { monotonicNow: () => 0 })
+    let ms = 0
+    const { pair, connect, loops, simulation } = setup(t, { monotonicNow: () => ms })
     const sign = team ? -1 : 1
     const outId = clubs[team].xi[9]
     const inId = team ? 'VGR-cor' : 'CBA-nor'
@@ -562,6 +567,7 @@ for (const team of [0, 1]) for (const kind of ['corner', 'throw', 'direct']) {
     advance(3)
     owner.post('input', pass(1, 'press'))
     advance(3)
+    ms += 50
     assert.equal(state.restart.charge.action, 'pass')
     const old = pass(2, 'release')
     owner.post('input', old)
@@ -626,10 +632,11 @@ test('only an accepted substitution of the active prepared taker invalidates a q
   }
 })
 
-// Queue a keeper commitment and a taker hold between ticks 6 and 7, then
+// Queue a keeper commitment and a taker hold between ticks 9 and 10, then
 // change personnel before either command can be consumed.
 function penaltyQueue(t, defending, { standIn = false, shootout = false } = {}) {
-  const { pair, connect, loops, simulation } = setup(t, { monotonicNow: () => 0 })
+  let elapsed = 0
+  const { pair, connect, loops, simulation } = setup(t, { monotonicNow: () => elapsed })
   const team = 1 - defending
   let state
   Object.assign(simulation, integrated)
@@ -653,12 +660,17 @@ function penaltyQueue(t, defending, { standIn = false, shootout = false } = {}) 
   const { a, b, load } = pair()
   const matchId = load()
   const [owner, taker] = defending ? [b, a] : [a, b]
-  const advance = ticks => loops[0].advance(ticks / 60)
+  const advance = ticks => {
+    elapsed += ticks * 1000 / 60
+    loops[0].advance(ticks / 60)
+  }
   const defend = controls(matchId), attack = controls(matchId)
   const rush = z => defend('rush', 'press', 0, { tick: state.tick + 1, aim: { x: 0, z } })
   advance(3)
   owner.post('input', defend())
-  taker.post('input', attack('shot', 'press', 0.05, { tick: 4 }))
+  taker.post('input', attack('shot', 'press', 0, { tick: 4 }))
+  advance(3)
+  taker.post('input', attack('shot', 'hold', 0.05, { tick: 7 }))
   advance(3)
   const { keeperId, takerId } = state.restart
   assert.equal(keeperId, effectiveKeeper(state, defending).id)
@@ -666,7 +678,7 @@ function penaltyQueue(t, defending, { standIn = false, shootout = false } = {}) 
   assert.equal(state.restart.charge.held, 0.05)
   const old = rush(1)
   owner.post('input', old)
-  taker.post('input', attack('shot', 'hold', 0.1, { tick: 7 }))
+  taker.post('input', attack('shot', 'hold', 0.1, { tick: 10 }))
   const reserve = defending ? 'VGR-cor' : 'CBA-nor'
   const sub = (outId, inId = reserve) => owner.post('tactics', { matchId, seq: 1, outId, inId })
   return { owner, taker, advance, connect, state, old, rush, sub, reserve, keeperId, takerId }
@@ -692,7 +704,7 @@ for (const side of [0, 1]) {
       assert.equal(state.restart.takerId, takerId)
       assert.equal(state.restart.charge.held, 0.1)
       advance(2)
-      assert.equal(taker.last('snapshot').ack, 2)
+      assert.equal(taker.last('snapshot').ack, 3)
       const frame = owner.last('snapshot')
       assert.deepEqual([frame.ack, frame.inputSeq], immediate ? [3, 3] : [1, 2])
       assert.equal(owner.post('input', old).code, 'STALE_SEQ')
@@ -1637,7 +1649,10 @@ test('both seats sustain 60 Hz across rollback, resume and wall clock recovery',
         : tick === 61 ? cmd('none', 'hold', 0, { tick })
         : cmd('pass', 'hold', 0.3, { tick, move: { x: seat ? -1 : 1, z: 0 } })
       peers[seat].post('input', msg)
-      return msg.command
+      const first = tick < 31 ? 1 : tick < 62 ? 31 : 62
+      const seconds = Math.max(0, tick - first) / 60
+      const ms = elapsed - Math.round((first - 1) * 1000 / 60)
+      return { ...msg.command, held: Math.max(0, Math.min(msg.command.held, seconds, ms / 1000)) }
     })
     loops[0].advance(1 / 60)
     for (const peer of peers) {
@@ -1769,13 +1784,257 @@ for (const size of [21, 26]) {
   })
 }
 
+for (const mode of ['tap', 'orphan', 'instant', 'sparse', 'full']) {
+  test(`WS seed 42 kickoff bounds shot charge at receipt: ${mode}`, { timeout: 5000 },
+    /** @param {test.TestContext} t */
+    async t => {
+      let ms = 0
+      const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/ws' })
+      t.after(() => wss.close())
+      const { loops, simulation } = setup(t, { monotonicNow: () => ms }, wss)
+      Object.assign(simulation, integrated)
+      simulation.create = config => integrated.create({ ...config, seed: 42 })
+      await once(wss, 'listening')
+      const a = await wirePeer(t, wss.address().port), b = await wirePeer(t, wss.address().port)
+      await a.send({ type: 'create', nickname: 'Ada' })
+      await b.send({ type: 'join', nickname: 'Bea', code: a.last('welcome').room.code })
+      for (const p of [a, b]) await p.send({ type: 'ready', ready: true })
+      const { matchId } = a.last('load')
+      for (const p of [a, b]) await p.send({ type: 'loaded', matchId })
+      const cmd = controls(matchId)
+      const advance = (n = 1) => {
+        ms += n * 1000 / 60
+        loops[0].advance(n / 60)
+      }
+      advance(181)
+      const charged = mode === 'full' || mode === 'sparse'
+      const shot = (edge = 'release', held = 0.85) => ({ type: 'input',
+        ...cmd('shot', edge, held, { tick: 182, aim: { x: 1, z: 0 } }) })
+      if (charged || mode === 'instant') await a.send(shot('press', charged ? 0 : 60))
+      if (mode === 'full') {
+        advance(12)
+        await a.send(shot('hold', 0.2), shot('hold', 60))
+        advance(39)
+        await a.send()
+        assert.ok(!a.frames.some(m => m.event?.type === 'kick'))
+      }
+      if (mode === 'sparse') advance(51)
+      const release = shot('release', mode === 'tap' ? 0 : 0.85)
+      await a.send(release)
+      // Neither time spent waiting for a tick nor time draining queued edges counts.
+      ms += 1000
+      advance(mode === 'instant' ? 2 : 1)
+      await Promise.all([a.send(release), b.send()])
+      assert.equal(a.last('error').code, 'STALE_SEQ')
+      assert.equal(a.last('snapshot').ack, release.command.seq)
+      for (const peer of [a, b]) {
+        const { state } = peer.last('snapshot')
+        assert.equal(state.tick, charged ? 233 : mode === 'instant' ? 183 : 182)
+        assert.equal(state.phase, 'live')
+        assert.ok(Math.abs(state.ball.vel.x - (charged ? 32.768 : 16.929)) < 0.001)
+        assert.equal(peer.frames.filter(m => m.event?.type === 'kick').length, 1)
+      }
+    })
+}
+
+for (const side of [0, 1]) {
+  test(`seat ${side} earns live kick power only between accepted receipts`, /** @param {test.TestContext} t */ t => {
+    let ms = 0, tick = 0
+    const { pair, loops, steps } = setup(t, { monotonicNow: () => ms })
+    const { a, b, load } = pair()
+    const peer = [a, b][side], cmd = controls(load())
+    const advance = (ticks = 1, elapsed = ticks * 1000 / 60) => {
+      ms += elapsed
+      tick += ticks
+      loops[0].advance(ticks / 60)
+    }
+    const send = (action = 'shot', edge = 'press', held = 60) => {
+      const msg = cmd(action, edge, held, { tick })
+      assert.notEqual(peer.post('input', msg).type, 'error')
+    }
+    const check = (held = 0) => {
+      advance()
+      assert.equal(steps.at(-1).authoritativeHeld, true)
+      assert.ok(Math.abs(steps.at(-1).inputs[side].held - held) < 1e-10)
+    }
+    for (const action of ['pass', 'driven', 'through', 'loft', 'cross', 'cutback', 'oneTwo',
+      'shot', 'placed', 'power', 'chip', 'volley', 'header']) {
+      send(action, 'release')
+      check()
+      send(action, 'hold')
+      advance(9, 150)
+      assert.equal(steps.at(-9).inputs[side].held, 0)
+      send(action, 'release')
+      check(0.15)
+    }
+    for (const [ticks, elapsed, claim, expected] of [
+      [0, 850, 1, 0], [51, 0, 1, 0], [9, 149, 1, 0.149], [6, 850, 1, 0.1],
+      [42, 700, 1, 0.7], [108, 1800, 1.8, 0.7], [12, 200, 0.0126, 0.0126]
+    ]) {
+      send()
+      advance(ticks, elapsed)
+      send('shot', 'release', claim)
+      if (!ticks) check()
+      check(expected)
+    }
+    for (const [action, edge] of [['cancel', 'press'], ['none', 'hold'], ['pass', 'hold'],
+      ['switch', 'press'], ['shot', 'release'], ['shot', 'press']]) {
+      send()
+      advance(15)
+      send(action, edge)
+      send('shot', 'release')
+      advance()
+      check()
+    }
+
+    // At 30 Hz a continuing press reaches full power once, without
+    // accumulating client jitter or triggering an automatic release.
+    const s = steps.at(-1).state
+    s.phase = 'restart'
+    s.restart = { kind: 'direct', team: side, preparedTick: s.tick, takerId: s.selected[side] }
+    for (let i = 0; i <= 108; i += 2) {
+      send('shot', !i ? 'press' : i === 108 ? 'release' : 'hold', i / 60)
+      advance(2)
+      const applied = steps.at(-2).inputs[side]
+      assert.equal(applied.edge === 'release', i === 108)
+      assert.ok(Math.abs(applied.held - Math.min(0.85, i / 60)) < 1e-10)
+      assert.equal(steps.at(-1).inputs[side], null)
+    }
+  })
+}
+
+test('only admitted samples affect charge, including a real sequence-zero neutral', /** @param {test.TestContext} t */ t => {
+  let ms = 0
+  const { pair, loops, steps } = setup(t, { monotonicNow: () => ms })
+  const { a, b, load } = pair()
+  const matchId = load()
+  const advance = (n = 1) => {
+    ms += n * 1000 / 60
+    loops[0].advance(n / 60)
+  }
+  const neutral = input(matchId, { action: 'none', edge: 'hold', seq: 0, held: 0 })
+  a.post('input', neutral)
+  advance()
+  advance()
+  assert.deepEqual(steps[0].inputs, [neutral.command, null])
+  assert.deepEqual(steps[1].inputs, [null, null])
+  assert.equal(steps[1].carry[0].playerId, steps[0].state.selected[0])
+  assert.ok(steps.every(s => s.authoritativeHeld === true))
+  const press = input(matchId, { action: 'shot', edge: 'press' })
+  a.post('input', press)
+  advance(6)
+  assert.equal(a.post('input', press).code, 'STALE_SEQ')
+  assert.equal(a.post('input', input(matchId, { seq: 2, action: 'cancel', tick: 999 })).code, 'STALE_TICK')
+  assert.equal(b.post('input', input('wrong', { action: 'shot', edge: 'press' })).code, 'STALE_MATCH')
+  for (const p of [a, b]) p.post('input', input(matchId, { seq: 2, action: 'shot', held: 1 }))
+  advance()
+  assert.deepEqual([0, 1].map(i => steps.at(-1).inputs[i].held), [0.1, 0])
+
+  const cmd = controls(matchId)
+  for (let seq = 3; seq <= 10; seq++) b.post('input', cmd('switch', 'press', 0, { seq }))
+  assert.equal(b.post('input', cmd('pass', 'press', 0, { seq: 11 })).code, 'RATE_LIMITED')
+  advance(9)
+  b.post('input', cmd('pass', 'release', 0.7, { seq: 12 }))
+  advance()
+  assert.equal(steps.at(-1).inputs[1].held, 0)
+})
+
+test('paused and reloaded seats lose old wind-ups and can immediately start fresh ones', /** @param {test.TestContext} t */ t => {
+  let ms = 0
+  const { pair, connect, steps, loops } = setup(t, { monotonicNow: () => ms })
+  const { a, b, load } = pair()
+  const id = load()
+  const peers = [a, b], commands = [controls(id), controls(id)]
+  const advance = (n = 1) => {
+    ms += n * 1000 / 60
+    loops[0].advance(n / 60)
+  }
+  const send = (edge = 'press') => peers.forEach((p, i) => p.post('input', commands[i]('pass', edge, 0.8)))
+  for (const mode of ['pause', 'immediate', 'AI']) {
+    send()
+    advance(9)
+    if (mode === 'pause') {
+      a.post('pause')
+      b.post('pause')
+      advance(60)
+      assert.equal(a.post('input', commands[0]('pass', 'hold')).code, 'NOT_PLAYING')
+      a.post('pause')
+    } else {
+      const side = mode === 'immediate' ? 0 : 1
+      const old = peers[side]
+      old.post('input', commands[side]('pass', 'hold', 1))
+      old.close()
+      if (mode === 'AI') advance(3)
+      const fresh = peers[side] = connect()
+      fresh.post('resume', { token: old.last('welcome').token })
+      assert.equal(fresh.last('welcome').seat, side)
+      fresh.post('resumed', { resumeId: fresh.last('welcome').resumeId })
+    }
+    send('release')
+    advance()
+    const expected = mode === 'pause' ? [0, 0] : mode === 'immediate' ? [0, 0.15] : [0.2, 0]
+    assert.deepEqual([0, 1].map(i => steps.at(-1).inputs[i].held), expected)
+    send()
+    advance(6)
+    send('release')
+    advance()
+    assert.deepEqual([0, 1].map(i => steps.at(-1).inputs[i].held), [0.1, 0.1])
+  }
+})
+
+test('lost control invalidates queued charge even if the player is selected again', /** @param {test.TestContext} t */ t => {
+  let ms = 0
+  const { pair, loops, steps } = setup(t, { monotonicNow: () => ms })
+  const { a, load } = pair()
+  const cmd = controls(load())
+  const advance = (n = 1) => {
+    ms += n * 1000 / 60
+    loops[0].advance(n / 60)
+  }
+  advance()
+  const s = steps[0].state
+  const previous = s.selected[0]
+  for (const field of /** @type {const} */ (['phase', 'period', 'selected', 'possession', 'ball', 'restart'])) {
+    const original = s[field]
+    const changed = { phase: 'stoppage', period: 2, selected: [clubs[0].xi[1], s.selected[1]],
+      possession: 1, ball: { ...s.ball, heldBy: s.selected[1] }, restart: { kind: 'direct', team: 0 } }
+    a.post('input', cmd('power', 'press'))
+    advance(12)
+    a.post('input', cmd('power', 'hold', 0.2))
+    a.post('input', cmd('power', 'release', 0.2))
+    s[field] = changed[field]
+    advance()
+    assert.equal(steps.at(-1).inputs[0].held, 0)
+    s[field] = original
+    advance()
+    assert.equal(steps.at(-1).inputs[0].held, 0)
+  }
+  s.phase = 'countdown'
+  a.post('input', cmd('shot', 'press'))
+  advance(9)
+  s.phase = 'restart'
+  s.restart = { kind: 'direct', team: 0, preparedTick: s.tick, takerId: previous }
+  a.post('input', cmd('shot', 'release', 0.7))
+  advance()
+  assert.equal(steps.at(-1).inputs[0].held, 0)
+  a.post('input', cmd('shot', 'press'))
+  advance(9)
+  s.restart.takerId = clubs[0].xi[1]
+  advance()
+  s.restart.takerId = previous
+  a.post('input', cmd('shot', 'release', 0.7))
+  advance()
+  assert.equal(steps.at(-1).inputs[0].held, 0)
+})
+
 test('a delayed kickoff release 20 uses the original charge once despite a second release 25', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
   const { pair, loops, simulation } = setup(t, { monotonicNow: Date.now })
   const consumed = []
   simulation.create = integrated.create
-  simulation.step = (s, commands, connected) => {
-    integrated.step(s, commands, connected)
+  simulation.step = (...args) => {
+    const [s, commands] = args
+    hostStep(...args)
     if (commands[0]) consumed.push([s.tick, commands[0].seq])
   }
   const { a, b, load } = pair()
@@ -1785,8 +2044,8 @@ test('a delayed kickoff release 20 uses the original charge once despite a secon
   const send = (seq, edge, held, action = 'pass') =>
     a.post('input', input(matchId, { tick: 205, seq, action, edge, held, aim: { x: -1, z: 0 } }))
   send(1, 'press', 1 / 60)
-  loop.advance(10 / 60)
-  t.mock.timers.tick(180)
+  loop.advance(19 / 60)
+  t.mock.timers.tick(317)
   for (let seq = 2; seq <= 19; seq++) send(seq, 'hold', seq / 60)
   send(20, 'release', 19 / 60)
   assert.equal(send(21, 'hold', 0, 'none').code, 'RATE_LIMITED')
@@ -1806,10 +2065,10 @@ test('a delayed kickoff release 20 uses the original charge once despite a secon
   t.mock.timers.tick(20)
   send(25, 'release', 3 / 60)
   loop.advance(13 / 60)
-  assert.deepEqual(consumed, [[206, 1], [216, 19], [217, 20], [218, 22], [219, 25]])
+  assert.deepEqual(consumed, [[206, 1], [225, 19], [226, 20], [227, 22], [228, 25]])
   assert.equal(a.last('delta').ack, 25)
   for (const peer of [a, b]) assert.deepEqual(peer.received.filter(m => m.event?.type === 'kick')
-    .map(m => m.event.tick), [217])
+    .map(m => m.event.tick), [226])
 })
 
 test('only validated action edges can borrow, and the next two refills repay the debt', t => {
@@ -1923,7 +2182,7 @@ test('a fresh socket cannot reset debt or replay queued edges, a rematch starts 
   assert.equal(steps[1].inputs[0].action, 'pass')
 })
 
-test('paced and retransmitted kickoff inputs yield one identical impulse and consumed ACKs', t => {
+test('paced and retransmitted holds after the same observed press yield one identical impulse and consumed ACKs', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100000 })
   const { pair, loops, simulation } = setup(t, { monotonicNow: Date.now })
   Object.assign(simulation, integrated)
@@ -1948,10 +2207,13 @@ test('paced and retransmitted kickoff inputs yield one identical impulse and con
     for (const msg of burst) {
       msg.command.tick = 181 + Math.floor((msg.command.seq - 1) / 3) * 3
       a.post('input', msg)
-      if (paced) advance()
+      if (paced || msg.command.seq <= moves + 1) advance()
+      else if (msg === burst[moves + 1]) {
+        // Later holds and release bunch together, after real time on the host.
+        for (let i = 0; i < size - moves - 3; i++) advance()
+      }
     }
     if (!paced) {
-      assert.equal(a.last('snapshot').ack, -1)
       for (let i = 0; i < 6; i++) advance()
     }
     for (let i = 0; i < 3; i++) advance()
@@ -1973,7 +2235,7 @@ test('paced and retransmitted kickoff inputs yield one identical impulse and con
 })
 
 test('coalescing keeps the newest values, cancel, neutral and distinct same-action presses in order', t => {
-  const { pair, loops, steps } = setup(t)
+  const { pair, loops, steps } = setup(t, { monotonicNow: () => 0 })
   const { a, load } = pair()
   const cmd = controls(load())
   const press = cmd('shot', 'press')
@@ -1991,7 +2253,7 @@ test('coalescing keeps the newest values, cancel, neutral and distinct same-acti
   assert.equal(a.last('delta').ack, cancel.command.seq)
   loops[0].advance(6 / 60)
   const expected = [press, holds.at(-1), cancel, neutral, again, short, release, next]
-  assert.deepEqual(steps.map(s => s.inputs[0]), [...expected.map(m => m.command), null])
+  assert.deepEqual(steps.map(s => s.inputs[0]), [...expected.map(m => ({ ...m.command, held: 0 })), null])
   assert.equal(a.last('delta').ack, next.command.seq)
   assert.ok(steps.every(s => s.inputs[1] === null))
 })
@@ -2010,7 +2272,10 @@ test('seed 42: paired and steady delivery produce the same 120-tick away sprint'
     const matchId = load()
     const loop = loops.at(-1)
     loop.advance(3)
-    a.post('input', input(matchId, { tick: 181, action: 'pass', edge: 'release',
+    a.post('input', input(matchId, { tick: 181, action: 'pass', edge: 'press', held: 0 }))
+    loop.advance(45 / 60)
+    t.mock.timers.tick(750)
+    a.post('input', input(matchId, { tick: 226, seq: 2, action: 'pass', edge: 'release',
       held: 0.75, aim: { x: -1, z: -1 }, move: { x: 0, z: 0 } }))
     loop.advance(1 / 60)
     assert.equal(state.phase, 'live')
@@ -2019,7 +2284,7 @@ test('seed 42: paired and steady delivery produce the same 120-tick away sprint'
     const start = { ...player.pos }
     for (let i = 0; i < 120; i += batch) {
       for (let n = 1; n <= batch; n++) {
-        b.post('input', input(matchId, { tick: 181 + i + n, seq: i + n, action: 'none',
+        b.post('input', input(matchId, { tick: 226 + i + n, seq: i + n, action: 'none',
           edge: 'hold', held: 0, move: { x: -1, z: 0 }, aim: { x: -1, z: 0 }, sprint: true }))
       }
       loop.advance(batch / 60)
@@ -2118,9 +2383,10 @@ for (const team of [0, 1]) {
       s.ball.pos = { ...standIn.pos, y: 1.1 }
       return s
     }
-    simulation.step = (state, inputs, connected, carry) => {
+    simulation.step = (...args) => {
+      const [, inputs, , carry] = args
       steps.push({ inputs, carry })
-      integrated.step(state, inputs, connected, carry)
+      hostStep(...args)
     }
     const { a, b, load } = pair()
     const matchId = load()
@@ -2185,7 +2451,7 @@ test('carry expires at six gaps or 100 ms and never acknowledges an action', t =
   b.post('input', tackle)
   const advance = ticks => loops[0].advance(ticks / 60)
   advance(1)
-  assert.deepEqual(steps[0].inputs, [shot.command, tackle.command])
+  assert.deepEqual(steps[0].inputs, [{ ...shot.command, held: 0 }, tackle.command])
   assert.deepEqual(steps[0].carry, [null, null])
   advance(6)
   for (const step of steps.slice(1)) {
@@ -2305,7 +2571,7 @@ test('a fresh page keeps the restored sequence across a pong and a delta with an
   assert.equal(fresh.last('delta').ack, 6)
   assert.equal(fresh.post('input', legal).code, 'STALE_SEQ')
   loop.advance(1 / 60)
-  assert.deepEqual(steps.slice(199).map(s => s.inputs[1]).filter(Boolean), [legal.command])
+  assert.deepEqual(steps.slice(199).map(s => s.inputs[1]).filter(Boolean), [{ ...legal.command, held: 0 }])
 })
 
 test('same-seat reconnect discards queued edges without advancing the consumed ACK', t => {
@@ -2353,7 +2619,7 @@ test('coalescing does not bypass validation, distinct action limits or sustained
   const excess = cmd('shot', 'release', 1)
   assert.equal(a.post('input', excess).code, 'RATE_LIMITED')
   loops[0].advance(9 / 60)
-  assert.equal(steps[0].inputs[0].held, 0.1)
+  assert.equal(steps[0].inputs[0].held, 0)
   assert.equal(steps.filter(s => s.inputs[0]).length, 8)
   a.post('input', cmd('switch', 'press'))
   assert.equal(a.post('input', cmd('switch', 'press')).code, 'RATE_LIMITED')

@@ -313,19 +313,43 @@ test('crowd projection does not invent a third impact and is independent of line
   assert.deepEqual(run(false), run(true))
 })
 
+// The isolated fixture starts with empty contact and evidence arrays. Type the
+// reports each drill reads back after planDuels, keeping the two kinds distinct.
+/** @typedef {import('../contracts/index.mjs').V2} V2 */
+/** @typedef {import('../contracts/index.mjs').Player} Player */
+/** @typedef {Player & {impact:import('../contracts/index.mjs').Impact}} ImpactedPlayer */
+/** @typedef {import('../contracts/index.mjs').Command} Command */
+/** @typedef {import('../contracts/index.mjs').Context} Context */
+/** @typedef {import('../contracts/index.mjs').State} State */
+/** @typedef {{type:'keeperContact', playerId:string, team:Player['team'], victimId:string,
+ * pos:V2, t:number, depth:number, playerIn:number, keeperIn:number, speed:number,
+ * drive:number, moveStrength:number}} KeeperContact */
+/** @typedef {{type:'keeperApproach', playerId:string, team:Player['team'], victimId:string,
+ * preIn:number, targetIn:number, deltaIn:number, playerIn?:never}} KeeperApproach */
+/**
+ * @template {object[]} E
+ * @typedef {Object} KeeperFixture
+ * @property {Pick<State,'tick'|'ball'|'players'|'events'>} s
+ * @property {Player} a
+ * @property {Player} b
+ * @property {Pick<Context,'contacts'|'commands'|'dt'> & {
+ *   evidence:E, keeperTargets?:Map<string,V2>, recoveryLocked?:ReadonlySet<string>
+ * }} ctx
+ */
+
 test('held keeper evidence captures both pair orientations before a new stumble', () => {
   for (const homeKeeper of [false, true]) for (const reverse of [false, true]) {
-    const { s, ctx, a, b } = fixture('none')
-    const [keeper, p] = homeKeeper ? [a, b] : [b, a]
+    const { s, ctx, a, b } = /** @type {KeeperFixture<KeeperContact[]>} */ (fixture('none'))
+    const [keeper, p] = /** @type {[Player, ImpactedPlayer]} */ (homeKeeper ? [a, b] : [b, a])
     const sign = homeKeeper ? -1 : 1
     keeper.position = 'GK'
     keeper.pos = v(0.5 * sign)
     p.pos = v()
     p.vel = v(6 * sign)
     s.ball.heldBy = keeper.id
-    ctx.commands[p.id] = { ...command('tackle'), move: v(3 * sign, 4) }
+    ctx.commands[p.id] = { ... /** @type {Command} */ (command('tackle')), move: v(3 * sign, 4) }
     if (reverse) s.players.reverse()
-    planDuels(s, ctx)
+    planDuels(/** @type {State} */ (s), /** @type {Context} */ (ctx))
     assert.equal(ctx.evidence.length, 1)
     const [{ t, ...e }] = ctx.evidence
     assert.ok(Math.abs(t - 0.4) < 1e-10)
@@ -339,15 +363,16 @@ test('held keeper evidence captures both pair orientations before a new stumble'
 })
 
 test('inward drive is distinct from speed, keeper motion and pre-existing recovery', () => {
+  /** @param {V2} move @param {V2} vel */
   function observe(move, vel, recovery = 0) {
-    const { s, ctx, a, b } = fixture('none')
+    const { s, ctx, a, b } = /** @type {KeeperFixture<KeeperContact[]>} */ (fixture('none'))
     s.ball.heldBy = b.id
     b.pos = v(0, 0.55)
     b.vel = v(0, -2)
     a.vel = vel
     a.recovery = recovery
     ctx.commands[a.id].move = move
-    planDuels(s, ctx)
+    planDuels(/** @type {State} */ (s), /** @type {Context} */ (ctx))
     return ctx.evidence[0]
   }
   const coast = observe(v(), v(3, 4))
@@ -366,13 +391,14 @@ test('inward drive is distinct from speed, keeper motion and pre-existing recove
 })
 
 test('keeper contact keeps analog strength separate from inward heading', () => {
+  /** @param {V2} move */
   function sample(move) {
-    const { s, ctx, a, b } = fixture('none')
+    const { s, ctx, a, b } = /** @type {KeeperFixture<KeeperContact[]>} */ (fixture('none'))
     s.ball.heldBy = b.id
     b.pos.x = 0.54
     a.vel = v(3)
     ctx.commands[a.id].move = move
-    planDuels(s, ctx)
+    planDuels(/** @type {State} */ (s), /** @type {Context} */ (ctx))
     const [e] = ctx.evidence
     return e
   }
@@ -388,16 +414,16 @@ test('keeper contact keeps analog strength separate from inward heading', () => 
 
 test('a held keeper gets signed approach samples throughout a collision-free gap', () => {
   for (const sign of [-1, 1]) {
-    const { s, ctx, a, b } = fixture('none')
+    const { s, ctx, a, b } = /** @type {KeeperFixture<KeeperApproach[]>} */ (fixture('none'))
     const [keeper, p] = sign > 0 ? [b, a] : [a, b]
     keeper.pos = v(0.6*sign, 0.8)
     s.ball.heldBy = keeper.id
     p.pos = v()
     p.vel = v(3*sign, 4)
-    const other = player('other', p.team, keeper.pos.x + 2*sign)
+    const other = /** @type {Player} */ (player('other', p.team, keeper.pos.x + 2*sign))
     other.pos.z = keeper.pos.z
     other.vel = v(sign)
-    const teammate = player('friend', keeper.team, 5*sign)
+    const teammate = /** @type {Player} */ (player('friend', keeper.team, 5*sign))
     s.players.push(other, teammate)
     for (const speed of [-5, 0, 5]) {
       s.tick++
@@ -405,7 +431,7 @@ test('a held keeper gets signed approach samples throughout a collision-free gap
       ctx.keeperTargets = new Map([[keeper.id, v()], [teammate.id, v(sign)],
         [p.id, v(0.6*sign*speed, 0.8*speed)], [other.id, v()]])
       const before = structuredClone(s)
-      planDuels(s, ctx)
+      planDuels(/** @type {State} */ (s), /** @type {Context} */ (ctx))
       assert.deepEqual(ctx.evidence, [
         { type: 'keeperApproach', playerId: p.id, team: p.team, victimId: keeper.id,
           preIn: 5, targetIn: speed, deltaIn: 0 },
@@ -420,31 +446,32 @@ test('a held keeper gets signed approach samples throughout a collision-free gap
 
 test('approach requires a mapped active opponent and a current holder', () => {
   for (const omit of ['map', 'target', 'opponent', 'hold']) {
-    const { s, ctx, a, b } = fixture('none')
+    const { s, ctx, a, b } = /** @type {KeeperFixture<KeeperApproach[]>} */ (fixture('none'))
     if (omit !== 'hold') s.ball.heldBy = b.id
     if (omit !== 'map') ctx.keeperTargets = new Map([[b.id, v()], [a.id, v(2)]])
-    if (omit === 'target') ctx.keeperTargets.delete(a.id)
+    if (omit === 'target') /** @type {Map<string,V2>} */ (ctx.keeperTargets).delete(a.id)
     if (omit === 'opponent') a.red = true
-    planDuels(s, ctx)
+    planDuels(/** @type {State} */ (s), /** @type {Context} */ (ctx))
     assert.deepEqual(ctx.evidence, [])
   }
 })
 
 test('approach sums signed exchanges on the original axis before separation', () => {
   for (const sign of [-1, 1]) {
-    const { s, ctx, a, b } = fixture('none')
+    const { s, ctx, a, b } = /** @type {KeeperFixture<KeeperApproach[]>} */ (fixture('none'))
     s.ball.heldBy = b.id
     b.pos = v(2*sign)
     // The rear player adds speed, then the front player takes some away.
-    const rear = player('first', a.team, -0.5*sign)
-    const front = player('last', a.team, 0.55*sign)
+    const rear = /** @type {Player} */ (player('first', a.team, -0.5*sign))
+    const front = /** @type {Player} */ (player('last', a.team, 0.55*sign))
     rear.vel = v(3*sign)
     a.vel = v(sign)
     s.players.push(rear, front)
     ctx.keeperTargets = new Map([a, rear, front].map(p => [p.id, v()]))
-    planDuels(s, ctx)
+    planDuels(/** @type {State} */ (s), /** @type {Context} */ (ctx))
     assert.equal(ctx.evidence.length, 3)
-    const report = p => ctx.evidence.find(e => e.playerId === p.id)
+    /** @param {Player} p */
+    const report = p => /** @type {KeeperApproach} */ (ctx.evidence.find(e => e.playerId === p.id))
     assert.ok(report(rear).deltaIn < 0 && report(front).deltaIn > 0)
     for (const p of [a, rear, front]) {
       const { preIn, deltaIn } = report(p)
@@ -455,18 +482,19 @@ test('approach sums signed exchanges on the original axis before separation', ()
 
 test('holder response and crowd projection add no approach speed or new contact', () => {
   for (const gap of [0, 0.54, 0.58]) {
+    /** @param {boolean} mapped */
     function run(mapped) {
-      const { s, ctx, a, b } = fixture('none')
+      const { s, ctx, a, b } = /** @type {KeeperFixture<(KeeperContact | KeeperApproach)[]>} */ (fixture('none'))
       s.ball.heldBy = b.id
       b.pos.x = gap
-      if (gap > 0.56) s.players.push(player('rear', b.team, -0.46))
+      if (gap > 0.56) s.players.push(/** @type {Player} */ (player('rear', b.team, -0.46)))
       else a.vel = v(3)
       if (mapped) ctx.keeperTargets = new Map([[a.id, v(2)]])
-      planDuels(s, ctx)
+      planDuels(/** @type {State} */ (s), /** @type {Context} */ (ctx))
       return { s, contacts: ctx.contacts, evidence: ctx.evidence }
     }
     const result = run(true)
-    const sample = result.evidence.pop()
+    const sample = /** @type {KeeperApproach} */ (result.evidence.pop())
     assert.deepEqual(sample, { type: 'keeperApproach', playerId: 'home', team: 0, victimId: 'away',
       preIn: gap === 0.54 ? 3 : 0, targetIn: gap ? 2 : 0, deltaIn: 0 })
     assert.deepEqual(result, run(false))
@@ -482,12 +510,12 @@ test('holder response and crowd projection add no approach speed or new contact'
 })
 
 test('only original opposing pairs with the holder supply evidence', () => {
-  const { s, ctx, a, b } = fixture('none')
+  const { s, ctx, a, b } = /** @type {KeeperFixture<KeeperContact[]>} */ (fixture('none'))
   s.ball.heldBy = b.id
   b.pos.x = 0.57
-  const teammate = player('third', b.team, 1)
+  const teammate = /** @type {Player} */ (player('third', b.team, 1))
   s.players.push(teammate)
-  planDuels(s, ctx)
+  planDuels(/** @type {State} */ (s), /** @type {Context} */ (ctx))
   assert.ok(b.pos.x < 0.57 && a.pos.x < 0) // projection reached the opponent
   assert.deepEqual(ctx.evidence, [])
   // At the next step there are two real opposing contacts. The first
@@ -498,13 +526,13 @@ test('only original opposing pairs with the holder supply evidence', () => {
   a.vel = v(6)
   b.vel = v(1)
   teammate.pos = v(1)
-  planDuels(s, ctx)
+  planDuels(/** @type {State} */ (s), /** @type {Context} */ (ctx))
   assert.deepEqual(ctx.evidence.map(e => [e.playerId, e.keeperIn]), [[a.id, -1], [teammate.id, 1]])
 })
 
 test('a catch proposal or immediate release block supplies no held-pair evidence', () => {
   for (const kind of ['catch', 'throw']) {
-    const { s, ctx, a, b } = fixture('none')
+    const { s, ctx, a, b } = /** @type {KeeperFixture<KeeperContact[]>} */ (fixture('none'))
     a.position = 'GK'
     b.pos.x = 0.52
     s.ball.pos = xyz(0.33, 1.1)
@@ -513,7 +541,7 @@ test('a catch proposal or immediate release block supplies no held-pair evidence
     if (kind === 'throw') ctx.keeperTargets = new Map([[a.id, v()], [b.id, v(-1)]])
     ctx.contacts.push({ id: kind, playerId: a.id, team: a.team, kind, t: 0,
       pos: { ...s.ball.pos }, radius: 0.1, vel: xyz(), ...(kind === 'throw' ? { impulse: xyz(4.3) } : {}) })
-    planDuels(s, ctx)
+    planDuels(/** @type {State} */ (s), /** @type {Context} */ (ctx))
     assert.deepEqual(ctx.evidence, [])
     assert.equal(ctx.contacts[1].kind, 'body')
     assert.equal(ctx.contacts[1].t, 0)
@@ -622,7 +650,7 @@ test('B04 input through B03, C04, C05 and B02', {
   const { stepBall } = await import('../ball/index.mjs')
 
   await t.test('the last B03 recovery step has no drive even after its timer expires', () => {
-    const { s, ctx, a, b } = fixture('none')
+    const { s, ctx, a, b } = /** @type {KeeperFixture<KeeperContact[] | [KeeperContact, KeeperApproach]>} */ (fixture('none'))
     s.ball.heldBy = b.id
     b.pos = v(0.54)
     a.vel = v(1)
@@ -632,7 +660,7 @@ test('B04 input through B03, C04, C05 and B02', {
     ctx.keeperTargets = new Map([[a.id, v()]])
     movePlayer(a, ctx.commands[a.id], ctx)
     assert.equal(a.recovery, 0)
-    planDuels(s, ctx)
+    planDuels(/** @type {State} */ (s), /** @type {Context} */ (ctx))
     assert.ok(ctx.evidence[0].playerIn > 0)
     assert.equal(ctx.evidence[0].drive, 0)
     assert.equal(ctx.evidence[0].moveStrength, 0)

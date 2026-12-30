@@ -1,3 +1,4 @@
+import { createShotClock, shotAt } from './shot-clock.mjs'
 import { createPlayback } from './playback.mjs'
 import { createCarry } from './carry.mjs'
 import { createReception } from './reception.mjs'
@@ -96,12 +97,25 @@ function createSolver(THREE, { root, joints }) {
   let tick
   /** @type {MotionContact|null|undefined} */
   let activeContact
+  const shotClock = createShotClock()
+  /** @type {import('./shot-clock.mjs').Path|undefined} */
+  let shot
+  /** @type {ReturnType<typeof createLeg>|undefined} */
+  let returning
+  let shotTime = 0, returnStepTime = 0, approachStart = 0, approachEnd = 0
+  const before = legs.map(()=>new THREE.Vector3())
+  const approach = new THREE.Vector3()
+  const withdrawn = new THREE.Vector3()
   // Snapshot the support targets before reconstructing any missing ticks.
   // An intermediate swing can be farther from the plant than either draw.
   const priorAnkles = legs.map(()=>new THREE.Vector3())
   /** @type {number|undefined} */
   let priorDraw
-  let supportYaw, kickYaw, kicking, facing
+  let supportYaw, kickYaw
+  /** @type {ReturnType<typeof createLeg>|null|undefined} */
+  let kicking
+  /** @type {number|undefined} */
+  let facing
   let height = 0, stride = 0, phase = 0, speed = 0, turn = 0, load = 0, brake = 0
   /** @type {number|undefined} */
   let cursor
@@ -276,19 +290,44 @@ function createSolver(THREE, { root, joints }) {
       elapsed>=0 && distance<.56 && tick!==undefined && s.tick>=tick && !placed && previous.phase===s.phase
     const transfer = adjacent && throwSwitch && elapsed<=6 && (gloves.dive ?? 0)>.02
     const linked = adjacent && elapsed<=3 && (!switched || throwSwitch)
+    // A kick can outlive local selection. Preserve the active brace only
+    // on a continuous, almost stationary loss of control of that exact kick.
+    const replaced = match!==s.matchId || player!==p.id || tick===undefined || s.tick<tick
+    const handoff = facing!==undefined && selected===true && !own && distance<.05 &&
+      Math.abs(wrap(yawGoal-facing))<.28 && tick!==undefined && s.tick-tick<=6 && Math.abs(elapsed)<=6
+    const cut = replaced || placed || previous.phase!==s.phase || s.phase!=='live' ||
+      !!s.ball.heldBy || !!p.impact || keeperRole(p,s) || distance>.35 ||
+      (tick!==undefined && s.tick-tick>12) || (rebase && !handoff)
+    const timing = shotClock.update(s,p.id,live,cut,switched,handoff,activeContact?.tick)
+    const interrupted = shot && !timing
+    shot = timing?.path
+    if (timing?.abort && kicking) withdrawn.copy(kicking.target)
+    if (timing?.release) {
+      // A new passive block can end a swing mid-air. Finish the free
+      // leg's descent without displacing either loaded sole.
+      if (kicking && !kicking.loaded) returning=kicking
+      activeContact=kicking=null
+    }
     cursor = live ? poseTick : undefined
     selected = own
-    const reset = (rebase && !transfer) || placed || match !== s.matchId || player !== p.id || tick === undefined ||
+    const reset = !!interrupted || (rebase && !transfer && !timing?.transfer) || placed || match !== s.matchId || player !== p.id || tick === undefined ||
       s.tick < tick || s.tick - tick > 12 || distance > 1.8
     if (reset) contactFloor = placed ? s.tick : -Infinity
     const gap = tick===undefined ? NaN : s.tick-tick
-    const count = live ? Math.max(1,Math.ceil(elapsed-1e-8)) : Math.max(1,gap)
-    const advance = elapsed/count
+    if (reset || shot || cut) returning=undefined
+    const span = shot && timing ? timing.now-timing.from : elapsed
+    const count = live ? Math.max(1,Math.ceil(span-1e-8)) : Math.max(1,gap)
+    // A newly confirmed ID can arrive on a held cursor. Acquire it
+    // once with at most one draw's travel. Do not advance its age.
+    const budget = Math.max(0,dt*HZ)
+    const progress = shot && timing?.first ? Math.min(budget,span || budget) : span
+    const advance = progress/count
+    returnStepTime = Math.min(advance,budget/count)/HZ
     // Reconstruct intermediate presentation samples for skipped ticks. Use
     // only observed endpoints. Never advance the simulation or invent hits.
     if (!reset && tick!==undefined && count > 1 && Number.isInteger(count)) {
       const first = tick
-      const startYaw = facing
+      const startYaw = facing ?? yawGoal
       const startStride = stride
       const travel = (p.stride - stride + 1) % 1
       frame.matchId = s.matchId
@@ -340,6 +379,7 @@ function createSolver(THREE, { root, joints }) {
         between.vel.z = previous.vz + (p.vel.z - previous.vz) * weight
         between.balance = previous.balance + (p.balance - previous.balance) * weight
         between.recovery = previous.recovery + (p.recovery - previous.recovery) * weight
+        if (shot && timing) shotTime=timing.from+span*f
         sample(between, frame, heading, false, undefined, advance)
       }
     }
@@ -355,6 +395,7 @@ function createSolver(THREE, { root, joints }) {
     previous.vz = p.vel.z
     previous.balance = p.balance
     previous.recovery = p.recovery
+    if (shot && timing) shotTime=timing.now
     sample(p, s, yawGoal, reset, tickFraction, advance)
     const contact = activeContact
     gloves.settle(contact,s.tick)
@@ -387,12 +428,13 @@ function createSolver(THREE, { root, joints }) {
       p.pos.z === root.position.z && facing === yawGoal && stride === p.stride) {
       // A retry can move the presentation cursor without advancing gait.
       // Reuse the immutable socket and target from the original solve.
-      if (timedStrike) {
+      if (timedStrike && kicking) {
         displayOffset(s,tickFraction)
         if (!offset.equals(sampled)) kicking.solve(root,hips,displayedDrop,offset.copy(sampled))
       }
       return
     }
+    if (shot || returning) for (let i=0;i<legs.length;i++) before[i].copy(legs[i].target)
     const dt = reset ? 0 : advance / HZ
     const blend = rate => reset ? 1 : 1 - exp(-rate * dt)
     facing = yawGoal
@@ -473,14 +515,23 @@ function createSolver(THREE, { root, joints }) {
       activeContact = kicking = null
       reception.clear()
     }
-    const event = latestContact(p, s)
-    if (event && event.tick >= contactFloor && s.tick - event.tick < 25 && (!activeContact || event.tick > activeContact.tick)) {
+    const event = shot ? shotAt(shot,shotTime) : latestContact(p,s)
+    if (event && event.tick > shotClock.retired && event.tick >= contactFloor && s.tick - event.tick < 25 && (!activeContact || event.tick > activeContact.tick)) {
       startContact(event, s, lateral, yaw, reset)
+      approachEnd = 0
+      if (shot && event===shot.events[0] && kicking) {
+        approachStart = shotTime-advance
+        approachEnd = event.tick-1+event.t
+        approach.copy(before[kicking===legs[0]?0:1])
+      }
     }
     // A replay, paused tick or repeated snapshot must never restart the swing.
     const contact = activeContact
-    const age = contact ? (s.tick - contact.tick + 1 - contact.fraction) / HZ : Infinity
-    const envelope = 1 - smooth((age - .055) / .34)
+    const abort = shot?.abortAt
+    const fade = abort==null ? 0 : smooth((shotTime-abort)/9)
+    const age = abort!=null ? 0 : !contact ? Infinity :
+      Math.max(0,(shot ? shotTime : s.tick)-contact.tick+1-contact.fraction)/HZ
+    const envelope = abort==null ? 1-smooth((age-.055)/.34) : 1-fade
     const dribble = contact?.kind === 'dribble'
     if (dribble && p.impact?.kind==='stumble') contact.stumble=p.impact.tick
     const regain=dribble && contact.stumble!=null ? (s.tick-contact.stumble+1)/HZ : 0
@@ -500,7 +551,7 @@ function createSolver(THREE, { root, joints }) {
     const follow = smooth((age - 1 / HZ) / .12)
     const kickSide = kicking?.sign ?? 1
     let wind = 0
-    if (strike && contact) {
+    if (strike && contact && kicking) {
       const travel = origin.distanceTo(root.position)
       const release = contact.extended ? smooth((age-.213)/.103) : contact.transfer ?
         Math.max(smooth((age - .17) / .12), smooth((travel - .34) / .34)) :
@@ -546,7 +597,10 @@ function createSolver(THREE, { root, joints }) {
         anticipate,ready,guard,blend(15))
     } else reception.clear()
 
-    const preparing = (!strike || dribble) && !held && hands < .01
+    // While the trap owns the ankle, a second carry prediction would
+    // pull it off the confirmed tangent before the adjacent shot.
+    const trapping = shot && dribble && age<1/HZ
+    const preparing = (!strike || (dribble && !trapping)) && !held && hands < .01
     // A skipped frame shares the later ball snapshot unless it precedes
     // an impact. Align the local approach with the reconstructed runner.
     const lag = p === between && s.ball !== incoming ? ((frame.end ?? s.tick)-s.tick)/HZ : 0
@@ -567,22 +621,22 @@ function createSolver(THREE, { root, joints }) {
         runningStep(leg,origin,contact.landingYaw,travel,first,drive*blend,contact.cycle)
       }
     }
-    let stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
+    let stretch = trapping ? 0 : carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
       preparing ? age : 0,reset,dribble,kicking,accel,contact?.rear,contact?.heel,point,lag,contact?.fraction)
     // A heel trap sets the other boot from the actual collision. The
     // displayed ball can already be several centimetres past this point.
     const impact = dribble && contact.tick===s.tick && event?.contactPoint
-    carry.rear(p,s.ball,yaw,impact ? (point.x-p.pos.x)*sin(yaw)+(point.z-p.pos.z)*cos(yaw) : front,
+    if (!trapping) carry.rear(p,s.ball,yaw,impact ? (point.x-p.pos.x)*sin(yaw)+(point.z-p.pos.z)*cos(yaw) : front,
       impact ? (point.x-p.pos.x)*cos(yaw)-(point.z-p.pos.z)*sin(yaw) : across,
       s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
       age,reset,dribble,kicking)
-    carry.circle(p,s.ball,yaw,front,across,s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
+    if (!trapping) carry.circle(p,s.ball,yaw,front,across,s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
       s.ball.vel.x*sin(yaw)+s.ball.vel.z*cos(yaw)-forward,age,reset,dribble,kicking)
     reach.approach(p,s,yaw,front,across,spin,speed,contact,age,reset,dt)
     const moving = !keeper && !hands && !header && !throwing && !p.impact
     if (moving) gait.sample(p,s,yaw,cadence,dt,reset,activity,forward,lateral,turn,brake,range,age,contact)
     carry.backstep(p,s.ball,yaw,forward,lateral,front,across,age,reset || !moving,contact)
-    if (moving && dribble && contact.named) {
+    if (moving && dribble && contact.named && !trapping) {
       stretch = carry.roll(p,yaw,front,across,spin,age,kicking,s.ball,stretch,lateral)
       if (s.ball.pos.y<.2) carry.brake(p,yaw,front,across,lateral,age,contact)
     }
@@ -668,11 +722,36 @@ function createSolver(THREE, { root, joints }) {
         (contact.named && (carry.planted===leg || (speed>3 && age>.04 &&
           (age<.11 || leg.target.y-leg.sole<.009)))))
       const swing = strike && kicking===leg && age<(contact?.extended ? .20 : .29) && !replant
+      if (shot && leg===kicking) {
+        if (abort!=null) {
+          leg.target.lerp(withdrawn,1-fade)
+          leg.target.y+=.028*sin(PI*fade)
+        } else if (approachEnd>shotTime && approachEnd-approachStart>1.5 && !reset) {
+          const aim=boot.sweep(nextStep,kicking,0)
+          leg.pose(nextStep,aim,0,1)
+          // Long swings need the entire approach. Ease through the
+          // mid-point instead of spending the step budget at receipt.
+          const span = approachEnd-approachStart
+          const elapsed = shotTime-approachStart
+          const early = (1-clamp(elapsed/(span-.6),0,1))**2
+          const full = 1-smooth(elapsed/span)
+          const distance = approach.distanceTo(leg.target)
+          // Reserve the last swing for closing the remaining distance.
+          const slack = .19*Math.max(0,approachEnd-shotTime-.4)/Math.max(.01,distance)
+          const remaining = early+Math.max(0,Math.min(full,slack)-early)*smooth((distance-.18)/.20)
+          leg.target.lerp(approach,remaining)
+          leg.target.y+=Math.min(.035,distance*(1-remaining)*.13)*sin(PI*remaining)
+        }
+      }
       if (keeper) gloves.brace(leg)
       const settling = s.phase==='shootout' && gloves.returning && p.keeper?.mode==='set' && !p.keeper.penaltySide && !s.restart
       const resetSpeed = settling ? (leg.loaded ? 2.4 : 4.2) : 0
       const recoveryStep = gloves.recovering || landing ? 6.4 : resetSpeed
-      leg.constrain(dt,limit || (shortStep ? 5.7 : recoveryStep),reset,root,
+      if (returning===leg && (leg.loaded || swing || !moving || limit ||
+          leg.target.distanceTo(before[leg===legs[0]?0:1])<3*returnStepTime)) returning=undefined
+      const speedLimit = returning===leg ? (dt>0 ? 3*returnStepTime/dt : 3) :
+        limit || (shortStep ? 5.7 : recoveryStep)
+      leg.constrain(dt,speedLimit,reset,root,
         swing || response.down || response.slide || held, firstStep ? 8 : undefined)
     }
 
@@ -768,7 +847,7 @@ function createSolver(THREE, { root, joints }) {
     hips.position.y += Math.max(jump, 0)
     timedStrike = upright && strike>0 && contact?.tick===s.tick &&
       Number.isFinite(event?.t) && event.t>=0 && event.t<1 && !!event.contactPoint
-    if (timedStrike) {
+    if (timedStrike && kicking) {
       displayOffset(s,tickFraction)
       offset.copy(sampled)
       displayedDrop = drop

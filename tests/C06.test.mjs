@@ -3453,3 +3453,201 @@ test('a roll across the heels transfers support clear of the second touch in rep
     }
   }
 })
+
+// Use frame identity, as in the sync reader. Never attach timing to State.
+function shotSamples() {
+  const state=samples().live, id=state.players[0].id
+  const samplesByFrame=new WeakMap()
+  const touch=(tick,t,kind)=>({
+    id:'shot:'+tick, type:'kick', playerId:id, tick,t,kind,foot:'R',
+    pos:{x:.5,y:.11,z:.13},contactPoint:{x:.39,y:.11,z:.13}
+  })
+  const trap=touch(31,.29,'dribble'), shot=touch(32,.15,'shot')
+  function frame(ballTick,hits,end=false) {
+    const s={...state,tick:33,events:hits??[trap,shot],lastTouch:shot}
+    const trace=hits && {events:hits.map(e=>({id:e.id,kind:e.kind,age:ballTick-(e.tick-1+e.t)})),end}
+    samplesByFrame.set(s,{ballTick,trace})
+    return s
+  }
+  return {id,trap,shot,frame,read:s=>samplesByFrame.get(s)}
+}
+
+test('a confirmed trap and shot share a cursor, retain their own times and finish once',async()=>{
+  const {createShotClock,shotAt}=await import('../motion/shot-clock.mjs')
+  const {id,trap,shot,frame,read}=shotSamples(), clock=createShotClock(read)
+  const both=[trap,shot]
+  const update=(s,tick,switching=false)=>clock.update(s,id,true,false,switching,switching,tick)
+  assert.equal(update(frame(30)),undefined)
+  const start=update(frame(30,both))
+  assert.ok(start.first)
+  assert.equal(start.now-start.from,0)
+  assert.equal(shotAt(start.path,start.now).id,trap.id)
+  const repeat=update(frame(30,both),trap.tick)
+  assert.ok(!repeat.first)
+  assert.equal(repeat.now,repeat.from)
+  const handoff=update(frame(30.5,both),trap.tick,true)
+  assert.equal(handoff.transfer,true)
+  assert.equal(shotAt(handoff.path,handoff.now).id,trap.id)
+  const strike=update(frame(31,both),trap.tick)
+  assert.equal(shotAt(strike.path,strike.now).id,shot.id)
+  for(let i=0;i<2;i++) {
+    const end=update(frame(33,both,true),shot.tick)
+    assert.equal(end.path.end,true)
+    assert.equal(end.now-end.from,i?0:2)
+  }
+  const done=update(frame(34),shot.tick)
+  assert.equal(done.path.phase,'recovering')
+  assert.equal(done.path.events.length,1)
+  assert.equal(done.path.events[0].id,shot.id)
+  assert.equal(update(frame(34),shot.tick).from,34)
+  assert.equal(clock.retired,shot.tick)
+})
+
+test('loss before versus after impact uses last shown age, even on a skipped crossing',async()=>{
+  const {createShotClock}=await import('../motion/shot-clock.mjs')
+  const {id,shot,frame,read}=shotSamples()
+  for (const shown of [31,31.25]) {
+    const clock=createShotClock(read)
+    const update=(s,tick=shot.tick)=>clock.update(s,id,true,false,false,false,tick)
+    update(frame(30))
+    update(frame(30.5,[shot]))
+    update(frame(shown,[shot]))
+    const cut=update(frame(33))
+    assert.equal(cut.abort,shown===31)
+    assert.equal(cut.path.phase,shown===31?'aborting':'recovering')
+    assert.equal(cut.path.abortAt,shown===31?31:undefined)
+    const again=update(frame(33,[shot],true))
+    assert.equal(again.path.phase,cut.path.phase)
+    assert.ok(!again.first && !again.abort)
+    assert.equal(again.now-again.from,0)
+    const block=frame(34)
+    block.events.push({...shot,tick:33,id:'rebound',type:'touch',kind:'block'})
+    assert.equal(update(block).release,true)
+    assert.equal(update(frame(35,[shot],true)),undefined)
+  }
+})
+
+test('only the exact live sample can carry a shot across draws',async()=>{
+  const {createShotClock}=await import('../motion/shot-clock.mjs')
+  const {id,shot,frame,read}=shotSamples()
+  for (const reason of ['clone','missing','rewind','cut','gap','replacement','unknown','replay','switch','period']) {
+    const clock=createShotClock(read)
+    const draw=(s,live=true,cut=false,switched=false)=>clock.update(s,id,live,cut,switched,false,shot.tick)
+    draw(frame(29))
+    const sample=frame(30,[shot])
+    assert.equal(draw(sample).path.phase,'tracking')
+    const next=frame(reason==='rewind'?29:reason==='gap'?35:31,[shot])
+    if(reason==='replacement')next.events=[{...shot,foot:'L'}]
+    if(reason==='period')next.period++
+    if(reason==='missing')next.events=[]
+    if(reason==='unknown')read(next).ballTick=NaN
+    const result=draw(reason==='clone'?structuredClone(next):next,reason!=='replay',reason==='cut',reason==='switch')
+    if(reason==='gap'){ assert.ok(result.release); assert.equal(clock.retired,shot.tick) }
+    else if(reason==='missing')assert.ok(result.abort)
+    else assert.equal(result,undefined,reason)
+  }
+  const clock=createShotClock(read)
+  const draw=s=>clock.update(s,id,true,false,false,false,undefined)
+  draw(frame(30))
+  const mismatched=frame(30.5,[shot])
+  read(mismatched).trace.events[0].age+=.5
+  assert.equal(draw(mismatched),undefined)
+  assert.equal(draw(frame(32,[shot])),undefined)
+})
+
+test('live confirmed shot follows the sampled ball, holds the plant and survives a replay seek',async()=>{
+  const {createSync,encodeSnapshot}=await import('../sync/index.mjs')
+  const {readPresentation}=await import('../sync/presentation.mjs')
+  const {predictFlight}=await import('../ball/index.mjs')
+  const s=samples().live
+  s.tick=0
+  s.events=[]
+  s.lastTouch=null
+  const p=s.players.find(r=>r.id===s.selected[0])
+  s.players.find(r=>r.id===s.selected[1]).pos.z=8
+  const rolling=predictFlight(s.ball,.05)
+  const pos=predictFlight(rolling,.02).pos
+  p.pos={x:pos.x-.55,z:pos.z-.13}
+  const hit={tick:5,t:.2,kind:'shot',playerId:p.id,team:p.team,
+    foot:'R',pos,contactPoint:{...pos,x:pos.x-.11},deliberate:true,save:false}
+  const before={...s,tick:3,ball:rolling}
+  const after={...s,tick:6,lastTouch:hit,events:[{...hit,id:s.matchId+':1',type:'kick'}],
+    ball:predictFlight({...rolling,pos,vel:{x:21,y:3,z:0}},.03)}
+  for(const seat of [0,1]) {
+    let now=0
+    const sync=createSync({seat,send:assert.fail,now:()=>now})
+    const reference=modelFor(p), live=modelFor(p), clip=modelFor(p)
+    function push(state) {
+      now=state.tick*1000/60
+      const packet=encodeSnapshot(state,null,0,1800000000000+now)
+      assert.ok(sync.receive({...packet,revision:state.tick+1}))
+    }
+    function draw(time) {
+      now=time*1000/60
+      const timing={},sample=sync.sample(now,timing)
+      assert.ok(sample)
+      const actor=sample.players.find(r=>r.id===p.id)
+      const options={poseTick:timing.playerTicks[p.id]}
+      reference.draw(sample,60,options,actor)
+      live.draw(sample,60,options,actor)
+      assert.deepEqual(rigPose(live),rigPose(reference))
+      return {sample,actor,options}
+    }
+    try {
+      push(s)
+      push(before)
+      draw(5)
+      push(after)
+      const {sample}=draw(6)
+      const info=readPresentation(sample)
+      assert.equal(info.trace.events[0].id,after.events[0].id)
+      assert.ok(info.trace.events[0].age<0)
+      assert.equal(readPresentation(structuredClone(sample)),undefined)
+      const ankle=side=>live.joints[side+'Foot'].getWorldPosition(vector())
+      const support=ankle('left')
+      const next=draw(7)
+      const held=rigPose(live)
+      for (const q of [before,sample,next.sample,before,sample]) {
+        const clone=structuredClone(q)
+        live.draw(q,60,{replay:true},q.players.find(r=>r.id===p.id))
+        clip.draw(clone,60,{replay:true},clone.players.find(r=>r.id===p.id))
+        assert.deepEqual(rigPose(live),rigPose(clip))
+      }
+      live.draw(next.sample,60,next.options,next.actor)
+      assert.deepEqual(rigPose(live),held)
+      draw(8)
+      const end=draw(9)
+      assert.equal(readPresentation(end.sample).trace.end,true)
+      const finished=rigPose(live)
+      draw(10)
+      assert.deepEqual(rigPose(live),finished)
+      assert.ok(ankle('left').distanceTo(support)<1e-6)
+      push({...after,tick:9})
+      const resumed=draw(11)
+      assert.equal(readPresentation(resumed.sample).trace,undefined)
+      assert.notDeepEqual(rigPose(live),finished)
+    } finally {
+      sync.dispose()
+      live.dispose()
+      reference.dispose()
+      clip.dispose()
+    }
+  }
+})
+
+test('a later contact cut cannot restart a finished shot from a retained event',async()=>{
+  const {createShotClock}=await import('../motion/shot-clock.mjs')
+  const {id,shot,frame,read}=shotSamples(), clock=createShotClock(read)
+  const update=s=>clock.update(s,id,true,false,false,false,shot.tick)
+  update(frame(30))
+  assert.ok(update(frame(31,[shot])).first)
+  assert.ok(update(frame(33,[shot],true)).path.end)
+  assert.equal(update(frame(34)).path.phase,'recovering')
+  const rebound=frame(38)
+  rebound.tick=38
+  rebound.events.push({...shot,id:'block',playerId:'opponent',type:'touch',kind:'body',tick:37})
+  assert.equal(update(rebound).release,true)
+  assert.equal(clock.retired,shot.tick)
+  assert.equal(update(rebound),undefined)
+  assert.equal(clock.retired,shot.tick)
+})

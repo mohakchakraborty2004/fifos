@@ -47,11 +47,12 @@ function withDismissals(s, cards) {
   return result
 }
 
-/** @param {Match} s @param {Memory} m @param {Call} decision */
-function stop(s, m, decision) {
-  // A line crossing or offside can still beat this candidate. Only earlier
-  // sanctions survive that case, never the losing challenge's own cards.
-  if (m.cards.length) m.submitted = { t: decision.t, cards: m.cards }
+/** @param {Match} s @param {Memory} m @param {Call} decision @param {Card|null} [deferred] */
+function stop(s, m, decision, deferred) {
+  // If an earlier ruling wins, keep the sanctions already earned before this
+  // tick. The recall itself carries its original cards and any new misconduct.
+  const earlier = deferred ? [...m.cards, deferred] : m.cards
+  if (earlier.length) m.submitted = { t: decision.t, cards: earlier }
   decision.cards = withDismissals(s, [...m.cards, ...decision.cards])
   m.cards = []
   s.advantage = null
@@ -72,8 +73,9 @@ function recall(s, m, pending, t, simultaneous) {
   const cards = simultaneous && simultaneous.reason !== 'DOGSO'
     ? [...original.cards, simultaneous] : original.cards
   // B12 has already counted the foul only if advantage survived a prior tick.
+  const prior = pending.tick < s.tick
   return stop(s, m, { ...original, cards, t, reason: 'advantage recalled',
-    offenceReason: original.reason, ...(pending.tick < s.tick && { offenceTick: pending.tick }) })
+    offenceReason: original.reason, ...(prior && { offenceTick: pending.tick }) }, prior ? pending.delayed : null)
 }
 
 /** @param {Ruling} ruling */
@@ -91,9 +93,27 @@ function isBoundary(ruling) {
  * @returns {Decision|null}
  */
 export function recallForBoundary(state, ruling, ctx) {
+  if (!isBoundary(ruling)) return null
+  return recallAtStop(state, ruling, ctx, false)
+}
+
+/**
+ * C11 has selected offside at involvement. An earlier unfulfilled foul
+ * against that attacking team still supplies the restart (Laws 5 and 11).
+ * @param {State} state @param {Decision} ruling @param {FoulContext} ctx
+ * @returns {Decision|null}
+ */
+export function recallForOffside(state, ruling, ctx) {
+  if (ruling.shootout || ruling.type !== 'restart' || ruling.reason !== 'offside' ||
+      ruling.restart?.kind !== 'indirect') return null
+  return recallAtStop(state, ruling, ctx, true)
+}
+
+/** @param {State} state @param {Decision} ruling @param {FoulContext} ctx @param {boolean} offside */
+function recallAtStop(state, ruling, ctx, offside) {
   const s = /** @type {Match} */ (state)
   const m = s.discipline
-  if (!m || s.phase !== 'live' || !isBoundary(ruling)) return null
+  if (!m || s.phase !== 'live') return null
   const t = ruling.t ?? 1
   const current = s.advantage
   const prior = ctx.advantageAtStart
@@ -110,12 +130,14 @@ export function recallForBoundary(state, ruling, ctx) {
     delete m.submitted
   }
   delete ctx.advantageAtStart
+  if (offside && pending.team === ruling.team) return null
   if (pending.decision.restart?.kind === 'penalty') {
     return ruling.type === 'goal' && ruling.team === pending.team ? null : recall(s, m, pending, t)
   }
   if (pending.team === ruling.team || (!sameTick && pending.shot)) return null
+  // The touch constituting offside cannot itself realise advantage.
   if (ctx.touches.some(hit => hit.team === pending.team && SHOTS.has(hit.kind) &&
-      (!sameTick || hit.t >= pending.t) && hit.t <= t + 1e-12)) return null
+      (!sameTick || hit.t >= pending.t) && (offside ? hit.t < t - 1e-12 : hit.t <= t + 1e-12))) return null
   return recall(s, m, pending, t)
 }
 

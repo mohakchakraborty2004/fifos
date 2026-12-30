@@ -2,7 +2,7 @@ import test from 'node:test'
 import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { restartPosition } from '../pitch/index.mjs'
-import { advantageExpiry, evaluateFouls, finalizeSanctions, recallForBoundary, recallForGoal, settlePeriodSanctions } from '../discipline/index.mjs'
+import { advantageExpiry, evaluateFouls, finalizeSanctions, recallForBoundary, recallForGoal, recallForOffside, settlePeriodSanctions } from '../discipline/index.mjs'
 
 const point = (x, z = 0) => ({ x, z })
 const ball = (x, z = 0) => ({ x, y: 0.11, z })
@@ -1981,15 +1981,142 @@ test('a corner, miss, save, block or retained possession cannot replace a pendin
       const candidate = evaluateFouls(s, ctx)
       const d = finalizeSanctions(s, decide(s, ctx, offside, candidate), ctx)
       if (mode === 'deflected goal') assert.equal(d.type, 'goal')
-      else if (offside) assert.equal(d.reason, 'offside')
       else {
         assert.equal(d.reason, 'advantage recalled', mode)
         assert.equal(d.offenceTick, 19)
         assert.deepEqual(d.restart, { kind: 'penalty', team: 0, pos: point(41.5) })
         if (mode === 'deadline') assert.equal(d.t, 0.1)
+        if (offside) assert.equal(d.t, offside.t)
       }
       assert.deepEqual(colors(d), ['yellow'])
       assert.equal(s.advantage, null)
       assert.equal(settlePeriodSanctions(s, null, ctx), null)
     }
+  })
+
+test('offside recalls the prior penalty at involvement and excludes later misconduct',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { place, launch, xy, xyz } = await import('../sim-qa/support.mjs')
+    const make = await matchFactory(42)
+    for (const team of [0, 1]) for (const [offset, later, expiry] of [
+      [0, false, false], [0.205, false, false], [0.125, true, false], [0, true, true]
+    ]) {
+      const { s, teams, tick, context, stepBall, adjudicate } = make()
+      const sign = s.attack[team]
+      const shooter = teams[team].find(p => p.position === 'FW')
+      const marker = teams[1 - team].find(p => p.position === 'DF')
+      const runner = teams[team][6]
+      const play = (a, b) => team ? tick(b, a) : tick(a, b)
+      s.selected[team] = shooter.id
+      s.selected[1 - team] = marker.id
+      s.nextSelected = [...s.selected]
+      place(shooter, 35 * sign, 0).facing = xy(sign)
+      place(runner, 46 * sign, 5)
+      launch(s, xyz(35.62 * sign, 0.11))
+      play({ action: 'power', held: 0.7, edge: 'release', aim: xy(sign) })
+      while (s.tick < 18) tick()
+      place(marker, 38 * sign, 5).facing = xy(sign)
+      place(teams[team][7], 38.65 * sign, 5).facing = xy(sign)
+      play(null, { action: 'slide', edge: 'press', aim: xy(sign) })
+      while (s.tick < 21) tick()
+      const earned = { playerId: marker.id, color: 'yellow', reason: 'reckless challenge' }
+      assert.equal(s.advantage.tick, 19)
+      assert.deepEqual(s.advantage.delayed, earned)
+      if (expiry) s.clock = 2700
+      const ctx = context()
+      const { x, y, z } = s.ball.pos
+      ctx.contacts.push({ id: 'block', playerId: runner.id, team, kind: 'block', t: 0,
+        pos: xyz(x + sign * 0.32, y, z + offset), radius: 0.1, vel: xyz() })
+      if (later) ctx.evidence.push(challenge({ playerId: teams[1 - team][4].id, team: 1 - team,
+        victimId: shooter.id, t: 0.85, force: 1 }))
+      stepBall(s, ctx)
+      const d = adjudicate(ctx)
+      assert.equal(d.reason, 'advantage recalled')
+      assert.equal(d.offenceTick, 19)
+      assert.equal(d.t, ctx.touches[0].t)
+      assert.ok(d.t < 0.85)
+      assert.deepEqual(d.restart, { kind: 'penalty', team, pos: point(41.5 * sign) })
+      assert.deepEqual(d.cards, [earned])
+      assert.equal(s.phase, 'stoppage')
+      assert.equal(s.penaltyExtended, expiry)
+      assert.equal(s.stats[1 - team].fouls, 1)
+      assert.equal(s.stats[1 - team].yellowCards, 1)
+      assert.deepEqual(s.events.filter(e => e.type === 'card').map(e => [e.tick, e.playerId]), [[22, marker.id]])
+      assert.equal(s.advantage, null)
+      assert.equal(settlePeriodSanctions(s, null, ctx), null)
+    }
+  })
+
+test('a same-tick offside cuts off fresh misconduct but preserves previously queued sanctions',
+  requires('referee/index.mjs'), async () => {
+    const { decide } = await import('../referee/index.mjs')
+    for (const t of [0.05, 0.25]) {
+      const { s, award } = penaltyFlight()
+      const queued = { playerId: 'A', color: 'yellow', reason: 'reckless challenge' }
+      s.discipline.cards.push(queued)
+      const ctx = { dt: 1 / 60, touches: [], path: [] }
+      const offside = { type: 'restart', team: 1, t, reason: 'offside',
+        restart: { kind: 'indirect', team: 1, pos: point(44) } }
+      const d = finalizeSanctions(s, decide(s, ctx, offside, award), ctx)
+      assert.equal(d.reason, t < award.t ? 'offside' : 'advantage recalled')
+      assert.equal(d.restart.kind, t < award.t ? 'indirect' : 'penalty')
+      assert.equal(d.offenceTick, undefined)
+      assert.deepEqual(d.cards.map(c => c.playerId), t < award.t ? ['A'] : ['A', 'B'])
+      assert.equal(settlePeriodSanctions(s, null, ctx), null)
+    }
+  })
+
+test('offside recalls only a preceding unfulfilled foul against the attacking side', () => {
+  for (const team of [0, 1]) for (const prior of [true, false]) {
+    for (const shotAt of [null, 0.4, 0.5, 0.6]) {
+      const s = match({ possession: team })
+      const ctx = { dt: 1 / 60, touches: [], evidence: [] }
+      const event = challenge({ playerId: team ? 'A' : 'B', team: 1 - team, victimId: team ? 'B' : 'A',
+        pos: point(12, 4), t: 0.2, reckless: true })
+      if (prior) tick(s, [event])
+      else ctx.evidence.push(event)
+      s.tick++
+      if (shotAt !== null) ctx.touches.push(touch(event.victimId, 'header', shotAt))
+      evaluateFouls(s, ctx)
+      const offside = { type: 'restart', team: 1 - team, t: 0.5, reason: 'offside',
+        restart: { kind: 'indirect', team: 1 - team, pos: point(35) } }
+      const recall = recallForOffside(s, offside, ctx)
+      // A header at the involvement instant is itself offside.
+      if (shotAt === 0.4) assert.equal(recall, null)
+      else {
+        assert.equal(recall.t, offside.t)
+        assert.equal(recall.offenceTick, prior ? 1 : undefined)
+        assert.deepEqual(recall.restart, { kind: 'direct', team, pos: event.pos })
+      }
+      const d = finalizeSanctions(s, recall ?? offside, ctx)
+      assert.deepEqual(colors(d), ['yellow'])
+      assert.equal(settlePeriodSanctions(s, null, ctx), null)
+    }
+  }
+  for (const mode of ['realised', 'expired', 'other team']) {
+    const s = match({ possession: 0 })
+    tick(s, [challenge({ reckless: true })], mode === 'realised' ? [touch('A', 'power', 0.7)] : [])
+    s.tick += mode === 'expired' ? 120 : 1
+    const team = mode === 'other team' ? 0 : 1
+    const offside = { type: 'restart', team, t: 0.5, reason: 'offside',
+      restart: { kind: 'indirect', team, pos: point(30) } }
+    assert.equal(recallForOffside(s, offside, { dt: 1 / 60, touches: [] }), null)
+  }
+})
+
+test('an earlier second touch keeps earned misconduct even when a later penalty recall loses',
+  requires('referee/index.mjs'), async () => {
+    const { decide } = await import('../referee/index.mjs')
+    const { s } = penaltyFlight()
+    s.tick++
+    s.lastRestart = { kind: 'direct', team: 0, tick: 1, t: 0.15, takerId: 'A', otherTouched: false }
+    const hit = { ...touch('A', 'block', 0.2), tick: s.tick, deliberate: false }
+    const ctx = { dt: 1 / 60, path: [], touches: [hit], evidence: [challenge({ t: 0.85, force: 1 })] }
+    const candidate = evaluateFouls(s, ctx)
+    assert.deepEqual(colors(candidate), ['yellow', 'red'])
+    const d = finalizeSanctions(s, decide(s, ctx, null, candidate), ctx)
+    assert.equal(d.reason, 'secondTouch')
+    assert.deepEqual(colors(d), ['yellow'])
+    assert.equal(settlePeriodSanctions(s, null, ctx), null)
   })

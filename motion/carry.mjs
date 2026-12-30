@@ -124,7 +124,7 @@ export function createCarry(THREE, legs) {
       p.pos.z - sin(yaw)*x + cos(yaw)*z)
     free.pose(target,yaw-free.sign*.44,0,catchWeight)
   }
-  function prepare(p, ball, yaw, forward, lateral, ahead, across, age, reset, dribble, kicking, accel, rearTouch) {
+  function prepare(p, ball, yaw, forward, lateral, ahead, across, age, reset, dribble, kicking, accel, rearTouch, heelTouch = false) {
     // When the runner is overtaking a short push, the next swing goes
     // inside the ball. Do not start it on the accepted contact tick.
     const stretch = dribble && ball.pos.y < .28 && !p.impact ?
@@ -186,16 +186,44 @@ export function createCarry(THREE, legs) {
       }
       return stretch
     }
+    const cushioning = heelTouch && !p.impact && age>1/60 && age<.4 &&
+      ball.pos.y<.2 && abs(across)<.085 && ahead<0 && hypot(forward,lateral)<.3
+    if (cushioning) {
+      // Do not settle the opposite sole into the heel lane.
+      const support = legs[Number(kicking.sign>0)]
+      const heading = support.anchor(target)
+      if (heading!==undefined && hypot(target.x-p.pos.x,target.z-p.pos.z)<support.reach*.5)
+        support.pose(target,heading,0,1)
+    }
     // When the ball runs beyond a heel cushion, step through in the
     // inside lane instead of blending back through the trailing ball.
     if (rearTouch && dribble && !p.impact && age>1/60 && age<.43 && ball.pos.y<.24) {
       const advance = smooth((age-.035)/.19)
-      const x = kicking.sign*(.106-.036*sin(PI*advance))
-      const z = clamp(ahead+.208,-.34,.206)
-      const rise = .051+.079*sin(PI*advance)
+      // Follow a slow central roll with the same heel. Retain clearance
+      // for half a frame of ball travel between player samples.
+      const central = heelTouch ? smooth((.5-hypot(forward,lateral))/.32)*smooth((.08-abs(across))/.035) : 0
+      const trap = central*smooth((-closing-.2)/.55)*smooth((2.6+closing)/.5)*smooth((age-.074)/.098)
+      const lane = kicking.sign*(.106-.036*sin(PI*advance))
+      const x = lane+(across-lane)*trap
+      const z = clamp(ahead+.208+.022*central-(.052+closing/120)*trap,-.34,.206)
+      const rise = (.051+.079*sin(PI*advance))*(1-trap)+.032*trap
       target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,kicking.sole+rise,
         p.pos.z - sin(yaw)*x + cos(yaw)*z)
-      kicking.pose(target,yaw,0,smooth(age/.046)*(1-smooth((age-.296)/.129)))
+      kicking.pose(target,yaw+kicking.sign*.27*trap,0,smooth(age/.046)*(1-smooth((age-.296)/.129)))
+      // If the slow roll is drifting out of the central lane, put the
+      // receiving foot down before freeing the opposite heel.
+      if (cushioning && closing<-.20 && closing>-1 && ahead<-.25 &&
+          -kicking.sign*(across+cross*clamp(.17-age,0,.10))>.05) {
+        const x = kicking.sign*.125, z = ahead+.30
+        target.set(p.pos.x+cos(yaw)*x+sin(yaw)*z,kicking.sole,p.pos.z-sin(yaw)*x+cos(yaw)*z)
+        kicking.pose(target,yaw,0,smooth((age-.04)/.065))
+        if (kicking.loaded) {
+          const other = legs[Number(kicking.sign>0)]
+          const back = ahead+.19
+          target.set(p.pos.x-cos(yaw)*x+sin(yaw)*back,other.sole+.055,p.pos.z+sin(yaw)*x+cos(yaw)*back)
+          other.pose(target,yaw+other.sign*.27,0,smooth((age-.105)/.07))
+        }
+      }
       return 0
     }
     // On a rear cushion the ball advances past the instep. Follow it
@@ -208,6 +236,17 @@ export function createCarry(THREE, legs) {
     const wrap = weight && dribble && side===kicking.sign && forward>.8 && !p.impact ?
       smooth((ahead+.25)/.15)*smooth((.05-ahead)/.12)*smooth((abs(across)-.21)/.14)*
       smooth((age-.085)/.075)*smooth((.245-age)/.07) : 0
+    // When the ball stops behind the ankle, step out beside it and
+    // accept weight before the support leg releases into idle.
+    if (cushioning && ahead>-.40 && hypot(ball.vel.x,ball.vel.z)<.3) {
+      const t = smooth((age-1/60)/.105)
+      const x = across+(kicking.sign*.122-across)*t
+      const z = (ahead+.210)*(1-t)+.029*sin(PI*t)+Math.max(0,ahead+.18)*t
+      target.set(p.pos.x + cos(yaw)*x + sin(yaw)*z,kicking.sole+.037*(1-t)+.058*sin(PI*t),
+        p.pos.z - sin(yaw)*x + cos(yaw)*z)
+      kicking.pose(target,yaw+kicking.sign*(.27-.185*t),0,smooth((age-1/60)/.029)*(1-smooth((age-.34)/.06)))
+      return 0
+    }
     if (tuck) {
       const leg = kicking
       const x = across*.58, z = ahead + .20 - .017*smooth((age-.08)/.09)

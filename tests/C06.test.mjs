@@ -2722,3 +2722,105 @@ for (const [label,weather,start,caught,release,seat,draw,poseTick,ballTick] of [
     assert.ok(views.every(v=>v.seen))
   })
 }
+
+test('a pass crossing behind a stationary receiver loads the stride foot and leaves room to settle', async () => {
+  const {planTouches,updatePossession} = await import('../dribble/index.mjs')
+  const {stepBall} = await import('../ball/index.mjs')
+  const {bootGeometry} = await import('../sim-qa/boot-contacts.mjs')
+  const {soleProbe,stances} = await import('../sim-qa/stance.mjs')
+  for (const [id,yaw,speed,stride,lateral,offset,distance,feet] of /** @type {const} */ ([
+    ['CBA-osk',.72,10.4,.28,-.66,-.023,3.12,'LL'],
+    ['VGR-ven',-1.6,12.1,.78,.66,.023,3.12,'RR'],
+    ['CBA-orl',Math.PI/2,9,.28,-.66,-.023,3.12,'LL'],
+    ['VGR-ven',0,8.6,.61,-.72,-.049,2.55,'LR']
+  ])) {
+    const s = samples().live
+    const p = s.players.find(q=>q.id===id)
+    if (!p) throw Error('missing receiver '+id)
+    /** @param {number} x @param {number} z */
+    const world = (x,z)=>({x:x*Math.cos(yaw)+z*Math.sin(yaw),z:z*Math.cos(yaw)-x*Math.sin(yaw)})
+    Object.assign(s,{players:[p],tick:0,selected:[null,null],possession:null,lastTouch:null,events:[]})
+    s.selected[p.team] = p.id
+    Object.assign(p,{pos:world(0,0),vel:world(0,0),facing:world(0,1),balance:.92,
+      stride,recovery:0})
+    // Cross the midline just before arrival. Let the real planner and
+    // physics decide the foot, contact time and subsequent slowing roll.
+    const start = offset-lateral*(distance-.48)/speed
+    s.ball = {pos:{...world(start,-distance),y:.11},vel:{...world(lateral,speed),y:0},spin:{x:0,y:0,z:0}}
+    const frames = [structuredClone(s)]
+    const hits = []
+    for (let i=0;i<54;i++) {
+      /** @type {import('../contracts/index.mjs').Context} */
+      const ctx = {tick:++s.tick,dt:DT,clubs,commands:{},contacts:[],touches:[],evidence:[],path:[],
+        prevBall:{...s.ball.pos},rng:()=>.5,emit:(type,data)=>({id:'heel-'+s.tick,type,tick:s.tick,...data})}
+      movePlayer(p,undefined,ctx)
+      planTouches(s,ctx)
+      stepBall(s,ctx)
+      updatePossession(s,ctx)
+      if (s.lastTouch?.tick===s.tick) hits.push(s.lastTouch)
+      frames.push(structuredClone(s))
+    }
+    assert.equal(hits.slice(0,2).map(h=>h.foot).join(''),feet)
+    const transfer = feet[0]!==feet[1]
+    for (const [hz,phase,replay] of [[60,0,false],[120,0,false],[30,0,false],[30,1,true],[60,0,true]]) {
+      const model = modelFor(p)
+      const levels = []
+      for (const mesh of surfaces(model.root)) {
+        const boots = ['left','right'].map(side=>bootGeometry(mesh,side))
+        /** @type {(ReturnType<ReturnType<typeof soleProbe>> & {tick:number})[][]} */
+        const samples = [[],[]]
+        levels.push({boots,probes:boots.map(boot=>soleProbe(mesh,boot)),samples})
+      }
+      const label = [id,feet,hz,phase,replay].join('/')
+      /** @type {ReturnType<typeof vector>[]} */
+      let prior = []
+      let gap=0, step=0, inside=0, span=Infinity, seen=0
+      for (const state of frames) {
+        if (hz===30 && state.tick%2!==phase) continue
+        const hit = state.lastTouch
+        if (hit?.tick===state.tick && hit.tick<=hits[1].tick) {
+          model.draw(state,hz,{replay,tickFraction:hit.t},state.players[0])
+          seen++
+          for (const {boots} of levels) {
+            const boot = boots[Number(hit.foot==='R')]
+            boot.draw()
+            gap = Math.max(gap,Math.abs(boot.distanceTo(hit.pos)-.11),boot.distanceTo(hit.contactPoint))
+          }
+        }
+        model.draw(state,hz,{replay,tickFraction:1},state.players[0])
+        const ankles = ['leftFoot','rightFoot'].map(k=>model.joints[k].getWorldPosition(vector()))
+        for (let k=0;k<prior.length;k++) step=Math.max(step,ankles[k].distanceTo(prior[k]))
+        prior=ankles
+        for (const {boots,probes,samples} of levels) {
+          for (const boot of boots) {
+            boot.draw()
+            inside=Math.max(inside,.11-boot.distanceTo(state.ball.pos))
+          }
+          if (state.tick>=hits[0].tick-2 && state.tick<=hits[1].tick) {
+            probes.forEach((probe,k)=>samples[k].push({...probe(),tick:state.tick}))
+            /** @param {{x:number,z:number}} v */
+            const lateral = v=>v.x*Math.cos(yaw)-v.z*Math.sin(yaw)
+            span = Math.min(span,Math.min(...boots[0].points().map(lateral))-
+              Math.max(...boots[1].points().map(lateral)))
+          }
+        }
+      }
+      model.dispose()
+      assert.equal(seen,hits.slice(0,2).filter(h=>hz!==30||h.tick%2===phase).length)
+      assert.ok(gap<.01 && inside<.01 && span>0 && step<(hz===30 ? .30 : .20),
+        JSON.stringify({label,gap,inside,span,step}))
+      for (const {samples} of levels) {
+        const loads = samples.map(sequence=>stances(sequence))
+        for (const support of loads)
+          assert.ok((support.vertices.max??0)<20,label+' loaded slip')
+        const count = samples[0].length
+        if (transfer) {
+          assert.ok(loads.every(load=>load.loadedSamples>=2),label+' weight transfer')
+          assert.ok(samples[0].every((q,i)=>Math.min(q.minMm,samples[1][i].minMm)<5),label+' support')
+        } else {
+          assert.ok(loads[Number(feet[0]==='L')].loadedSamples>=count-1,label+' support')
+        }
+      }
+    }
+  }
+})

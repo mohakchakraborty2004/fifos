@@ -18,7 +18,7 @@ import { clamp, createLeg, smooth, wrap } from './legs.mjs'
  * @typedef {import('../contracts/index.mjs').V3} V3
  * @typedef {import('./throw.mjs').ContactTiming & {
  *   named:boolean, exchange:boolean, skip:number, power:number, braced:boolean,
- *   extended:boolean, missed:boolean, rear:boolean, slidePlant:boolean,
+ *   extended:boolean, missed:boolean, rear:boolean, heel:boolean, slidePlant:boolean,
  *   cycle:number, previousCycle?:number, landingYaw:number, oldYaw?:number,
  *   transfer:boolean, running:boolean, foot:boolean, side:number, stumble?:number
  * }} MotionContact
@@ -170,11 +170,17 @@ function createSolver(THREE, { root, joints }) {
         skip = clamp((.24+d)*speed/cross,0,.32)
       }
     }
+    // A heel cushion can finish with the ball stopped between the feet.
+    // Open the toe on the confirmed side so the knee stays outside the plant.
+    const heel = kind==='dribble' && named===kicking && speed<.6 && fore<0 &&
+      ((fore<-.35 && Math.abs(side)<.05) ||
+       (contact?.heel===true && event.tick-contact.tick<24 && Math.abs(side)<.085))
+    if (heel) kickYaw = yaw + kicking.sign*.27
     boot.place(kicking,point,event.contactPoint,kickYaw)
     const power = shots.has(kind) ? 1 : passes.has(kind) || kind === 'kick' ? .74 :
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     activeContact = {
-      named:!!named, exchange, skip, tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
+      named:!!named, heel, exchange, skip, tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
       extended:named===kicking && Math.abs(side)>.71 && fore<0, missed:event.outcome === 'miss', rear:fore < -.4 && Math.abs(side)<.26,
       slidePlant:kind==='slide' && planted!==undefined,
       cycle:clamp(.51*speed-1.24,1.8,3.8), previousCycle:contact?.cycle,
@@ -524,7 +530,7 @@ function createSolver(THREE, { root, joints }) {
       }
     }
     let stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
-      preparing ? age : 0,reset,dribble,kicking,accel,contact?.rear)
+      preparing ? age : 0,reset,dribble,kicking,accel,contact?.rear,contact?.heel)
     // A heel trap sets the other boot from the actual collision. The
     // displayed ball can already be several centimetres past this point.
     const impact = dribble && contact.tick===s.tick && event?.contactPoint
@@ -534,7 +540,7 @@ function createSolver(THREE, { root, joints }) {
       age,reset,dribble,kicking)
     carry.circle(p,s.ball,yaw,front,across,s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
       s.ball.vel.x*sin(yaw)+s.ball.vel.z*cos(yaw)-forward,age,reset,dribble,kicking)
-    reach.approach(p,s,yaw,front,across,spin,speed,contact,age,reset)
+    reach.approach(p,s,yaw,front,across,spin,speed,contact,age,reset,dt)
     const moving = !keeper && !hands && !header && !throwing && !p.impact
     if (moving) gait.sample(p,s,yaw,cadence,dt,reset,activity,forward,lateral,turn,brake,range,age,contact)
     carry.backstep(p,s.ball,yaw,forward,lateral,front,across,age,reset || !moving,contact)
@@ -619,7 +625,8 @@ function createSolver(THREE, { root, joints }) {
       const limit = releasingPlant ? 8 : regain>.22 && regain<.48 && age>.32 ? 4.5 : recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact?.exchange)) ||
         (contact?.running && age<.57) ? 15 : firstStep ? 3.4 :
         pivot.stance>.018 && speed<5.4 && !strike ? (speed<3.6 ? 5.7 : 9.6) : 0
-      const replant = moving && dribble && ((gait.marking>.85 && age>.065) ||
+      const replant = moving && dribble && ((contact.heel && age>.07 && leg.target.y<leg.sole+.006) ||
+        (gait.marking>.85 && age>.065) ||
         (contact.named && (carry.planted===leg || (speed>3 && age>.04 &&
           (age<.11 || leg.target.y-leg.sole<.009)))))
       const swing = strike && kicking===leg && age<(contact?.extended ? .20 : .29) && !replant

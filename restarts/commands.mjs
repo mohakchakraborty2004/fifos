@@ -1,3 +1,4 @@
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { pitch } from '../pitch/index.mjs'
 import { available, clamp, distance } from './placement.mjs'
 
@@ -26,10 +27,24 @@ function direction(r,cmd,sign) {
   return {x:x/length,z:z/length}
 }
 
+/**
+ * Resolve the current keeper again before movement. A receiver can take
+ * over in goal while a run is pending, including across a restore.
+ * @param {import('./index.mjs').State} s
+ * @param {import('./index.mjs').PendingRestart} r
+ * @returns {(p: import('../contracts/index.mjs').Player) => boolean}
+ */
+function receiverFilter(s,r) {
+  const keeperId = effectiveKeeper(s,r.team)?.id
+  return p => p.team === r.team && p.id !== r.takerId && p.position !== 'GK' &&
+    p.id !== keeperId && available(s,p)
+}
+
 function startRun(s,r,aim) {
+  const eligible = receiverFilter(s,r)
   let best = Infinity
   for (const p of s.players) {
-    if (!available(s,p) || p.id === r.takerId || p.team !== r.team || p.position === 'GK') continue
+    if (!eligible(p)) continue
     const d = distance(p.pos,r.pos) || 1
     const alignment = ((p.pos.x-r.pos.x)*aim.x+(p.pos.z-r.pos.z)*aim.z)/d
     const cost = d-20*alignment
@@ -45,7 +60,8 @@ function startRun(s,r,aim) {
 export function receiverRun(s,r,ctx) {
   if (!r.run) return
   const {playerId,aim,until} = r.run
-  if (s.tick >= until || !s.players.some(p => p.id === playerId && available(s,p))) {
+  const eligible = receiverFilter(s,r)
+  if (s.tick >= until || !s.players.some(p => p.id === playerId && eligible(p))) {
     delete r.run
     return
   }

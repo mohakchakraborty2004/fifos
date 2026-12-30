@@ -291,3 +291,167 @@ test('unlock is lazy, handles unsupported browsers, and volume and disposal affe
   sound.update(snapshot(event(3, 'goal')), 0)
   assert.equal(context.starts.length, 2)
 })
+
+// Seed 42, confirmed right-foot pass. Only the live view's timing is variable.
+const split = { playerId: 'CBA-osk', tick: 960, t: 0.2939966751800226 }
+function passFrame(tick = 960, marker = split) {
+  const pos = { x: 2.41839, y: 0.11, z: 0.4874 }
+  const lastTouch = tick < marker.tick ? null : {
+    ...marker, pos, team: 0, foot: 'R', kind: 'pass', deliberate: true, save: false
+  }
+  return {
+    ...snapshot(), tick, period: 1, selected: ['CBA-sul', 'VGR-ves'], lastTouch,
+    ball: { pos, vel: { x: -6, y: 0, z: 7.74 } },
+    events: lastTouch ? [event(marker.tick, 'kick', lastTouch)] : []
+  }
+}
+
+async function liveSound(t) {
+  const contexts = installAudio(t)
+  const sound = createSound()
+  t.after(sound.dispose)
+  await sound.unlock()
+  const [ctx] = contexts
+  t.mock.method(performance, 'now', () => ctx.currentTime * 1000)
+  const at = ms => { ctx.currentTime = ms / 1000 }
+  at(0)
+  const confirm = (state, mode = 'online') => sound.update(state, 1, mode)
+  confirm(passFrame(957), 'restore')
+  assert.ok(ctx.starts[0].loop)
+  at(50)
+  return { sound, confirm, at, effects: () => ctx.starts.slice(1) }
+}
+
+test('paired 120 Hz pass waits through repeated draws and confirmed retries until the crossing', async t => {
+  const { sound, confirm, at, effects } = await liveSound(t)
+  const state = passFrame()
+  const before = structuredClone(state)
+  const timing = { splitTouch: { ...split }, ballTick: 951 }
+  confirm(state)
+  confirm(structuredClone(state))
+  sound.present(passFrame(957), {})
+  sound.present(state, timing)
+  sound.present(state, timing)
+  assert.deepEqual(state, before)
+  const newer = passFrame(966)
+  at(150)
+  confirm(newer)
+  sound.present(state, {}) // Older sampled tick must not release on marker loss.
+  timing.ballTick = 959.0
+  sound.present(newer, timing)
+  assert.deepEqual(effects(), [])
+  sound.setVolume(0.35)
+  at(192)
+  timing.ballTick = 959.5
+  sound.present(newer, timing)
+  sound.present(newer, timing)
+  confirm(structuredClone(newer))
+  assert.equal(effects().length, 1)
+  const [kick] = effects()
+  assert.equal(kick.when, 0.192)
+  assert.equal(kick.output.pan.value, state.lastTouch.pos.x / 62)
+  assert.equal(kick.output.output.output.gain.value, 0.35)
+})
+
+test('legacy/offline, selected on either endpoint, and airborne kicks stay immediate', async t => {
+  const { sound, confirm, effects } = await liveSound(t)
+  for (const kind of ['offline', 'selected', 'handoff', 'air']) {
+    const prev = passFrame(957)
+    const s = passFrame()
+    s.events[0].id += kind
+    if (kind === 'selected') prev.selected[0] = s.selected[0] = split.playerId
+    if (kind === 'handoff') prev.selected[0] = split.playerId
+    if (kind === 'air') s.ball.vel.y = 1
+    confirm(prev)
+    if (kind === 'offline') sound.update(s, 1)
+    else confirm(s)
+    sound.present(s, { splitTouch: split, ballTick: 951 })
+  }
+  assert.deepEqual(effects().map(s => s.when), [0.05, 0.05, 0.05, 0.05])
+})
+
+for (const kind of ['unsplit', 'selection cut', 'sparse draw']) {
+  test(kind + ' releases once on the first applicable draw', async t => {
+    const { sound, confirm, at, effects } = await liveSound(t)
+    confirm(passFrame())
+    const timing = { splitTouch: split, ballTick: 951 }
+    const next = passFrame(963)
+    if (kind === 'selection cut') {
+      sound.present(passFrame(), timing)
+      next.selected[0] = split.playerId
+    }
+    confirm(next)
+    if (kind === 'sparse draw') timing.ballTick = 962
+    else delete timing.splitTouch
+    assert.deepEqual(effects(), [])
+    at(90)
+    sound.present(next, timing)
+    sound.present(next, timing)
+    assert.deepEqual(effects().map(s => s.when), [0.09])
+  })
+}
+
+for (const kind of ['pause/replay', 'reconnect', 'missing draws', 'different marker', 'new touch']) {
+  test(kind + ' cancels the pass without rearming its ID', async t => {
+    const { sound, confirm, at, effects } = await liveSound(t)
+    const s = passFrame()
+    confirm(s)
+    if (kind !== 'missing draws') sound.present(s, { splitTouch: split, ballTick: 951 })
+    if (kind === 'pause/replay') sound.present()
+    if (kind === 'reconnect') {
+      const restored = passFrame()
+      restored.events[0].id += '-unseen'
+      confirm(restored, 'restore')
+      confirm(restored)
+    }
+    if (kind === 'different marker') {
+      sound.present(s, { splitTouch: { ...split, t: 0.6 }, ballTick: 960 })
+    }
+    if (kind === 'new touch') {
+      const next = passFrame(963)
+      next.lastTouch = { ...next.lastTouch, tick: 963, kind: 'tackle' }
+      confirm(next)
+    }
+    at(kind === 'missing draws' ? 301 : 100)
+    confirm(s)
+    sound.present(s, { splitTouch: split, ballTick: 960 })
+    sound.present(s, {})
+    assert.deepEqual(effects(), [])
+  })
+}
+
+test('rapid second pass replaces a held impact without delaying the whistle or crowd', async t => {
+  const { sound, confirm, at, effects } = await liveSound(t)
+  const s = passFrame()
+  s.lastTouch.pos.x = 40
+  s.events.push(event(42, 'whistle', { tick: 960 }))
+  confirm(s)
+  assert.equal(effects().length, 2)
+  const [rise, whistle] = effects()
+  assert.ok(rise.when > 0.05 && rise.when < 0.28)
+  assert.equal(whistle.when, 0.05)
+  const second = { ...split, tick: 963, t: 0.2 }
+  const next = passFrame(963, second)
+  at(80)
+  confirm(next)
+  sound.present(next, { splitTouch: second, ballTick: 961 })
+  assert.equal(effects().length, 2)
+  at(100)
+  sound.present(next, { splitTouch: second, ballTick: 962.2 })
+  confirm(s)
+  sound.present(s, {})
+  assert.equal(effects().length, 3)
+  assert.equal(effects()[2].when, 0.1)
+  assert.equal(effects()[2].output.pan.value, next.lastTouch.pos.x / 62)
+})
+
+test('late pass history consumes the kick ID and keeps its crowd response on confirmation', async t => {
+  const { sound, confirm, effects } = await liveSound(t)
+  const late = passFrame(966)
+  late.lastTouch.pos.x = 40
+  confirm(late)
+  confirm(passFrame())
+  sound.present(late, {})
+  assert.equal(effects().length, 1)
+  assert.ok(effects()[0].when > 0.05 && effects()[0].when < 0.28)
+})

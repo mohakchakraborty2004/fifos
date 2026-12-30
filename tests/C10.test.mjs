@@ -1248,6 +1248,89 @@ test('beneficiary goals and an earlier confirmed header preserve the goal and on
   }
 })
 
+test('confirmed dribbles before, at and after expiry respect loose and retained possession',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { launch, place, xy, xyz } = await import('../sim-qa/support.mjs')
+    const { planTouches, updatePossession } = await import('../dribble/index.mjs')
+    const make = await matchFactory(42)
+    for (const team of [0, 1]) for (const entering of [null, team]) {
+      for (const by of [team, 1 - team]) for (const [x, time] of [
+        [0.7695, 0.39], [0.77, 0.4], [0.7705, 0.41], [0.78, 0.6], [0.81, null]
+      ]) {
+        const { s, runner, marker, context, adjudicate, stepBall } = make()
+        const players = [runner, marker]
+        const offender = players[1 - team]
+        s.possession = team
+        const first = context()
+        first.evidence.push(challenge({ playerId: offender.id, team: offender.team,
+          victimId: players[team].id, t: 0.4, pos: point(11, 3), reckless: true }))
+        assert.equal(adjudicate(first).type, 'advantage')
+        s.possession = entering
+        while (s.tick < 120) assert.equal(adjudicate(context()), null)
+
+        place(players[by], x, 0).facing = xy(-1)
+        launch(s, xyz(0, 0.11), xyz(3))
+        const ctx = context()
+        ctx.prevPossession = s.possession
+        planTouches(s, ctx)
+        stepBall(s, ctx)
+        updatePossession(s, ctx)
+        if (time === null) assert.equal(ctx.touches.length, 0)
+        else {
+          assert.equal(ctx.touches[0].kind, 'dribble')
+          assert.ok(Math.abs(ctx.touches[0].t - time) < 1e-12)
+          assert.equal(s.possession, by)
+        }
+        const d = adjudicate(ctx)
+        const recall = time === null || (time <= 0.4 ? by !== team : entering === null)
+        if (recall) {
+          assert.equal(d?.reason, 'advantage recalled', JSON.stringify({ team, entering, by, time }))
+          assert.ok(Math.abs(d.t - (time === 0.39 ? time : 0.4)) < 1e-12)
+          assert.equal(d.offenceTick, 1)
+          assert.deepEqual(s.restart, { kind: 'direct', team, pos: point(11, 3) })
+        } else {
+          assert.equal(d, null)
+          assert.equal(s.phase, 'live')
+        }
+        assert.equal(s.advantage, null)
+        assert.equal(s.stats[offender.team].fouls, 1)
+        assert.equal(offender.yellow, Number(recall))
+        assert.equal(s.events.filter(e => e.type === 'whistle').length, Number(recall))
+        assert.deepEqual(s.score, [0, 0])
+      }
+    }
+  })
+
+test('a late takeover cannot move the expiry whistle past a crossing or another foul',
+  requires('referee/index.mjs'), async () => {
+    const { decide } = await import('../referee/index.mjs')
+    for (const z of [0, 6]) for (const deadline of [0.4, 0.55]) {
+      const s = match({ possession: 0 })
+      tick(s, [challenge({ reckless: true, t: deadline, pos: point(11, 3) })])
+      s.tick += 120
+      s.possession = 1
+      s.lastTouch = { ...touch('B', 'dribble', 0.6), tick: s.tick }
+      const ctx = { dt: 1 / 60, prevPossession: null, touches: [s.lastTouch],
+        prevLastTouch: touch('B', 'block'), prevBall: ball(52.5, z),
+        path: [{ t: 0, pos: ball(52.5, z) }, { t: 1, pos: ball(52.72, z) }],
+        evidence: [challenge({ t: 0.8, dangerous: true })] }
+      const foul = evaluateFouls(s, ctx)
+      const d = finalizeSanctions(s, decide(s, ctx, null, foul), ctx)
+      if (deadline < 0.5) {
+        assert.equal(d.reason, 'advantage recalled')
+        assert.equal(d.t, deadline)
+        assert.deepEqual(d.restart, { kind: 'direct', team: 0, pos: point(11, 3) })
+      } else {
+        assert.equal(d.t, 0.5)
+        assert.equal(d.team, 0)
+        assert.equal(d.restart.kind, z ? 'corner' : 'kickoff')
+      }
+      assert.deepEqual(d.cards, [{ playerId: 'B', color: 'yellow', reason: 'reckless challenge' }])
+      assert.equal(settlePeriodSanctions(s, null, ctx), null)
+    }
+  })
+
 test('only a shot at or before loose-ball expiry can prevent recall on tick 121',
   requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
     const { matchFactory } = await import('../sim-qa/match.mjs')

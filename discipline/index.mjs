@@ -7,7 +7,7 @@ import { handling, restartDelay } from './handling.mjs'
  * @typedef {Decision & {t:number, cards:Card[], offenceReason?:string, offenceTick?:number}} Call
  * @typedef {{decision:Call, delayed?:Card|null, clearChance?:boolean, advantage?:boolean}} Foul
  * @typedef {{team:Team, playerId?:string, tick:number, t:number, decision:Call, delayed:Card|null, shot:boolean}} Pending
- * @typedef {Context & {advantageAtStart?:{pending:Pending, cards:Card[]}}} FoulContext
+ * @typedef {Context & {prevPossession?:Team|null, advantageAtStart?:{pending:Pending, cards:Card[]}}} FoulContext
  * @typedef {object} Memory
  * @property {Card[]} cards
  * @property {{t:number,cards:Card[]}} [submitted] Deferred cards carried by a candidate until arbitration
@@ -223,22 +223,28 @@ export function evaluateFouls(state, ctx) {
   delete ctx.advantageAtStart
   if (pending) {
     const expiresAt = WINDOW_SECONDS / ctx.dt - (s.tick - pending.tick) + pending.t
+    const cutoff = expiresAt + 1e-12
     const shot = touches.some(t => t.team === pending.team && SHOTS.has(t.kind) &&
-      t.t <= expiresAt && (!foul || t.t < foul.decision.t))
+      t.t <= cutoff && (!foul || t.t < foul.decision.t))
     const expired = expiresAt <= 1
-    // Control reported at tick end can come from a touch after the crossing
-    // or even after the window closed. An existing loss still starts at t=0.
+    // A touch after the whistle cannot establish or take away control at
+    // expiry. An explicit null means the ball entered the tick loose.
     const last = touches.at(-1)
-    const takeover = last?.team === s.possession ? last.t : 0
-    const lost = s.possession === null ? expired
-      : s.possession !== pending.team && takeover <= expiresAt
+    let possession = s.possession
+    let takeover = last?.team === possession ? last.t : 0
+    if (last && last.t > cutoff && ctx.prevPossession !== undefined) {
+      possession = ctx.prevPossession
+      takeover = 0
+    }
+    const lost = possession === null ? expired
+      : possession !== pending.team && takeover <= cutoff
     // A crossing can precede this tick's shot, foul or expiry. Keep the prior
     // call and queued sanctions only while C11 orders those events.
     if (foul || expired || (!pending.shot && (shot || lost))) {
       ctx.advantageAtStart = { pending: { ...pending }, cards: m.cards.slice() }
     }
     pending.shot ||= shot
-    const lossT = s.possession === null ? Math.max(0, expiresAt) : takeover
+    const lossT = Math.max(0, possession === null ? expiresAt : Math.min(takeover, expiresAt))
     // A second foul against the beneficiary takes priority at or before the loss.
     const fouledAgain = foul?.decision.team === pending.team && foul.decision.t <= lossT
     if (!pending.shot && lost && !fouledAgain) {

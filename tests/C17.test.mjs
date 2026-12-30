@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { createMatch, stepMatch, substitute } from '../match/index.mjs'
 import { clubs } from '../roster/index.mjs'
 import { applyLineups, applyTactics } from '../lineup/index.mjs'
@@ -229,14 +230,78 @@ test('late exits remain unselectable and client-supplied exceptions cannot force
   assert.equal(s.personnel[1].waiting.length, 0)
 })
 
-test('a dismissed keeper cannot be replaced directly, an outfielder may make way', () => {
+const seats = /** @type {const} */ ([0, 1])
+
+/** @param {0|1} seat */
+function dismissedKeeper(seat) {
   const { s, ctx, stop } = match()
-  s.players[0].red = true
+  const keeper = effectiveKeeper(s, seat)
+  if (!keeper) throw new Error('Missing starting goalkeeper')
+  keeper.red = true
   stop()
-  const keeper = home.bench[0]
-  denied(s, 0, message({ outId: home.xi[0], inId: keeper }), ctx)
-  assert.ok(applyTactics(s, 0, message({ outId: home.xi[1], inId: keeper }), ctx).ok)
-  assert.equal(s.players.filter(p => p.team === 0 && !p.red).length, 10)
+  /** @param {string} outId @param {string} inId */
+  function change(outId, inId, seq = 1) {
+    return applyTactics(s, seat, { v: 1, type: 'tactics', matchId: s.matchId, outId, inId, seq }, {
+      ...ctx, tick: s.tick, rng: () => 0, prevBall: s.ball.pos, commands: {}, contacts: [], touches: [], evidence: [], path: []
+    })
+  }
+  return { s, ctx, change }
+}
+
+test('outfield changes retain the stand-in until a reserve keeper enters for another player', () => {
+  for (const seat of seats) {
+    const { s, ctx, change } = dismissedKeeper(seat)
+    const { xi, bench } = clubs[seat]
+    const keeper = () => effectiveKeeper(s, seat)?.id
+    assert.equal(keeper(), xi[1])
+    // CBA-sul to CBA-fel and VGR-rak to VGR-dun.
+    assert.deepEqual(change(xi[3], bench[2], 1), { ok: true })
+    assert.equal(keeper(), xi[1])
+    denied(s, seat, message({ outId: xi[4], inId: xi[3], seq: 2 }), ctx)
+    assert.deepEqual(change(xi[4], bench[0], 2), { ok: true })
+    assert.equal(keeper(), bench[0])
+    denied(s, seat, message({ outId: xi[1], inId: bench[1], seq: 3 }), ctx)
+    denied(s, seat, message({ outId: bench[0], inId: bench[3], seq: 3 }), ctx)
+    assert.deepEqual(change(xi[1], bench[3], 3), { ok: true })
+    assert.equal(keeper(), bench[0])
+    assert.equal(s.players.filter(p => p.team === seat && !p.red).length, 10)
+    assert.equal(s.personnel[seat].used, 3)
+    assert.equal(s.personnel[seat].opportunities, 1)
+  }
+})
+
+test('a dismissed keeper stays off and the stand-in can leave for a reserve keeper', () => {
+  for (const seat of seats) {
+    const { s, ctx, change } = dismissedKeeper(seat)
+    const { xi, bench } = clubs[seat]
+    denied(s, seat, message({ outId: xi[0], inId: bench[0] }), ctx)
+    denied(s, seat, message({ outId: xi[1], inId: bench[2] }), ctx)
+    assert.ok(change(xi[1], bench[0]).ok)
+    assert.equal(effectiveKeeper(s, seat)?.id, bench[0])
+    assert.equal(s.players.filter(p => p.team === seat && !p.red).length, 10)
+  }
+})
+
+test('an earlier injured slot cannot silently displace the acting keeper', () => {
+  const { s, ctx, change } = dismissedKeeper(0)
+  s.personnel[0].injuries.push({ playerId: home.xi[1], clearedTick: null })
+  assert.equal(effectiveKeeper(s, 0)?.id, home.xi[2])
+  denied(s, 0, swap(home), ctx)
+  assert.ok(change(home.xi[3], home.bench[2]).ok)
+  assert.equal(effectiveKeeper(s, 0)?.id, home.xi[2])
+})
+
+test('a pending keeper reserves the only keeper slot and B12 still enforces the limit', () => {
+  const { s, ctx, change } = dismissedKeeper(0)
+  Object.assign(ctx, { substitutionSignal: { tick: s.tick } })
+  s.tick += 601
+  const { xi, bench } = home
+  assert.ok(change(xi[4], bench[0]).ok)
+  assert.equal(s.personnel[0].waiting[0].player.id, bench[0])
+  assert.equal(effectiveKeeper(s, 0)?.id, xi[1])
+  denied(s, 0, message({ outId: xi[3], inId: bench[1], seq: 2 }), ctx)
+  s.competition.subs = 1
+  assert.equal(change(xi[3], bench[2], 2).reason, 'subLimit')
 })
 
 test('a lobby reserve starts for free and the original starter can enter after a goal', () => {
@@ -262,7 +327,8 @@ test('a lobby reserve starts for free and the original starter can enter after a
   assert.equal(s.selected[0], home.xi[1])
 })
 
-test('editor.isOpen follows native dismissal, submission and teardown without moving focus', async t => {
+/** @param {test.TestContext} t @returns {Promise<import('playwright').Page|undefined>} */
+async function editorPage(t) {
   const playwright = await import('playwright').catch(error => {
     if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
   })
@@ -281,6 +347,71 @@ test('editor.isOpen follows native dismissal, submission and teardown without mo
     return route.fulfill({ contentType: 'text/javascript', path: fileURLToPath(new URL('..' + path, import.meta.url)) })
   })
   await page.goto('http://localhost/')
+  return page
+}
+
+test('the editor allows an outfield swap and a reserve keeper after a dismissal on either side', /** @param {test.TestContext} t */ async t => {
+  const page = await editorPage(t)
+  if (!page) return
+  for (const seat of seats) {
+    const { s } = dismissedKeeper(seat)
+    const { xi, bench } = clubs[seat]
+    const ui = await page.evaluateHandle(async ({ s, clubs, seat }) => {
+      const { createLineup, applyTactics } = await import('../lineup/index.mjs')
+      const { substitute } = await import('../match/index.mjs')
+      const { effectiveKeeper } = await import('../contracts/keeper.mjs')
+      /** @param {object} msg */
+      function send(msg) {
+        const request = /** @type {Parameters<typeof applyTactics>[2]} */ (msg)
+        const result = applyTactics(s, seat, request, {
+          clubs, substitute, dt: 1 / 60, tick: s.tick, rng: () => 0, prevBall: s.ball.pos,
+          commands: {}, contacts: [], touches: [], evidence: [], path: [],
+          emit: (type, data) => ({ id: String(request.seq), tick: s.tick, type, ...data })
+        })
+        if (result.ok) editor.update(s)
+      }
+      const editor = createLineup({ root: document.body, clubs, seat, send })
+      editor.update(s)
+      editor.open()
+      return { editor, keeperId: () => effectiveKeeper(s, seat)?.id }
+    }, { s, clubs, seat })
+    /** @param {string} id */
+    const starter = id => page.locator(`.pitch [data-id="${id}"]`)
+    /** @param {string} id */
+    const reserve = id => page.locator(`.bench [data-id="${id}"]`)
+    const confirm = page.locator('#confirm')
+    assert.ok(await starter(xi[0]).isDisabled())
+    await starter(xi[1]).click()
+    await reserve(bench[0]).click()
+    assert.ok(await confirm.isEnabled())
+    await reserve(bench[2]).click()
+    assert.ok(await confirm.isDisabled())
+    await starter(xi[3]).click()
+    assert.ok(await confirm.isEnabled(), await page.locator('#hint').textContent())
+    await confirm.click()
+    assert.equal(await starter(bench[2]).count(), 1)
+    assert.equal(await ui.evaluate(view => view.keeperId()), xi[1])
+    await starter(xi[4]).click()
+    await reserve(bench[0]).click()
+    assert.ok(await confirm.isEnabled())
+    await confirm.click()
+    assert.equal(await ui.evaluate(view => view.keeperId()), bench[0])
+    await starter(xi[1]).click()
+    await reserve(bench[1]).click()
+    assert.ok(await confirm.isDisabled())
+    await reserve(bench[3]).click()
+    assert.ok(await confirm.isEnabled())
+    await confirm.click()
+    assert.equal(await starter(xi[1]).count(), 0)
+    assert.equal(await ui.evaluate(view => view.keeperId()), bench[0])
+    await ui.evaluate(view => view.editor.dispose())
+    await ui.dispose()
+  }
+})
+
+test('editor.isOpen follows native dismissal, submission and teardown without moving focus', async t => {
+  const page = await editorPage(t)
+  if (!page) return
   const { s } = match()
   s.phase = 'halftime'
   s.lifecycle.started = true

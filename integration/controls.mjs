@@ -1,5 +1,24 @@
 import {liveStrikePower} from '../strike/index.mjs'
 
+/**
+ * Project only the cursor at the drawn position. The HUD still supplies
+ * the authoritative player's head height and owns all match information.
+ * @param {import('../contracts/index.mjs').State} state
+ * @param {import('../contracts/index.mjs').State|null|undefined} sampled
+ * @param {Team} seat
+ * @param {(head:import('../contracts/index.mjs').V3)=>{x:number,y:number}|null} project
+ * @returns {typeof project}
+ */
+export function cursorProjector(state,sampled,seat,project) {
+  const id = state.selected[seat]
+  if (!id || !sampled || sampled.matchId !== state.matchId || sampled.tick !== state.tick ||
+      sampled.selected[seat] !== id) return project
+  const player = sampled.players.find(p => p.id === id && p.team === seat && !p.red)
+  if (!player) return project
+  const {x,z} = player.pos
+  return head => project({x,y:head.y,z})
+}
+
 /** HUD only. C04 and C12 still receive the original measured hold. */
 export function chargePower(state,seat,command) {
   if (command.edge !== 'hold' || !state.selected[seat]) return 0

@@ -1,8 +1,63 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {chargePower,createOnlineMeter,sameControl} from '../integration/controls.mjs'
+import {chargePower,createOnlineMeter,cursorProjector,sameControl} from '../integration/controls.mjs'
+import {createPractice} from '../integration/practice.mjs'
 import {create,step} from '../integration/simulation.mjs'
+import {createSync,encodeSnapshot} from '../sync/index.mjs'
 import {command,xy} from '../sim-qa/support.mjs'
+
+for (const seat of /** @type {const} */ ([0,1])) {
+  test('seat '+seat+' projects the selected head through a delayed movement ACK',()=>{
+    /** @type {import('../contracts/index.mjs').State} */
+    const state=createPractice().getState()
+    state.tick=240
+    const sign=state.attack[seat]
+    const id=state.selected[seat]
+    const actor=state.players.find(p=>p.id===id)
+    if (!actor) throw Error('Missing selected player')
+    actor.pos=xy(2.35*sign)
+    actor.vel=xy(-8.6*sign)
+    actor.facing=xy(-sign)
+    /** @param {import('../contracts/index.mjs').V3} point */
+    const project=({x,y,z})=>({x,y:y-z})
+    let ms=0
+    const sync=createSync({seat,now:()=>ms,send(){}})
+    assert.ok(sync.receive(encodeSnapshot(state,null,0,ms)))
+    for (let seq=1;seq<=11;seq++) {
+      ms=seq*1000/60
+      assert.ok(sync.input(command(state,seat,{seq,move:xy(-sign),sprint:true})))
+    }
+    const check=()=>{
+      const drawn=sync.sample()
+      const player=drawn?.players.find(p=>p.id===id)
+      if (!drawn || !player) throw Error('Missing draw')
+      const head=Object.freeze({...actor.pos,y:2.01})
+      const before=structuredClone(state)
+      assert.deepEqual(cursorProjector(state,drawn,seat,project)(head),project({...player.pos,y:head.y}))
+      assert.deepEqual(state,before)
+      return drawn
+    }
+    const sprint=check()
+    assert.ok(sprint.players.some(p=>p.id===id && Math.abs(p.pos.x-actor.pos.x)>1))
+    // ACK six samples. The next draw includes both correction and a turn.
+    const prior=structuredClone(state)
+    state.tick+=6
+    actor.pos.x-=.8*sign
+    assert.ok(sync.receive(encodeSnapshot(state,prior,6,ms)))
+    ms+=20
+    assert.ok(sync.input(command(state,seat,{seq:12,move:xy(0,1)})))
+    const turn=check()
+    // Missing, stale or mismatched draws retain the confirmed head.
+    const head={...actor.pos,y:2.01}
+    for (const frame of [null,sprint,{...turn,matchId:'other'},
+      {...turn,players:turn.players.filter(p=>p.id!==id)}]) {
+      assert.deepEqual(cursorProjector(state,frame,seat,project)(head),project(head))
+    }
+    state.selected[seat]=state.nextSelected[seat]
+    assert.deepEqual(cursorProjector(state,turn,seat,project)(head),project(head))
+    sync.dispose()
+  })
+}
 
 function kickoff() {
   const s = create({clubs:['CBA','VGR'],matchId:'charge',settings:{},seed:42})

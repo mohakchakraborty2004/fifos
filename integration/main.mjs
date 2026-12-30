@@ -1,5 +1,5 @@
 import { createRenderBudget, createLowBudget } from './render-budget.mjs'
-import { chargePower, createOnlineMeter, sameControl } from './controls.mjs'
+import { chargePower, createOnlineMeter, cursorProjector, sameControl } from './controls.mjs'
 import { receiveEvent } from './events.mjs'
 import { DT, RECONNECT_MS, WS_PATH } from '../contracts/index.mjs'
 import { createLoop } from '../runtime/index.mjs'
@@ -584,7 +584,8 @@ function render(force = false) {
   const summaryRoot = !local && latest.phase === 'fulltime'
     ? element('lobby').querySelector('[data-match-summary]') : undefined
   const status = opponentWarning(now)
-  hud.update(latest,{seat,status,ping:local ? undefined : ping,power,project:scene.project,
+  const project = cursorProjector(latest,sampled,seat,scene.project)
+  hud.update(latest,{seat,status,ping:local ? undefined : ping,power,project,
     throwActive:thrower !== null,replayActive,summaryRoot})
 }
 

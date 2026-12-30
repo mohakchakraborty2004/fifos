@@ -1,3 +1,4 @@
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { formations, shape, widths } from './shape.mjs'
 
 /** @typedef {import('../contracts/index.mjs').Club} Club */
@@ -5,7 +6,7 @@ import { formations, shape, widths } from './shape.mjs'
 /** @typedef {import('../contracts/index.mjs').Room} Room */
 /** @typedef {{formation:string, width:string}} Plan */
 /** @typedef {{ok:boolean, reason?:string}} Result */
-/** @typedef {import('../contracts/index.mjs').Context & {substitute?:(s:State, seat:0|1, outId:string, inId:string, ctx:object)=>Result}} TacticsContext */
+/** @typedef {import('../contracts/index.mjs').Context & {substitutionSignal?:{tick:number, exception?:'injury'|'safety'|'security'|'boundary'}}} TacticsContext */
 
 const reject = reason => ({ ok: false, reason })
 
@@ -94,10 +95,24 @@ export function canManage(s) {
   return ['stoppage', 'restart', 'goal', 'halftime', 'extra'].includes(s.phase)
 }
 
-/** A dismissed keeper leaves a vacancy. A reserve keeper can then replace an outfielder. */
-export function keeperMismatch(players, off, on) {
-  const hasKeeper = players.some(p => !p.red && p.position === 'GK')
-  return (off.position === 'GK' || !hasKeeper) !== (on.position === 'GK')
+/** @typedef {{id:string, position:string, red?:boolean}} Candidate */
+
+/**
+ * Waiting keepers reserve a squad slot but have no playing role until admitted.
+ * @param {Candidate[]} players
+ * @param {Candidate} off
+ * @param {Candidate} on
+ * @param {Candidate|undefined} keeper
+ */
+export function keeperMismatch(players, off, on, keeper) {
+  if (on.position === 'GK') {
+    return players.some(p => p.id !== off.id && !p.red && p.position === 'GK')
+  }
+  if (off.position === 'GK' || !keeper) return true
+  if (keeper.position === 'GK') return false
+  // B12 inserts at the outgoing slot. Only slots after the stand-in keep
+  // that player first in effectiveKeeper's eligible outfield order.
+  return players.findIndex(p => p.id === off.id) <= players.findIndex(p => p.id === keeper.id)
 }
 
 /**
@@ -127,11 +142,12 @@ export function applyTactics(s, seat, msg, ctx) {
   if ('inId' in msg || 'outId' in msg) {
     const off = players.find(p => p.id === msg.outId)
     const on = club.players.find(p => p.id === msg.inId)
+    const waiting = s.personnel?.[seat].waiting ?? []
     if ('formation' in msg || 'width' in msg || !off || off.red || !on ||
-        keeperMismatch([...players, ...(s.personnel?.[seat].waiting ?? []).map(c => c.player)], off, on) ||
+        keeperMismatch([...players, ...waiting.map(c => c.player)], off, on, effectiveKeeper(s, seat)) ||
         s.players.some(p => p.id === on.id)) return reject('invalid-pair')
     if (!ctx.substitute) return reject('substitution-unavailable')
-    const result = ctx.substitute(s, seat, msg.outId, msg.inId, ctx)
+    const result = ctx.substitute(s, seat, off.id, on.id, ctx)
     if (!result.ok) return result
   } else {
     if (!validPlan(msg) || players.length !== 11) return reject('invalid-plan')

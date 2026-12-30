@@ -220,12 +220,13 @@ export function advantageExpiry(state, ctx) {
 }
 
 /**
- * Reuse C03's control test at the sampled instant. Expose only the touching
- * player, rewound like C05, and no touches to commit to the dribble timer.
- * @param {State} s @param {Context} ctx @param {Touch} hit @param {BallSample} sample
+ * Reuse C03's control test at the sampled instant. Expose only the holder or
+ * last player to touch the ball, rewound like C05, with no timer updates.
+ * @param {State} s @param {Context} ctx @param {Touch|null} hit @param {BallSample} sample
  */
 function sampledPossession(s, ctx, hit, sample) {
-  const p = s.players.find(player => player.id === hit.playerId)
+  const id = sample.heldBy ?? hit?.playerId
+  const p = s.players.find(player => player.id === id)
   if (!p) return null
   const dt = (sample.t - 1) * ctx.dt
   const player = { ...p, pos: { x: p.pos.x + p.vel.x * dt, z: p.pos.z + p.vel.z * dt } }
@@ -248,8 +249,13 @@ function controlAtExpiry(s, ctx, touches, expiry) {
   let count = touches.length
   while (count && touches[count - 1].t > expiry + 1e-12) count--
   const last = touches[count - 1]
-  if (last && sample && Math.abs(sample.t - expiry) <= 1e-12) {
-    return { possession: sampledPossession(s, ctx, last, sample), last }
+  if (sample && Math.abs(sample.t - expiry) <= 1e-12) {
+    // Only the touching player's identity and eligibility carry over. The
+    // prior fraction belongs to a different tick and cannot time a takeover.
+    const hit = last ?? ctx.prevLastTouch
+    if (hit !== undefined || sample.heldBy != null) {
+      return { possession: sampledPossession(s, ctx, hit ?? null, sample), last }
+    }
   }
   // Direct probes predating sampling may only use a timely final contact.
   if (last && last === final && !sample && ctx.ballSampleAt === undefined) {
@@ -286,7 +292,10 @@ export function evaluateFouls(state, ctx) {
       t.t <= cutoff && (!foul || t.t < foul.decision.t))
     const expired = expiresAt <= 1
     const { possession, last } = controlAtExpiry(s, ctx, touches, expiresAt)
-    const takeover = last?.team === possession ? last.t : 0
+    // Without a new touch, control gained from a loose ball is first
+    // observable at the deadline. Existing opposition control starts at zero.
+    const gained = expired && ctx.prevPossession === null && possession !== null
+    const takeover = last?.team === possession ? last.t : gained ? expiresAt : 0
     const lost = possession === null ? expired
       : possession !== pending.team && takeover <= cutoff
     // A crossing can precede this tick's shot, foul or expiry. Keep the prior

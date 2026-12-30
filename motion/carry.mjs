@@ -1,6 +1,10 @@
 import { clamp, smooth } from './legs.mjs'
 
 const { abs, sin, cos, hypot, atan2, PI } = Math
+const HZ = 60
+// Match the close-control cadence in dribble/index.mjs for visual anticipation.
+const controlTicks = Math.ceil(.18*HZ)
+const rollDecel = 1.2
 
 // Estimate when the runner can catch up to a low ball. A forecast only
 // unweights the near boot. B02 alone decides the time and place of impact.
@@ -124,7 +128,11 @@ export function createCarry(THREE, legs) {
       p.pos.z - sin(yaw)*x + cos(yaw)*z)
     free.pose(target,yaw-free.sign*.44,0,catchWeight)
   }
-  function prepare(p, ball, yaw, forward, lateral, ahead, across, age, reset, dribble, kicking, accel, rearTouch, heelTouch = false) {
+  /** @param {{x:number,z:number}} impact Last confirmed contact in world space.
+   * @param {number} lag Seconds between the reconstructed pose and its ball sample.
+   * @param {number} [fraction] Accepted time within the contact tick. */
+  function prepare(p, ball, yaw, forward, lateral, ahead, across, age, reset, dribble, kicking,
+    accel, rearTouch, heelTouch = false, impact, lag, fraction = 1) {
     // When the runner is overtaking a short push, the next swing goes
     // inside the ball. Do not start it on the accepted contact tick.
     const stretch = dribble && ball.pos.y < .28 && !p.impact ?
@@ -214,12 +222,24 @@ export function createCarry(THREE, legs) {
       // heel before releasing the opposite foot. A quicker roll needs
       // the support under the hip, clear of the ball's path.
       const slow = closing > -1
-      const horizon = slow ? .17-age : (ahead+.16)/closing
+      let horizon = .17-age
+      if (cushioning && !slow) {
+        // Limit the crossing forecast to the next close-control opportunity.
+        // A ball that reaches the other lane later still needs this heel.
+        // The displayed ball can lag the event clock. Estimate elapsed time
+        // from the distance rolled at mean speed, allowing ~1.2 m/s² drag.
+        const travel = hypot(ball.pos.x-impact.x,ball.pos.z-impact.z)
+        const velocity = Math.max(1,hypot(ball.vel.x,ball.vel.z))
+        const elapsed = 2*travel/(velocity+Math.sqrt(velocity*velocity+2*rollDecel*travel))
+        const remaining = Math.max(0, (controlTicks-fraction)/HZ-Math.min(age,elapsed-lag))
+        const forecast = remaining*(1-.5*rollDecel*remaining/(-closing))
+        horizon = Math.min(forecast, (ahead+.16)/closing)
+      }
       const crossing = -kicking.sign*(across + cross*clamp(horizon,0,.10)) - .05
       if (cushioning && closing<-.20 && (!slow || ahead<-.25) && crossing>0) {
         const x = kicking.sign*.125, z = slow ? ahead+.30 : 0
-        // Ease the transfer over two frames of observed lateral travel.
-        const shift = slow ? 1 : smooth(crossing / Math.max(.001, abs(cross)/30))
+        // Feather the lane boundary over half a tick of lateral travel.
+        const shift = slow ? 1 : smooth(crossing / Math.max(.0005, abs(cross)/(2*HZ)))
         target.set(p.pos.x+cos(yaw)*x+sin(yaw)*z,kicking.sole,p.pos.z-sin(yaw)*x+cos(yaw)*z)
         kicking.pose(target,yaw,0,shift*smooth((age-.04)/.065))
         if (kicking.loaded) {

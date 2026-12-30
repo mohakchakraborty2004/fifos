@@ -2723,9 +2723,48 @@ for (const [label,weather,start,caught,release,seat,draw,poseTick,ballTick] of [
   })
 }
 
-test('a pass crossing behind a stationary receiver loads the stride foot and leaves room to settle', async () => {
+/**
+ * @param {string} id
+ * @param {number} yaw
+ * @param {number} speed
+ * @param {number} stride
+ * @param {number} lateral
+ * @param {number} offset
+ * @param {number} distance
+ */
+async function heelDrill(id,yaw,speed,stride,lateral,offset,distance) {
   const {planTouches,updatePossession} = await import('../dribble/index.mjs')
   const {stepBall} = await import('../ball/index.mjs')
+  const s = samples().live
+  const p = s.players.find(q=>q.id===id)
+  if (!p) throw Error('missing receiver '+id)
+  /** @param {number} x @param {number} z */
+  const world = (x,z)=>({x:x*Math.cos(yaw)+z*Math.sin(yaw),z:z*Math.cos(yaw)-x*Math.sin(yaw)})
+  Object.assign(s,{players:[p],tick:0,selected:[null,null],possession:null,lastTouch:null,events:[]})
+  s.selected[p.team] = p.id
+  Object.assign(p,{pos:world(0,0),vel:world(0,0),facing:world(0,1),balance:.92,
+    stride,recovery:0})
+  // Cross the midline just before arrival. Let the real planner and
+  // physics decide the foot, contact time and subsequent slowing roll.
+  const start = offset-lateral*(distance-.48)/speed
+  s.ball = {pos:{...world(start,-distance),y:.11},vel:{...world(lateral,speed),y:0},spin:{x:0,y:0,z:0}}
+  const frames = [structuredClone(s)]
+  const hits = []
+  for (let i=0;i<54;i++) {
+    /** @type {import('../contracts/index.mjs').Context} */
+    const ctx = {tick:++s.tick,dt:DT,clubs,commands:{},contacts:[],touches:[],evidence:[],path:[],
+      prevBall:{...s.ball.pos},rng:()=>.5,emit:(type,data)=>({id:'heel-'+s.tick,type,tick:s.tick,...data})}
+    movePlayer(p,undefined,ctx)
+    planTouches(s,ctx)
+    stepBall(s,ctx)
+    updatePossession(s,ctx)
+    if (s.lastTouch?.tick===s.tick) hits.push(s.lastTouch)
+    frames.push(structuredClone(s))
+  }
+  return {p,frames,hits}
+}
+
+test('a pass crossing behind a stationary receiver loads the stride foot and leaves room to settle', async () => {
   const {bootGeometry} = await import('../sim-qa/boot-contacts.mjs')
   const {soleProbe,stances} = await import('../sim-qa/stance.mjs')
   for (const [id,yaw,speed,stride,lateral,offset,distance,feet] of /** @type {const} */ ([
@@ -2735,32 +2774,7 @@ test('a pass crossing behind a stationary receiver loads the stride foot and lea
     ['CBA-orl',Math.PI/2,9,.28,-.66,-.023,3.12,'LL'],
     ['VGR-ven',0,8.6,.61,-.72,-.049,2.55,'LR']
   ])) {
-    const s = samples().live
-    const p = s.players.find(q=>q.id===id)
-    if (!p) throw Error('missing receiver '+id)
-    /** @param {number} x @param {number} z */
-    const world = (x,z)=>({x:x*Math.cos(yaw)+z*Math.sin(yaw),z:z*Math.cos(yaw)-x*Math.sin(yaw)})
-    Object.assign(s,{players:[p],tick:0,selected:[null,null],possession:null,lastTouch:null,events:[]})
-    s.selected[p.team] = p.id
-    Object.assign(p,{pos:world(0,0),vel:world(0,0),facing:world(0,1),balance:.92,
-      stride,recovery:0})
-    // Cross the midline just before arrival. Let the real planner and
-    // physics decide the foot, contact time and subsequent slowing roll.
-    const start = offset-lateral*(distance-.48)/speed
-    s.ball = {pos:{...world(start,-distance),y:.11},vel:{...world(lateral,speed),y:0},spin:{x:0,y:0,z:0}}
-    const frames = [structuredClone(s)]
-    const hits = []
-    for (let i=0;i<54;i++) {
-      /** @type {import('../contracts/index.mjs').Context} */
-      const ctx = {tick:++s.tick,dt:DT,clubs,commands:{},contacts:[],touches:[],evidence:[],path:[],
-        prevBall:{...s.ball.pos},rng:()=>.5,emit:(type,data)=>({id:'heel-'+s.tick,type,tick:s.tick,...data})}
-      movePlayer(p,undefined,ctx)
-      planTouches(s,ctx)
-      stepBall(s,ctx)
-      updatePossession(s,ctx)
-      if (s.lastTouch?.tick===s.tick) hits.push(s.lastTouch)
-      frames.push(structuredClone(s))
-    }
+    const {p,frames,hits} = await heelDrill(id,yaw,speed,stride,lateral,offset,distance)
     assert.equal(hits.slice(0,2).map(h=>h.foot).join(''),feet)
     const transfer = feet[0]!==feet[1]
     for (const [hz,phase,replay] of [[60,0,false],[120,0,false],[30,0,false],[30,1,true],[60,0,true]]) {
@@ -2836,6 +2850,77 @@ test('a pass crossing behind a stationary receiver loads the stride foot and lea
   }
 })
 
+for (const transfer of [false,true]) {
+  const name = transfer ? 'a crossing roll frees the other heel' : 'a central roll keeps the same heel ready'
+  test(name+' through the second touch, mirrored at both 30 Hz phases and 60/120 Hz', async () => {
+    const {bootGeometry} = await import('../sim-qa/boot-contacts.mjs')
+    const {soleProbe,stances} = await import('../sim-qa/stance.mjs')
+    // Straddle the lane boundary, then vary arrival speed so the second
+    // touch falls on either side of an even-frame draw.
+    const rolls = transfer
+      ? [[10.4,-.037],[10.7,-.03425],[10.7,-.0345],[10.1,-.0365]]
+      : [[10.4,-.032],[10.4,-.035],[10.4,-.036]]
+    for (const [speed,offset] of rolls) for (const sign of [1,-1]) {
+      const first = sign===1 ? 'L' : 'R'
+      const second = transfer ? (sign===1 ? 'R' : 'L') : first
+      const {p,frames,hits} = await heelDrill('CBA-osk',.72*sign,speed,sign===1 ? .28 : .78,
+        -.66*sign,offset*sign,3.12)
+      assert.deepEqual(hits.map(hit=>hit.foot),[first,second])
+      const end = hits[1]
+      assert.equal(end.t,0)
+      for (const [hz,phase,replay] of /** @type {const} */ ([
+        [60,0,false],[120,0,false],[30,0,false],[30,1,false],[30,0,true],[30,1,true],[60,0,true],[120,0,true]
+      ])) {
+        const label = [speed,offset,first,second,hz,phase,replay].join('/')
+        const model = modelFor(p)
+        const levels = surfaces(model.root).map(/** @param {THREE.SkinnedMesh} mesh */ mesh=>{
+          const boots = ['left','right'].map(side=>bootGeometry(mesh,side))
+          /** @type {(ReturnType<ReturnType<typeof soleProbe>> & {tick:number})[][]} */
+          const samples = [[],[]]
+          return {boots,probes:boots.map(boot=>soleProbe(mesh,boot)),samples}
+        })
+        let previous,seen=false
+        for (const state of frames) {
+          const tick = state.tick
+          if (hz===30 && tick%2!==phase) continue
+          const hit = state.lastTouch?.tick===tick
+          model.draw(state,hz,{replay,tickFraction:hit ? 1 : undefined},state.players[0])
+          if (tick<hits[0].tick) continue
+          const ankle = model.joints[second==='L' ? 'leftFoot' : 'rightFoot'].getWorldPosition(vector())
+          // Check the actual consecutive draws, including a skipped hit on
+          // odd/even playback. Do not insert a synthetic impact frame.
+          if (!seen && tick>=end.tick) {
+            assert.ok(previous,label+' missing approach')
+            const step = previous.distanceTo(ankle)
+            assert.ok(step < (transfer ? .15 : .05),label+' step '+step)
+            seen=true
+          }
+          previous=ankle
+          for (const {boots,probes,samples} of levels) {
+            for (const [i,boot] of boots.entries()) {
+              boot.draw()
+              samples[i].push({...probes[i](),tick})
+              assert.ok(boot.distanceTo(state.ball.pos)>.10,label+' overlap at '+tick)
+            }
+            if (tick===end.tick) {
+              const boot = boots[Number(second==='R')]
+              assert.ok(Math.abs(boot.distanceTo(end.pos)-.11)<.01,label+' missed heel')
+            }
+          }
+          if (tick>=end.tick+4) break
+        }
+        model.dispose()
+        assert.ok(seen,label)
+        for (const {samples} of levels) {
+          for (const foot of samples) assert.ok((stances(foot).vertices.max??0)<20,label+' drift')
+          for (const [i,q] of samples[0].entries())
+            assert.ok(Math.min(q.minMm,samples[1][i].minMm)<5,label+' no support at '+q.tick)
+        }
+      }
+    }
+  })
+}
+
 test('a roll across the heels transfers support clear of the second touch in replay', async () => {
   const {createPractice} = await import('../integration/practice.mjs')
   const {command,xy} = await import('../sim-qa/support.mjs')
@@ -2879,7 +2964,12 @@ test('a roll across the heels transfers support clear of the second touch in rep
       for (const track of tracks) {
         const {interval,model,levels} = track
         if (interval===2 && tick%2===0 || interval===3 && (tick<480 || tick%3)) continue
+        const before = tick>=614 && hit?.foot==='R' ? model.joints.rightFoot.getWorldPosition(vector()) : null
         model.draw(s,60/(tick-track.previous),{replay:true,tickFraction:hit ? 1 : undefined},receiver)
+        if (before && interval<=2) {
+          const step = before.distanceTo(model.joints.rightFoot.getWorldPosition(vector()))
+          assert.ok(step<.15,JSON.stringify({angle,interval,tick,step}))
+        }
         track.previous=tick
         if (tick<614) continue
         for (const {boots,support,samples} of levels) {

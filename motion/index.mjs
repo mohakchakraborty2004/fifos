@@ -537,7 +537,7 @@ function createSolver(THREE, { root, joints }) {
       }
     }
     let stretch = carry.prepare(p,s.ball,yaw,forward,lateral,front,across,
-      preparing ? age : 0,reset,dribble,kicking,accel,contact?.rear,contact?.heel)
+      preparing ? age : 0,reset,dribble,kicking,accel,contact?.rear,contact?.heel,point,lag,contact?.fraction)
     // A heel trap sets the other boot from the actual collision. The
     // displayed ball can already be several centimetres past this point.
     const impact = dribble && contact.tick===s.tick && event?.contactPoint

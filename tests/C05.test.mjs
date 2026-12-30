@@ -386,6 +386,101 @@ test('keeper contact keeps analog strength separate from inward heading', () => 
   }
 })
 
+test('a held keeper gets signed approach samples throughout a collision-free gap', () => {
+  for (const sign of [-1, 1]) {
+    const { s, ctx, a, b } = fixture('none')
+    const [keeper, p] = sign > 0 ? [b, a] : [a, b]
+    keeper.pos = v(0.6*sign, 0.8)
+    s.ball.heldBy = keeper.id
+    p.pos = v()
+    p.vel = v(3*sign, 4)
+    const other = player('other', p.team, keeper.pos.x + 2*sign)
+    other.pos.z = keeper.pos.z
+    other.vel = v(sign)
+    const teammate = player('friend', keeper.team, 5*sign)
+    s.players.push(other, teammate)
+    for (const speed of [-5, 0, 5]) {
+      s.tick++
+      ctx.evidence = []
+      ctx.keeperTargets = new Map([[keeper.id, v()], [teammate.id, v(sign)],
+        [p.id, v(0.6*sign*speed, 0.8*speed)], [other.id, v()]])
+      const before = structuredClone(s)
+      planDuels(s, ctx)
+      assert.deepEqual(ctx.evidence, [
+        { type: 'keeperApproach', playerId: p.id, team: p.team, victimId: keeper.id,
+          preIn: 5, targetIn: speed, deltaIn: 0 },
+        { type: 'keeperApproach', playerId: other.id, team: p.team, victimId: keeper.id,
+          preIn: -1, targetIn: 0, deltaIn: 0 }
+      ])
+      assert.deepEqual(s, before)
+      assert.deepEqual(ctx.contacts, [])
+    }
+  }
+})
+
+test('approach requires a mapped active opponent and a current holder', () => {
+  for (const omit of ['map', 'target', 'opponent', 'hold']) {
+    const { s, ctx, a, b } = fixture('none')
+    if (omit !== 'hold') s.ball.heldBy = b.id
+    if (omit !== 'map') ctx.keeperTargets = new Map([[b.id, v()], [a.id, v(2)]])
+    if (omit === 'target') ctx.keeperTargets.delete(a.id)
+    if (omit === 'opponent') a.red = true
+    planDuels(s, ctx)
+    assert.deepEqual(ctx.evidence, [])
+  }
+})
+
+test('approach sums signed exchanges on the original axis before separation', () => {
+  for (const sign of [-1, 1]) {
+    const { s, ctx, a, b } = fixture('none')
+    s.ball.heldBy = b.id
+    b.pos = v(2*sign)
+    // The rear player adds speed, then the front player takes some away.
+    const rear = player('first', a.team, -0.5*sign)
+    const front = player('last', a.team, 0.55*sign)
+    rear.vel = v(3*sign)
+    a.vel = v(sign)
+    s.players.push(rear, front)
+    ctx.keeperTargets = new Map([a, rear, front].map(p => [p.id, v()]))
+    planDuels(s, ctx)
+    assert.equal(ctx.evidence.length, 3)
+    const report = p => ctx.evidence.find(e => e.playerId === p.id)
+    assert.ok(report(rear).deltaIn < 0 && report(front).deltaIn > 0)
+    for (const p of [a, rear, front]) {
+      const { preIn, deltaIn } = report(p)
+      assert.ok(Math.abs(preIn + deltaIn - sign*p.vel.x) < 1e-12)
+    }
+  }
+})
+
+test('holder response and crowd projection add no approach speed or new contact', () => {
+  for (const gap of [0, 0.54, 0.58]) {
+    function run(mapped) {
+      const { s, ctx, a, b } = fixture('none')
+      s.ball.heldBy = b.id
+      b.pos.x = gap
+      if (gap > 0.56) s.players.push(player('rear', b.team, -0.46))
+      else a.vel = v(3)
+      if (mapped) ctx.keeperTargets = new Map([[a.id, v(2)]])
+      planDuels(s, ctx)
+      return { s, contacts: ctx.contacts, evidence: ctx.evidence }
+    }
+    const result = run(true)
+    const sample = result.evidence.pop()
+    assert.deepEqual(sample, { type: 'keeperApproach', playerId: 'home', team: 0, victimId: 'away',
+      preIn: gap === 0.54 ? 3 : 0, targetIn: gap ? 2 : 0, deltaIn: 0 })
+    assert.deepEqual(result, run(false))
+    if (gap === 0.58) {
+      assert.ok(result.s.players[0].pos.x > 0)
+      assert.deepEqual(result.evidence, [])
+    } else {
+      assert.equal(result.evidence[0].type, 'keeperContact')
+      assert.equal(result.evidence[0].playerIn, sample.preIn)
+      assert.ok(result.s.players[0].vel.x < 3)
+    }
+  }
+})
+
 test('only original opposing pairs with the holder supply evidence', () => {
   const { s, ctx, a, b } = fixture('none')
   s.ball.heldBy = b.id
@@ -414,6 +509,8 @@ test('a catch proposal or immediate release block supplies no held-pair evidence
     b.pos.x = 0.52
     s.ball.pos = xyz(0.33, 1.1)
     if (kind === 'catch') s.ball.vel.x = 5
+    // On release the shared movement targets outlive hand control within this tick.
+    if (kind === 'throw') ctx.keeperTargets = new Map([[a.id, v()], [b.id, v(-1)]])
     ctx.contacts.push({ id: kind, playerId: a.id, team: a.team, kind, t: 0,
       pos: { ...s.ball.pos }, radius: 0.1, vel: xyz(), ...(kind === 'throw' ? { impulse: xyz(4.3) } : {}) })
     planDuels(s, ctx)
@@ -532,12 +629,15 @@ test('B04 input through B03, C04, C05 and B02', {
     a.recovery = dt
     ctx.commands[a.id].move = v(1)
     ctx.recoveryLocked = new Set([a.id])
+    ctx.keeperTargets = new Map([[a.id, v()]])
     movePlayer(a, ctx.commands[a.id], ctx)
     assert.equal(a.recovery, 0)
     planDuels(s, ctx)
     assert.ok(ctx.evidence[0].playerIn > 0)
     assert.equal(ctx.evidence[0].drive, 0)
     assert.equal(ctx.evidence[0].moveStrength, 0)
+    assert.deepEqual(ctx.evidence[1], { type: 'keeperApproach', playerId: a.id, team: a.team,
+      victimId: b.id, preIn: ctx.evidence[0].playerIn, targetIn: 0, deltaIn: 0 })
   })
 
   function play(x, attacking, index = 1) {

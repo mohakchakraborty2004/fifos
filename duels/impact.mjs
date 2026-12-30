@@ -129,7 +129,7 @@ function separate(players, side) {
  * Called after every ball contact and challenge has been planned. No ball
  * writes. B03 owns subsequent braking, balance regain and recovery countdown.
  * @param {import('../contracts/index.mjs').State} s
- * @param {import('../contracts/index.mjs').Context & {recoveryLocked?:ReadonlySet<string>}} ctx
+ * @param {import('../contracts/index.mjs').Context & {recoveryLocked?:ReadonlySet<string>,keeperTargets?:ReadonlyMap<string,V2>}} ctx
  * @param {Player[]} players
  * @param {{p:Player,victim:Player|null,normal:V2,axis:V2,evidence:{kind:string,t:number}}[]} challenges
  * @returns {Map<string,number>} First disruptive contact fraction by player ID.
@@ -189,7 +189,32 @@ export function resolveImpacts(s, ctx, players, challenges) {
       }
     }
   }
-  for (const pair of pairs.sort((a, b) => a.t - b.t)) collide(pair)
+  // Only actual pairs populate sides. An earlier push can outlast contact.
+  const keeper = s.ball.heldBy && players.find(p => p.id === s.ball.heldBy)
+  if (keeper && ctx.keeperTargets) for (const p of players) {
+    if (p.team === keeper.team) continue
+    const target = ctx.keeperTargets.get(p.id)
+    if (!target) continue
+    const x = keeper.pos.x-p.pos.x, z = keeper.pos.z-p.pos.z
+    const gap = Math.hypot(x, z)
+    const axis = gap ? { x: x/gap, z: z/gap } : { x: 0, z: 0 }
+    const report = { type: 'keeperApproach', playerId: p.id, team: p.team, victimId: keeper.id,
+      preIn: dot(p.vel, axis) || 0, targetIn: dot(target, axis) || 0, deltaIn: 0 }
+    ctx.evidence.push(report)
+    const state = sides.get(p)
+    if (state) state.approach = { axis, report }
+  }
+  for (const pair of pairs.sort((a, b) => a.t - b.t)) {
+    const { a, b } = pair
+    const left = b.p !== keeper && a.approach
+    const right = a.p !== keeper && b.approach
+    // Capture scalar velocities before each exchange, even for in-place updates.
+    const u = left && dot(a.p.vel, left.axis)
+    const v = right && dot(b.p.vel, right.axis)
+    collide(pair)
+    if (left) left.report.deltaIn += dot(a.p.vel, left.axis) - u
+    if (right) right.report.deltaIn += dot(b.p.vel, right.axis) - v
+  }
   // A committed slide describes the slider's own motion even on a miss.
   // No opponent reaction is inferred from that motion.
   for (const { p, axis, evidence } of challenges) {

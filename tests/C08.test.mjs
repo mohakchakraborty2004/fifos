@@ -10,7 +10,7 @@ import { clubs } from '../roster/index.mjs'
 import { prepareRestart, executeRestart, confirmRestart } from '../restarts/index.mjs'
 import { planStrikes } from '../strike/index.mjs'
 import { planKeepers, keeperContacts } from '../keeper/index.mjs'
-import { step } from '../integration/simulation.mjs'
+import { create, step } from '../integration/simulation.mjs'
 import { matchFactory } from '../sim-qa/match.mjs'
 import { command, launch, place, xy, xyz } from '../sim-qa/support.mjs'
 
@@ -1193,4 +1193,115 @@ test('live stand-in catches and distributes a soft shot but uses no gloves on a 
     tick()
     assert.equal(s.events.filter(e=>e.kind==='throw' && e.type==='kick').length,1)
   }
+})
+
+function backPass(team, connected=true, emergency=false) {
+  const s = create({clubs:['CBA','VGR'],seed:42,matchId:'test'})
+  Object.assign(s,{phase:'live',tick:301,countdown:0,restart:null,possession:team})
+  s.lifecycle.started = true
+  const sign = s.attack[team]
+  const z = sign*(emergency ? 0.4 : 0.2)
+  const passer = s.players.find(p => p.id === (team ? 'VGR-rak' : 'CBA-sul'))
+  let keeper = s.players.find(p => p.team === team && p.position === 'GK')
+  if (emergency) {
+    keeper.red = true
+    keeper = s.players.find(p => p.id === (team ? 'VGR-blu' : 'CBA-dem'))
+    keeper.pos = xy(-49*sign)
+  }
+  s.selected[team] = passer.id
+  passer.pos = xy(-39.5*sign,z)
+  passer.facing = xy(-sign)
+  launch(s,xyz(-40*sign,0.11,z))
+  const inputs = [null,null]
+  inputs[team] = command(s,team,{action:'pass',edge:'release',held:emergency ? 0.2 : 0.5,
+    assist:0.5,aim:xy(-sign)})
+  step(s,inputs)
+  assert.equal(s.lastTouch.kind,'pass')
+  assert.equal(s.lastTouch.playerId,passer.id)
+  const advance = () => step(s,[null,null],[connected,connected])
+  const trap = emergency ? 350 : 339
+  while (s.tick < trap) {
+    advance()
+    assert.ok(!s.ball.heldBy && !s.lastTouch.save)
+  }
+  assert.equal(s.lastTouch.tick,trap)
+  assert.equal(s.lastTouch.kind,'dribble')
+  assert.equal(s.lastTouch.playerId,keeper.id)
+  assert.equal(s.possession,team)
+  return {s,keeper,sign,advance,trap}
+}
+
+for (const team of [0,1]) {
+  for (const connected of [true,false]) for (const emergency of [false,true]) {
+    const role = emergency ? 'stand-in' : 'keeper'
+    test(`team ${team} ${role} plays a trapped back-pass out by foot with ${connected ? 'idle seats' : 'AI'}`, () => {
+      const {s,keeper,sign,advance,trap} = backPass(team,connected,emergency)
+      const planted = keeper.nextDribbleTick
+      assert.equal(planted,trap+11)
+      while (s.tick < planted) {
+        advance()
+        assert.notEqual(s.selected[team],keeper.id)
+        assert.ok(!s.ball.heldBy && !s.lastTouch.save)
+        if (s.tick < planted) assert.equal(s.lastTouch.tick,trap)
+      }
+      assert.equal(s.lastTouch.playerId,keeper.id)
+      assert.equal(s.lastTouch.tick,s.tick)
+      assert.equal(s.lastTouch.kind,'pass')
+      assert.ok(s.lastTouch.deliberate && s.lastTouch.foot)
+      assert.ok(sign*s.ball.vel.x > 4)
+      assert.equal(keeper.position,emergency ? 'DF' : 'GK')
+      while (s.tick < planted+30) advance()
+      assert.ok(sign*(s.ball.pos.x-keeper.pos.x) > 5)
+      while (s.tick < 514) advance()
+      assert.deepEqual(s.score,[0,0])
+    })
+  }
+
+  test(`team ${team} can loft under pressure and a closer opponent can block`, () => {
+    for (const gap of [3,0.5]) {
+      const {s,keeper,sign,advance} = backPass(team)
+      const rival = s.players.find(p => p.team !== team && p.position === 'FW')
+      place(rival,s.ball.pos.x+gap*sign,s.ball.pos.z)
+      while (s.tick < 350) advance()
+      assert.ok(!s.ball.heldBy && !s.lastTouch.save)
+      assert.equal(s.lastTouch.tick,350)
+      if (gap === 3) {
+        assert.equal(s.lastTouch.playerId,keeper.id)
+        assert.equal(s.lastTouch.kind,'loft')
+        assert.ok(s.ball.vel.y > 5 && s.ball.vel.x*sign > 5)
+      } else {
+        assert.equal(s.lastTouch.playerId,rival.id)
+        assert.equal(s.lastTouch.kind,'block')
+      }
+    }
+  })
+
+  test(`team ${team} explicit keeper command wins and an own goal still counts`, () => {
+    const {s,keeper,sign,advance} = backPass(team)
+    while (s.tick < 349) advance()
+    // Inject at the planner boundary. Ordinary live selection skips the GK.
+    const manual = command(s,team,{action:'pass',edge:'release',held:0.5,aim:xy(-sign)})
+    const ctx = tick(s,{[keeper.id]:manual})
+    assert.equal(ctx.commands[keeper.id],manual)
+    assert.equal(ctx.contacts.length,0)
+    planStrikes(s,ctx)
+    ctx.emit = type => assert.equal(type,'kick')
+    stepBall(s,ctx)
+    assert.equal(s.lastTouch.kind,'pass')
+    assert.ok(s.ball.vel.x*sign < 0)
+    while (s.tick < 380 && s.phase === 'live') advance()
+    assert.equal(s.phase,'goal')
+    assert.equal(s.score[1-team],1)
+  })
+}
+
+test('ordinary outfield possession does not grant keeper instructions', () => {
+  const {s,keeper,advance} = backPass(0)
+  while (s.tick < 410 && s.lastTouch.playerId === keeper.id) advance()
+  assert.equal(s.lastTouch.playerId,'CBA-sul')
+  assert.equal(s.lastTouch.kind,'dribble')
+  assert.equal(s.possession,0)
+  const {commands} = tick(s)
+  assert.equal(commands['CBA-sul'],undefined)
+  assert.equal(commands[keeper.id].edge,'hold')
 })

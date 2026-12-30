@@ -5,7 +5,7 @@ import { flightReader, intercept, diveSpan, reachHeight, GLOVE, SPACING } from '
 /**
  * @typedef {import('../contracts/index.mjs').State & {lastRestart?:{dive?:number}|null}} State
  * @typedef {import('../contracts/index.mjs').Context} Context
- * @typedef {import('../contracts/index.mjs').Player & {keeper?:ReturnType<typeof ready>}} Keeper
+ * @typedef {import('../contracts/index.mjs').Player & {keeper?:ReturnType<typeof ready>,nextDribbleTick?:number}} Keeper
  */
 
 const {halfLength:LINE, postZ:POST, ballRadius:BALL, ballMass:MASS} = pitch
@@ -178,7 +178,7 @@ export function planKeepers(s, ctx) {
       continue
     }
     // A shootout retake keeps the same attempt number.
-    if (p.keeper?.sign !== sign || p.keeper.attempt !== attempt || s.restart?.kind === 'penalty') {
+    if (!p.keeper || p.keeper.sign !== sign || p.keeper.attempt !== attempt || s.restart?.kind === 'penalty') {
       p.keeper = ready(p,sign,attempt)
     }
     const g = p.keeper
@@ -187,7 +187,11 @@ export function planKeepers(s, ctx) {
     g.held = held ? g.held + ctx.dt : 0
     const club = ctx.clubs.find(c => c.id === s.clubs[p.team])
     g.height = club?.players.find(q => q.id === p.id)?.height ?? 1.88
-    const {target, covered, active} = readPlay(s,p,g,ctx.dt,project(p))
+    const last = s.lastTouch
+    const onFoot = s.phase === 'live' && !s.restart && !s.ball.heldBy &&
+      s.possession === p.team && last?.playerId === p.id && last.kind === 'dribble' &&
+      last.deliberate && !last.save
+    const {target, covered, active} = readPlay(s,p,g,ctx.dt,onFoot ? null : project(p))
     if (g.penaltySide) {
       // Continue the line step through push-off. B03 retains control of
       // acceleration and travel, including when a connected seat is idle.
@@ -204,6 +208,21 @@ export function planKeepers(s, ctx) {
     }
     if (ctx.commands[p.id] || s.restart?.takerId === p.id) continue
     const b = s.ball.pos
+    // After a confirmed trap, plant through C03's stride delay instead of
+    // carrying the ball back to the defensive set point. C04 still has to
+    // reach the loose ball and B02 must confirm the strike.
+    if (onFoot && !g.dive && !g.recovery && p.recovery <= 0) {
+      const kick = s.tick >= (p.nextDribbleTick ?? last.tick + Math.ceil(0.18/ctx.dt))
+      const pressed = kick && s.players.some(q => q.team !== p.team && !q.red && distance(q.pos,b) < 4)
+      ctx.commands[p.id] = {
+        matchId:s.matchId, tick:s.tick, seq:s.tick, move:{x:0,z:0},
+        aim:kick ? outlet(s,p,sign) : unit(b.x-p.pos.x,b.z-p.pos.z),
+        action:kick ? (pressed ? 'loft' : 'pass') : 'contain',
+        edge:kick ? 'release' : 'hold', held:kick ? (pressed ? 0.65 : 0.5) : 0,
+        sprint:false, shield:false, assist:1
+      }
+      continue
+    }
     const call = ctx.commands[s.selected[p.team]]
     const rush = !shootout && call?.action === 'rush' && call.edge !== 'release' && !s.ball.heldBy
     let dest = position(b, sign, covered, rush)

@@ -23,6 +23,7 @@ function issue(error) {
 }
 
 const normalise = text => text.trim().toUpperCase()
+const graceMs = 45000
 const phases = ['waiting','setup','lobby','loading','countdown','live','playing','paused','forfeit','fulltime','finished','results']
 
 /**
@@ -62,8 +63,9 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
   }
   let disposed = false
   let timer, pendingTimer, feedbackTimer
-  let serverOffset = 0
-  let graceEnd = null
+  let retryEnd = null
+  let peerEnd = null
+  let kickoffEnd = null
   let previousMarkup = ''
   let summaryKey = null
 
@@ -78,16 +80,45 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     connection.textContent = label + (Number.isFinite(ping) ? '  ·  ' + Math.round(ping) + ' ms' : '')
   }
 
+  function updateDeadlines(patch) {
+    const {room,seat} = model
+    if (!room) return
+    const {status} = patch
+    const now = win.performance.now()
+    if (room.phase === 'forfeit') peerEnd = null
+    else if (status?.type === 'disconnect' && status.seat !== seat) {
+      // A restore can replay a nearly expired deadline. Measure both
+      // timestamps on the host and never extend grace on a duplicate.
+      const remaining = status.until - status.serverTime
+      const duration = Number.isFinite(remaining) ? Math.min(graceMs, remaining) : graceMs
+      peerEnd = Math.min(peerEnd ?? Infinity, now + duration)
+    } else if (patch.room) {
+      // A restored welcome can precede its disconnect packet.
+      if (room.seats[1-seat]?.connected !== false) peerEnd = null
+      else peerEnd ??= now + graceMs
+    }
+
+    const startsAt = status?.startsAt ?? room.startsAt
+    if (Number.isFinite(startsAt) && (kickoffEnd == null || status?.serverTime != null)) {
+      kickoffEnd = now + (startsAt - (status?.serverTime ?? Date.now()))
+    } else if (room.phase !== 'countdown' && status?.phase !== 'countdown') kickoffEnd = null
+  }
+
+  function graceDeadline() {
+    return model.reconnecting ? retryEnd : peerEnd
+  }
+
   // Never infer a kickoff or a match result from a local timer.
   function clock() {
     clearTimeout(timer)
     if (disposed || shell.hidden || !model.room) return
     const {room, status, phase} = model
     const countdown = phase === 'countdown'
-    const deadline = graceEnd ?? (countdown ? status?.startsAt ?? room.startsAt : null)
-    let count = countdown ? status?.countdown ?? room.countdown : ''
+    const graceEnd = graceDeadline()
+    const deadline = graceEnd ?? (countdown ? kickoffEnd : null)
+    let count = countdown && graceEnd == null ? status?.countdown ?? room.countdown : ''
     if (Number.isFinite(deadline)) {
-      const ms = deadline - (Date.now() + serverOffset)
+      const ms = deadline - win.performance.now()
       if (ms > 0) {
         count = Math.ceil(ms / 1000) + (graceEnd != null ? 's' : '')
         timer = setTimeout(clock, ms % 1000 + 1)
@@ -113,12 +144,14 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     const dropped = model.reconnecting || me?.connected === false ||
       /^(offline|reconnecting|disconnected)$/i.test(tag)
     model.reconnecting = dropped
-    const interrupted = room.phase !== 'forfeit' && (dropped || other?.connected === false || status?.type === 'disconnect')
+    const interrupted = room.phase !== 'forfeit' && (dropped || peerEnd != null)
     const missing = model.paired && !other
-    if (interrupted) {
-      graceEnd = status?.until ?? (dropped ? me : other)?.reconnectUntil ?? graceEnd ?? Date.now() + serverOffset + 45000
-    } else graceEnd = null
-    model.expired = missing || (graceEnd != null && graceEnd <= Date.now() + serverOffset)
+    if (dropped && interrupted && retryEnd == null) {
+      const until = status?.type === 'disconnect' ? undefined : status?.until
+      retryEnd = win.performance.now() + (Number.isFinite(until) ? until - Date.now() : graceMs)
+    }
+    const graceEnd = graceDeadline()
+    model.expired = missing || (graceEnd != null && graceEnd <= win.performance.now())
     model.interruption = model.expired ? (dropped ? 'Reconnect time expired' : 'Opponent left')
       : interrupted ? (dropped ? 'Reconnecting…' : 'Opponent disconnected') : ''
   }
@@ -167,8 +200,9 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
 
   /** Partial updates. Use room:null on exit. Ping is RTT in ms. For a
    * countdown pass status:{phase:'countdown', countdown:3} on each step,
-   * or supply startsAt and serverTime as epoch ms once. A disconnect
-   * status may carry the server's until timestamp.
+   * or supply startsAt and serverTime as epoch ms once. Peer disconnects
+   * carry {type:'disconnect',seat,until,serverTime} in server epoch ms.
+   * Local retries carry {phase:'reconnecting',until} in browser epoch ms.
    * @param {{room?:object|null,seat?:number|null,status?:string|object,ping?:number|null,error?:object|string|null}} patch
    */
   function update(patch) {
@@ -177,42 +211,50 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
     if (Object.keys(patch).every(k => k === 'ping' || (k === 'status' && patch.status === model.status))) return network()
     if ('room' in patch) {
       const room = patch.room
+      const sameRoom = room && model.room?.code === room.code
       if (model.room?.code !== room?.code) {
         // B05 swaps playing seats without transferring creator privileges.
         model.creator = room ? (model.screen === 'create' || patch.seat === 0) : null
         model.screen = 'home'
         model.confirming = model.paired = false
         model.seat = null
-        graceEnd = null
+        model.status = ''
+        peerEnd = kickoffEnd = null
+      }
+      // The peer's loaded acknowledgement echoes the same failing load.
+      // An error-only update can also precede the first loading snapshot.
+      const sameLoad = sameRoom && room.phase === 'loading' &&
+        (model.room.phase !== 'loading' || model.room.matchId === room.matchId)
+      if (!(sameLoad && model.reload) && !(sameRoom && model.loadTimeout)) {
+        model.error = ''
+        model.reload = false
       }
       model.room = room
       model.settings = {...defaults, ...room?.settings, stadium: STADIUM}
       if (room) model.code = ''
       // A load timeout is immediately followed by the server's lobby reset.
-      if (!model.loadTimeout || !room) model.error = ''
       model.loadTimeout = false
       if (!('status' in patch) &&
           (model.reconnecting || typeof model.status === 'object' || phases.includes(model.status))) {
         model.status = ''
       }
       model.reconnecting = false
+      retryEnd = null
     }
     if ('seat' in patch) model.seat = patch.seat
     if (model.room?.hostSeat != null) model.creator = model.room.hostSeat === model.seat
-    if ('status' in patch) {
-      model.status = patch.status
-      if (Number.isFinite(patch.status?.serverTime)) serverOffset = patch.status.serverTime - Date.now()
-    }
+    if ('status' in patch) model.status = patch.status
+    updateDeadlines(patch)
     if (patch.error || patch.room || model.screen === 'home') {
       model.pending = false
       clearTimeout(pendingTimer)
     }
-    if ('error' in patch) Object.assign(model, patch.error ? issue(patch.error) : {error: ''})
+    if ('error' in patch) Object.assign(model, patch.error ? issue(patch.error) : {error: '', reload:false, loadTimeout:false})
     render(patch.error && model.screen === 'join' ? 'code' : undefined)
   }
 
   function transmit(type, fields = {}) {
-    model.error = ''
+    if (!model.reload) model.error = ''
     const failed = () => update({error: 'SERVER_UNAVAILABLE'})
     try {
       const result = send({v: 1, type, ...fields})

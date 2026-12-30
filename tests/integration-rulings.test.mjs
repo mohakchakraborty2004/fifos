@@ -1394,6 +1394,70 @@ for (const team of [0,1]) {
   })
 }
 
+for (const team of /** @type {const} */ ([0,1])) {
+  const defending = team===0 ? 1 : 0
+  for (const action of ['tackle','slide']) for (const timing of ['extended','expires now','ordinary']) {
+    const title = 'seat '+team+' penalty rebound before a missed '+action+' — '+timing
+    test(title,/** @param {object} t */ async t=>{
+      const {s:state,teams} = (await matchFactory(42))()
+      const s = /** @type {ReturnType<typeof create> & KeeperState} */ (state)
+      const keeper = teams[defending][0]
+      keeper.red = true
+      s.personnel[defending].dismissed.push(keeper.id)
+      s.personnel[defending].used = s.competition.subs
+      s.lifecycle.started = true
+      s.phase = 'restart'
+      s.restart = {kind:'penalty',team,pos:xy(41.5*s.attack[team])}
+      // Reproduce C11's moving parry with a full 30-tick host charge.
+      // Release on tick 32 shifts the same rebound 16 ticks later.
+      const rebound = team===0 ? 229 : 329
+      const remaining = rebound-32+1+Number(timing==='ordinary')
+      s.clock = timing==='extended' ? 2699 : 2700-remaining/8
+      const {host,views,advance} = /** @type {KeeperPair} */ (paired(t,s,undefined))
+      advance(1)
+      for (let age=0;age<=30;age++) {
+        if (age===25) host.input(defending,command(s,defending,{action:'rush',edge:'press',aim:xy(0,1)}))
+        const edge = age===0 ? 'press' : age===30 ? 'release' : 'hold'
+        host.input(team,command(s,team,{action:'shot',edge,held:age/60,aim:xy(.6*s.attack[team],.45)}))
+        advance(age+2)
+      }
+      advance(57)
+      assert.equal(s.lastTouch?.kind,'parry')
+      assert.equal(s.lastTouch?.playerId,effectiveKeeper(s,defending)?.id)
+      for (const seat of [0,1]) host.restore(seat)
+      advance(rebound-1)
+      assert.equal(s.penaltyExtended,timing==='extended')
+      assert.equal(s.lifecycle.pendingPenalty.tick,32)
+      assert.equal(s.stats[defending].tackles,0)
+      host.input(defending,command(s,defending,{action,edge:'press'}))
+      advance(rebound)
+      assert.equal(s.lastTouch?.tick,rebound)
+      assert.equal(s.lastTouch?.kind,'dribble')
+      assert.ok(s.lastTouch && s.lastTouch.t<1)
+      assert.equal(s.lifecycle.pendingPenalty,null)
+      const attempts = s.events.filter(e=>e.tick===rebound && e.type==='tackle')
+      assert.deepEqual(attempts.map(e=>[e.team,e.kind,e.outcome,e.t]),[[defending,action,'miss',1]])
+      // Even if the miss was outside official play, its physical event is
+      // delivered once. A same-tick snapshot must preserve the ruling.
+      for (const seat of [0,1]) host.restore(seat)
+      for (const state of [s,...views.map(v=>v.state)]) {
+        assert.equal(state.tick,rebound)
+        assert.equal(state.phase,timing==='ordinary'?'live':'halftime')
+        assert.equal(state.stats[defending].tackles,Number(timing==='ordinary'))
+        assert.equal(state.stats[defending].saves,1)
+        assert.equal(state.stats[team].shotsOnTarget,1)
+      }
+      advance(rebound+1)
+      for (const {state,events} of views) {
+        assert.equal(state.phase,'halftime')
+        assert.equal(state.stats[defending].tackles,Number(timing==='ordinary'))
+        assert.deepEqual(events.filter(e=>e.type==='tackle'),attempts)
+        assert.equal(events.filter(e=>e.type==='half').length,1)
+      }
+    })
+  }
+}
+
 for (const team of [0,1]) {
   const defending = 1-team
   for (const standIn of [true,false]) {

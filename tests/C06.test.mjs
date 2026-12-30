@@ -629,6 +629,85 @@ test('same-foot loft lands the airborne support within one step and keeps the in
   }
 })
 
+test('a remote same-foot through ball preserves the visible support across sparse paired packets', async ()=>{
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  const {soleProbe}=await import('../sim-qa/stance.mjs')
+  // C01 seat 1. Two snapshots arrive together. Player motion trails the
+  // confirmed contacts, so the intermediate swing is never on screen.
+  const s=samples().live
+  const p=s.players.find(q=>q.id==='CBA-osk')
+  if (!p) throw Error('missing receiver')
+  s.players=[p]
+  s.selected=[p.id,'VGR-mor']
+  /** @type {Pick<import('../contracts/index.mjs').Touch,'playerId'|'team'|'deliberate'|'save'|'foot'>} */
+  const touch={playerId:p.id,team:p.team,deliberate:true,save:false,foot:'L'}
+  const dribble={...touch,kind:'dribble',tick:2248,t:.90402314,
+    pos:{x:-.331245,y:.11,z:1.691581},contactPoint:{x:-.234930,y:.11,z:1.638446}}
+  const pass={...touch,kind:'through',tick:2255,t:.27523258,
+    pos:{x:-.302431,y:.11,z:1.671851},contactPoint:{x:-.412415,y:.108080,z:1.671847}}
+  // Cursor, position, velocity and stride at three different draw phases.
+  const first=[2246.5,.244463,1.405489,-1.854657,-.331854,.708290]
+  for (const [from,to] of [
+    [[2243.5,.346646,1.423773,-2.232194,-.399406,.653913],
+     [2247.5,.214613,1.400148,-1.728030,-.309196,.724909]],
+    [first,[2250.5,.137757,1.386396,-1.345562,-.240761,.769884]],
+    [first,[2248.5,.187928,1.395373,-1.600788,-.286429,.740359]]
+  ]) {
+    const m=modelFor(p)
+    const feet=surfaces(m.root).map(/** @param {THREE.SkinnedMesh} mesh */ mesh=>{
+      const boot=bootGeometry(mesh,'right')
+      return {boot,probe:soleProbe(mesh,boot)}
+    })
+    assert.equal(feet.length,2)
+    const hz=60/(to[0]-from[0])
+    let previous
+    for (const row of [from,to]) {
+      const [poseTick,x,z,vx,vz,stride]=row
+      const after=row===to
+      Object.assign(p,{pos:{x,z},vel:{x:vx,z:vz},facing:{x:-.999935,z:-.011429},
+        balance:after ? .459503 : .413985,stride,recovery:0})
+      s.tick=after?2256:2250
+      s.possession=after?null:0
+      s.lastTouch=after?pass:dribble
+      s.events=(after?[dribble,pass]:[dribble]).map(h=>({...h,id:'kick'+h.tick,type:'kick'}))
+      s.ball.pos=after?{x:-.057617,y:.11,z:1.671097}:{x:-.320381,y:.11,z:1.684184}
+      s.ball.vel=after?{x:8.566190,y:0,z:-.021235}:{x:.285534,y:0,z:-.196176}
+      m.draw(s,hz,{poseTick},p)
+      const foot=m.joints.rightFoot.getWorldPosition(vector())
+      if (previous) assert.ok(foot.distanceTo(previous)<.035,JSON.stringify({poseTick,previous,foot}))
+      for (const {boot,probe} of feet) {
+        boot.draw()
+        const {heel,fore}=probe()
+        assert.ok(Math.max(heel.minMm,fore.minMm)<1)
+      }
+      previous=foot
+    }
+    m.dispose()
+  }
+})
+
+test('confirmed replay retains the same-foot loft landing through seek and live restore',()=>{
+  const frames=landingFrames(false)
+  const p=frames[0].players[0]
+  const model=modelFor(p), live=modelFor(p), confirmed=modelFor(p)
+  try {
+    const poses=new Map()
+    for (const s of frames) {
+      confirmed.draw(s,60,{tickFraction:1},s.players[0])
+      poses.set(s.tick,rigPose(confirmed))
+      if (s.tick<=5236) for (const m of [model,live]) m.draw(s,60,{poseTick:s.tick-3},s.players[0])
+    }
+    for (const s of [...frames,...frames.slice(-7)]) {
+      model.draw(s,60,{replay:true,tickFraction:1},s.players[0])
+      assert.deepEqual(rigPose(model),poses.get(s.tick))
+    }
+    for (const s of frames.filter(s=>s.tick>5236)) {
+      for (const m of [model,live]) m.draw(s,60,{poseTick:s.tick-3},s.players[0])
+      assert.deepEqual(rigPose(model),rigPose(live))
+    }
+  } finally { model.dispose();live.dispose();confirmed.dispose() }
+})
+
 test('an opposite-foot exchange retains its own landing across a skipped dribble', () => {
   const frames = landingFrames(true)
   const m = modelFor(frames[0].players[0])

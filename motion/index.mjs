@@ -159,7 +159,9 @@ function createSolver(THREE, { root, joints }) {
     // A quick pass off the dribbling foot can catch the other boot in
     // mid-swing. Land near its last world position, leaving an existing
     // plant, a braced cutback or a change of kicking foot alone.
-    if (!reset && planted===undefined && brace===undefined && named===kicking &&
+    // On a live cursor the last solve can be a hidden swing between
+    // packets. Capping from that point would displace the visible plant.
+    if (cursor===undefined && !reset && planted===undefined && brace===undefined && named===kicking &&
         contact?.kind==='dribble' && previousFoot===kicking && passes.has(kind) &&
         event.tick-contact.tick<=16 && speed<4) standing.land(support,.126)
     const transfer = !reset && carry.ready(kicking) && named === kicking && fore < -.16

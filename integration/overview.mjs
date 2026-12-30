@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { createPitch, pitch } from '../pitch/index.mjs'
 import { chooseKits } from '../identity/index.mjs'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { clubs } from '../roster/index.mjs'
 
 /** Orthographic match view for browsers without WebGL2. Use B01's actual paint mesh. */
@@ -46,9 +47,10 @@ export function createOverview(canvas) {
     ctx.lineWidth = .18
     for (const sign of [-1,1]) ctx.strokeRect(sign*pitch.postX,-pitch.postZ,
       sign*pitch.net.depth,pitch.postZ*2)
+    const keepers = [effectiveKeeper(s,0),effectiveKeeper(s,1)]
     for (const p of s.players) {
       if (p.red) continue
-      const kit = kits[(p.team ? 'away':'home')+(p.position==='GK' ? 'Keeper':'')]
+      const kit = kits[(p.team ? 'away':'home')+(p===keepers[p.team] ? 'Keeper':'')]
       dot(p.pos.x,p.pos.z,1,kit.primary,kit.secondary)
       ctx.textAlign = 'center'
       ctx.font = 'bold 1.1px system-ui'

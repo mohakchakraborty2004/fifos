@@ -10,6 +10,7 @@ import { createCamera } from '../camera/index.mjs'
 import { chooseKits, kitTexture, kitSurface } from '../identity/index.mjs'
 import { createAthlete } from '../athlete/index.mjs'
 import { createMotion } from '../motion/index.mjs'
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { clubs } from '../roster/index.mjs'
 
 const replayOptions = Object.freeze({replay:true})
@@ -62,14 +63,16 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     teams = ids.map(id => clubs.find(c => c.id === id))
     kits = chooseKits(...teams)
   }
-  function add(p) {
+  function add(p,keeper=false) {
     const club = teams[p.team]
-    const player = club.players.find(q => q.id === p.id)
-    const kit = kits[(p.team ? 'away':'home')+(p.position === 'GK' ? 'Keeper':'')]
+    const roster = club.players.find(q => q.id === p.id)
+    // The shirt pattern and glove geometry both read the display profile.
+    const player = keeper && roster.position !== 'GK' ? {...roster,position:'GK'} : roster
+    const kit = kits[(p.team ? 'away':'home')+(keeper ? 'Keeper':'')]
     const texture = kitTexture(THREE,club,kit,player)
     const athlete = createAthlete(THREE,{player,club,kit,texture,surface})
     scene.add(athlete.root)
-    models.set(p.id,{texture,athlete,motion:createMotion(THREE,athlete)})
+    models.set(p.id,{keeper,texture,athlete,motion:createMotion(THREE,athlete)})
   }
   // Leave time for input callbacks between expensive software frames.
   let nextFrame = 0, submitted = 0, pace = capped
@@ -94,9 +97,13 @@ export function createScene(canvas,{quality:requested='auto',onFrame}={}) {
     prepare(s.clubs)
     if (s.players.length) surface ??= kitSurface(THREE)
     for (const id of models.keys()) if (!s.players.some(p => p.id === id && !p.red)) remove(id)
+    const keepers = [effectiveKeeper(s,0),effectiveKeeper(s,1)]
     for (const p of s.players) {
       if (p.red) continue
-      if (!models.has(p.id)) add(p)
+      const keeper = p === keepers[p.team]
+      const existing = models.get(p.id)
+      if (existing && existing.keeper !== keeper) remove(p.id)
+      if (!models.has(p.id)) add(p,keeper)
       const {motion,athlete} = models.get(p.id)
       const contact = p.id===touch?.playerId ? contactOptions : options
       const poseTick = playerTicks?.[p.id]

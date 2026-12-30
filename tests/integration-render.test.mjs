@@ -383,3 +383,87 @@ test('software Low can bypass only the volume pass without leaking the render ta
   assert.deepEqual(result.frames.map(f=>f.direct),[true,true,false,false])
   assert.ok(result.frames.every(f=>f.rendered===1 && f.players===22 && f.contacts && f.ball && f.grass>0))
 })
+
+test('both views dress the stand-in for a penalty and return the outfielder kit on a reserve handoff',
+  options, /** @param {object} t */ async t=>{
+    const page = await scenePage(t)
+    const results = await page.evaluate(async () => {
+      const load = /** @param {string} path */ path=>import('/'+path+'.mjs')
+      const {createScene} = await load('integration/scene')
+      const {create,step,message} = await load('integration/simulation')
+      const {encodeSnapshot} = await load('sync/index')
+      const {stepMatch} = await load('match/index')
+      const {emitEvent} = await load('integration/events')
+      const {chooseKits} = await load('identity/index')
+      const {clubs} = await load('roster/index')
+      const kits = chooseKits(...['CBA','VGR'].map(id=>clubs.find(/** @param {{id:string}} c */ c=>c.id===id)))
+      const canvas = document.createElement('canvas')
+      const top = createScene(canvas,{quality:'overhead'})
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('Missing canvas')
+      const field = document.createElement('canvas')
+      document.body.append(field)
+      /** @type {Map<string,any>} */
+      let models = new Map()
+      const view = createScene(field,{quality:'low',onFrame(/** @type {{models:Map<string,any>}} */ frame){
+        models = frame.models
+      }})
+      const checks = []
+      for (const team of [0,1]) {
+        const s = create({clubs:['CBA','VGR'],matchId:'kits'+team,seed:42})
+        const standIn = team?'VGR-blu':'CBA-dem', reserve = team?'VGR-cor':'CBA-nor'
+        const keeper = team?'VGR-ave':'CBA-nal', outId = team?'VGR-ves':'CBA-ban'
+        const snapshot = ()=>encodeSnapshot(s,null,-1,0).state
+        const first = snapshot()
+        s.phase = 'live'
+        s.restart = null
+        s.tick++
+        const restart = {kind:'penalty',team:1-team,pos:{x:41.5*s.attack[1-team],z:0}}
+        stepMatch(s,{type:'restart',team:1-team,restart,cards:[{playerId:keeper,color:'red'}]},
+          {dt:1/60,emit:emitEvent.bind(null,s)})
+        for (let i=0;i<31;i++) step(s,[null,null],[true,true])
+        const promoted = snapshot()
+        if (!message(s,team,{v:1,type:'tactics',matchId:s.matchId,seq:1,outId,inId:reserve}).ok)
+          throw new Error('Reserve not admitted')
+        const restored = snapshot()
+        if (promoted.restart.keeperId!==standIn || restored.restart.keeperId!==reserve)
+          throw new Error('Wrong penalty assignment')
+        const shirt = team?'away':'home'
+        let retired = 0, prior, unaffected
+        for (const [state,replay] of [[first,false],[promoted,false],[restored,false],
+          [promoted,true],[restored,true],[restored,false]]) {
+          const before = JSON.stringify(state)
+          top.draw(state,1/60,team,replay)
+          view.draw(state,1/60,team,replay)
+          if (JSON.stringify(state)!==before) throw new Error('View mutated the match')
+          const other = models.get(team?'CBA-nal':'VGR-ave')
+          unaffected ??= other
+          if (!other || other!==unaffected) throw new Error('Unrelated keeper replaced')
+          const active = state===first?keeper:state.restart.keeperId
+          for (const id of new Set([standIn,active])) {
+            const p = state.players.find(/** @param {{id:string}} p */ p=>p.id===id)
+            const color = kits[shirt+(id===active?'Keeper':'')].primary
+            if (!models.has(id)) throw new Error('Missing '+id+' in '+view.quality+' '+Array.from(models.keys()))
+            const texture = models.get(id).texture
+            const point = ctx.getTransform().transformPoint({x:p.pos.x,y:p.pos.z-.63})
+            const rgb = ctx.getImageData(point.x,point.y,1,1).data
+            const pixel = '#'+Array.from(rgb.slice(0,3),v=>v.toString(16).padStart(2,'0')).join('').toUpperCase()
+            checks.push({id,color,pixel,texture:texture.name})
+          }
+          // Four role changes across live play and replay. The final live
+          // restore must reuse the model with the same assignment.
+          const current = models.get(standIn)
+          if (prior!==current) current.texture.addEventListener('dispose',()=>retired++)
+          prior = current
+        }
+        if (retired!==4) throw new Error('Wrong number of retired stand-in kits '+retired)
+      }
+      view.dispose()
+      top.dispose()
+      return checks
+    })
+    for (const {id,color,pixel,texture} of results) {
+      assert.equal(pixel,color,id+' overhead')
+      assert.equal(texture,id.slice(0,3)+'-'+id+'-'+color,id+' 3D')
+    }
+  })

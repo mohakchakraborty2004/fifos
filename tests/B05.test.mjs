@@ -1983,6 +1983,84 @@ test('paused and reloaded seats lose old wind-ups and can immediately start fres
 })
 
 for (const side of /** @type {const} */ ([0, 1])) {
+  for (const mode of ['uninterrupted', 'snapshot', 'opponent disconnect', 'pause', 'reconnect', 'cancel', 'switch']) {
+    test(`seat ${side} buffered receiving pass, ${mode}`, /** @param {test.TestContext} t */ t => {
+      const { host, pair, connect, loops, simulation } = setup(t)
+      const sign = side ? -1 : 1
+      simulation.create = config => {
+        const s = integrated.create({ ...config, seed: 42 })
+        s.phase = 'live'
+        s.restart = null
+        s.possession = null
+        // Isolate a receiver and an incoming ball just outside kicking range.
+        const receiver = s.players[side * 11 + 8]
+        for (const [i, p] of s.players.entries()) {
+          p.pos = p === receiver ? { x: 0, z: 0 } : { x: (i % 11 - 5) * 7, z: p.team ? -29 : 29 }
+          p.home = { ...p.pos }
+        }
+        receiver.facing = { x: sign, z: 0 }
+        s.selected[side] = receiver.id
+        s.ball.pos = { x: 2.35 * sign, y: 0.11, z: 0 }
+        s.ball.vel = { x: -5 * sign, y: 0, z: 0 }
+        return s
+      }
+      simulation.step = hostStep
+      const { a, b, code, load } = pair()
+      const matchId = load(), match = host.rooms.get(code).match
+      const s = match.state, receiver = s.players[side * 11 + 8]
+      const [owner, opponent] = side ? [b, a] : [a, b]
+      const loop = loops[0]
+      loop.advance(12 / 60)
+      const tap = { tick: 13, seq: 1, action: 'pass', edge: 'release', held: 0,
+        move: { x: 0, z: 0 }, aim: { x: sign, z: 0 } }
+      owner.post('input', input(matchId, tap))
+      loop.advance(1 / 60)
+      assert.equal(s.selected[side], receiver.id)
+      assert.equal(receiver.pendingStrike?.tick, 13)
+
+      // Check the scope of clear before AI gets another simulation step.
+      const teammate = s.players[side * 11 + 7]
+      const buffered = receiver.pendingStrike
+      teammate.pendingStrike = buffered
+      if (mode === 'snapshot') match.restore(side)
+      if (mode === 'opponent disconnect') opponent.close()
+      if (mode === 'pause') {
+        a.post('pause')
+        b.post('pause')
+        loop.advance(3)
+        assert.equal(s.tick, 13)
+        a.post('pause')
+      }
+      if (mode === 'reconnect') {
+        owner.close()
+        const fresh = connect()
+        fresh.post('resume', { token: owner.last('welcome').token })
+        const snapshot = fresh.last('snapshot')
+        assert.deepEqual([snapshot.state.tick, snapshot.ack, snapshot.inputSeq], [13, 1, 1])
+        fresh.post('resumed', { resumeId: fresh.last('welcome').resumeId })
+      }
+      assert.equal(teammate.pendingStrike, buffered)
+      delete teammate.pendingStrike
+      if (mode === 'cancel' || mode === 'switch') {
+        const press = { ...tap, action: mode, edge: 'press', aim: { x: 0, z: 0 } }
+        owner.post('input', input(matchId, { ...press, tick: 14, seq: 2 }))
+        loop.advance(1 / 60)
+        if (mode === 'switch') {
+          assert.notEqual(s.selected[side], receiver.id)
+          owner.post('input', input(matchId, { ...press, tick: 15, seq: 3 }))
+          loop.advance(1 / 60)
+          assert.equal(s.selected[side], receiver.id)
+        }
+      }
+      loop.advance((21 - s.tick) / 60)
+      assert.equal(s.tick, 21)
+      const uninterrupted = ['uninterrupted', 'snapshot', 'opponent disconnect'].includes(mode)
+      assert.deepEqual(s.lastTouch && [s.lastTouch.kind, s.lastTouch.tick, s.lastTouch.playerId],
+        uninterrupted ? ['pass', 20, receiver.id] : null)
+      assert.equal(receiver.pendingStrike, undefined)
+    })
+  }
+
   // Mirror the same Ban → Osk kickoff. A hold on input tick 370 traps
   // the pass at simulation tick 371. A release instead shoots first time.
   for (const queued of [false, true]) {

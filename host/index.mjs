@@ -76,6 +76,10 @@ function broadcast(room, message) {
   for (const p of room.seats) send(p?.socket, message)
 }
 
+/**
+ * @param {0|1} seat Disconnected seat in playing order.
+ * @param {number} until Original reconnect deadline in server epoch milliseconds.
+ */
 function disconnectMessage(seat, until) {
   // A restored peer may see only the last few milliseconds of grace.
   return { v: 1, type: 'disconnect', seat, until, serverTime: Date.now() }

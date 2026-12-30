@@ -489,6 +489,10 @@ export function settlePeriodSanctions(state, ruling, ctx) {
   const m = s.discipline
   if (!m) return ruling
   delete m.flight
+  // Retire the hold on the whistle tick, after referee arbitration. Restart
+  // delays share the countdown field and have their own clock.
+  if (m.control) m.control = null
+  if (m.countdown?.kind === 'keeper') m.countdown = null
   const until = ruling && resolvesPlay(ruling, true) ? ruling.t ?? 1 : 1
   if (m.submitted && until < m.submitted.t - 1e-12) m.cards.push(...m.submitted.cards)
   delete m.submitted

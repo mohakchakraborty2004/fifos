@@ -93,7 +93,15 @@ export async function cooperativeGoal(peers, compare, evidence) {
   assert.ok(evidence.throw.tick > evidence.catch.tick)
   evidence.goal = events().find(e => e.type === 'goal')
   assert.equal(evidence.goal?.team, 0)
-  assert.equal(evidence.goal.playerId, keeper.id)
+  assert.ok(!Object.hasOwn(evidence.goal, 'playerId'), 'own goal credited a scorer')
+  // Match the keeper's throw to the last touch in both peers' shared goal frame.
+  evidence.lastTouch = goal.lastTouch
+  assert.equal(evidence.lastTouch?.playerId, keeper.id)
+  assert.equal(evidence.lastTouch.team, keeper.team)
+  assert.equal(evidence.lastTouch.kind, 'throw')
+  assert.equal(evidence.lastTouch.tick, evidence.throw.tick)
+  assert.deepEqual(goal.events.find(e => e.id === evidence.throw.id), evidence.throw)
+  assert.deepEqual(goal.events.find(e => e.id === evidence.goal.id), evidence.goal)
   assert.ok(evidence.goal.tick > evidence.throw.tick)
   assert.deepEqual(goal.score, [1, 0])
 

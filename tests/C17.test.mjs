@@ -277,17 +277,28 @@ test('editor.isOpen follows native dismissal, submission and teardown without mo
   await page.route('http://localhost/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<button id="open">Team</button>' })
-    if (!/^\/lineup\/\w+\.mjs$/.test(path)) return route.abort()
+    if (!/^\/(lineup|match|discipline|contracts|pitch)\/\w+\.mjs$/.test(path)) return route.abort()
     return route.fulfill({ contentType: 'text/javascript', path: fileURLToPath(new URL('..' + path, import.meta.url)) })
   })
   await page.goto('http://localhost/')
-  await page.evaluate(async ({ clubs, room }) => {
-    const { createLineup } = await import('/lineup/index.mjs')
+  const { s } = match()
+  s.phase = 'halftime'
+  s.lifecycle.started = true
+  await page.evaluate(async ({ clubs, room, halftime }) => {
+    const { createLineup, applyTactics } = await import('/lineup/index.mjs')
+    const { substitute } = await import('/match/index.mjs')
     window.sent = []
-    window.editor = createLineup({ root: document.body, clubs, seat: 0, send: msg => sent.push(msg) })
+    window.halftime = halftime
+    // Offline substitutions refresh the editor synchronously during the click.
+    function send(msg) {
+      sent.push(msg)
+      const ctx = { clubs, substitute, dt: 1 / 60, emit() {} }
+      if (msg.matchId && applyTactics(halftime, 0, msg, ctx).ok) editor.update(halftime)
+    }
+    window.editor = createLineup({ root: document.body, clubs, seat: 0, send })
     document.querySelector('#open').onclick = () => editor.open()
     editor.update(room)
-  }, { clubs, room: lobby() })
+  }, { clubs, room: lobby(), halftime: s })
   const isOpen = () => page.evaluate(() => editor.isOpen())
   const open = () => page.click('#open')
   assert.equal(await isOpen(), false)
@@ -318,13 +329,21 @@ test('editor.isOpen follows native dismissal, submission and teardown without mo
   assert.equal(await isOpen(), false)
 
   const change = swap(home)
-  await page.evaluate(s => editor.update(s), { ...fixture(), phase: 'stoppage' })
+  await page.evaluate(() => editor.update(halftime))
   await open()
   await page.click(`.pitch [data-id="${change.outId}"]`)
   await page.click(`.bench [data-id="${change.inId}"]`)
-  await page.click('#confirm')
+  const confirm = page.locator('#confirm')
+  await confirm.focus()
+  assert.ok(await confirm.evaluate(button => button.matches(':focus')))
+  await confirm.click()
+  assert.ok(await confirm.isDisabled())
+  assert.ok(await page.evaluate(() => document.activeElement === document.body))
   assert.equal(await isOpen(), true)
   assert.deepEqual(await page.evaluate(() => sent[1]), { ...change, seq: 2 })
+  assert.equal(await page.locator(`.pitch [data-id="${change.inId}"]`).count(), 1)
+  await page.keyboard.press('Tab')
+  assert.equal(await isOpen(), true)
   await page.evaluate(s => editor.update(s), { ...fixture(), players: [] })
   assert.equal(await isOpen(), false)
 

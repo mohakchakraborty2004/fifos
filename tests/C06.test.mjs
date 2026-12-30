@@ -3651,3 +3651,62 @@ test('a later contact cut cannot restart a finished shot from a retained event',
   assert.equal(update(rebound),undefined)
   assert.equal(clock.retired,shot.tick)
 })
+
+for (const release of [370,371]) test(`live shot ${release} holds the brace through a short turn until the kicking foot lands`,async()=>{
+  const {create,step}=await import('../integration/simulation.mjs')
+  const {command,xy}=await import('../sim-qa/support.mjs')
+  const {createSync,encodeSnapshot}=await import('../sync/index.mjs')
+  const {readPresentation}=await import('../sync/presentation.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  // A return pass, a first-time shot, then an automatic selection change.
+  // The shooter barely moves as his heading turns away and back.
+  const s=create({matchId:'live',seed:42,clubs:['CBA','VGR']})
+  s.restart.team=0
+  let base
+  const packets=[]
+  for(let i=0;i<=411;i++) {
+    if(i%3===0) {
+      packets[i]=encodeSnapshot(s,base,i,1.8e12+i*1000/60)
+      base=structuredClone(s)
+    }
+    const pass=i>=244 && i<=256, shot=i>=335 && i<=release
+    const start=pass?244:335, end=pass?256:release
+    const kick=pass||shot ? {action:pass?'pass':'shot',aim:xy(pass?-1:1),
+      held:(i-start)/60,edge:i===start?'press':i===end?'release':'hold'} : {}
+    step(s,i<183?[null,null]:[0,1].map(team=>
+      command(s,team,{assist:.5,aim:xy(),...(team?{}:kick)})))
+  }
+  for(const [hz,phase] of [[30,0],[30,1],[60,0],[120,0]]) {
+    let now=0,plant,confirmed=false,landed=false,released=false
+    const sync=createSync({seat:1,send:assert.fail,now:()=>now})
+    const id='CBA-osk'
+    const model=createAthlete(THREE,{player:clubs[0].players.find(q=>q.id===id),club:clubs[0]})
+    const motion=createMotion(THREE,model)
+    const boots=surfaces(model.root).map(mesh=>['left','right'].map(side=>bootGeometry(mesh,side)))
+    try {
+      for(let i=0;i<=411;i+=.5) {
+        now=i*1000/60
+        if(packets[i])assert.ok(sync.receive(packets[i]))
+        if(i && (i-phase)%(60/hz))continue
+        const timing={},frame=sync.sample(now,timing)
+        const actor=frame.players.find(p=>p.id===id)
+        motion.update(actor,frame,1/hz,{poseTick:timing.playerTicks[id]})
+        model.root.updateMatrixWorld(true)
+        if(readPresentation(frame)?.trace?.events.some(e=>e.kind==='shot'))confirmed=true
+        if(i<383)continue
+        const ankle=model.joints.leftFoot.getWorldPosition(vector())
+        plant??=ankle
+        const heights=boots.map(pair=>pair.map(boot=>{
+          boot.draw()
+          return Math.min(...boot.points().map(v=>v.y))
+        }))
+        if(!landed) {
+          assert.ok(ankle.distanceTo(plant)<.001,`${hz}/${phase} unloaded at ${i}`)
+          assert.ok(heights.every(([left])=>Math.abs(left)<.001),`${hz}/${phase} float at ${i} ${heights}`)
+          landed=heights.every(([,right])=>right<.005)
+        } else if(heights.every(([left])=>left>.02)) released=true
+      }
+      assert.ok(confirmed && landed && released,'expected traced strike, landing and toe-off')
+    } finally {sync.dispose();motion.dispose();model.dispose()}
+  }
+})

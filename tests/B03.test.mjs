@@ -11,6 +11,7 @@ const sprint = Object.freeze({
   action: 'none', edge: 'hold', held: 0, sprint: true, shield: false, assist: 0.5
 })
 
+/** @returns {import('../contracts/index.mjs').Player} */
 function player(ratings = {}) {
   return {
     id: 'B03-1', team: 0, position: 'MF', role: 'CM', number: 8,
@@ -26,6 +27,7 @@ function player(ratings = {}) {
 const norm = v => Math.hypot(v.x, v.z)
 const dot = (a, b) => a.x * b.x + a.z * b.z
 
+/** @param {Parameters<typeof movePlayer>[2]} [context] */
 function advance(p, c, ticks, context = ctx) {
   for (let i = 0; i < ticks; i++) {
     const before = { ...p.vel }
@@ -208,6 +210,60 @@ function challenged(kind, lock, durationTicks, speed = 0) {
 function stepAfter(p, age, c = null) {
   return advance(p, c, 1, { dt, tick: 100 + age })
 }
+
+/**
+ * Recording a target must leave prediction and the authoritative step identical.
+ * @param {import('../contracts/index.mjs').Player} p
+ * @param {import('../contracts/index.mjs').Command | null | undefined} c
+ */
+function recordedTarget(p, c, tick = 101) {
+  const predicted = structuredClone(p)
+  const keeperTargets = new Map()
+  movePlayer(predicted, c, Object.freeze({ dt, tick }))
+  movePlayer(p, c, Object.freeze({ dt, tick, keeperTargets }))
+  assert.deepEqual(p, predicted)
+  const target = keeperTargets.get(p.id)
+  assert.ok(target)
+  assert.notEqual(target, p.vel)
+  return target
+}
+
+test('keeper targets include zero during neutral input and the final recovery tick', () => {
+  for (const c of [undefined, null, { ...sprint, move: { x: 0, z: 0 } }, sprint]) {
+    const p = player()
+    p.vel.x = 2
+    if (c === sprint) p.recovery = dt
+    assert.deepEqual(recordedTarget(p, c), { x: 0, z: 0 })
+    assert.ok(p.vel.x > 0 && p.recovery === 0)
+    assert.ok(recordedTarget(p, sprint, 102).x > 7)
+  }
+})
+
+test('keeper targets account for analog input, pressure and fatigue while braking', () => {
+  const run = { ...sprint, sprint: false, move: { x: 0, z: -0.3 } }
+  for (const stamina of [1, 0.375]) {
+    const p = player({ pace: 99, strength: 99 })
+    p.stamina = stamina
+    p.vel.z = -3
+    p.impact = { tick: 100, kind: 'pressure', durationTicks: 10, strength: 0.2, dx: 0, dz: -1 }
+    const neutral = advance(structuredClone(p), null, 1, { dt, tick: 105 })
+    const target = recordedTarget(p, run, 105)
+    assert.equal(target.x, 0)
+    // At half duration this push leaves 98.05% grip on a 6 m/s run.
+    const fitness = stamina === 1 ? 1 : 0.875
+    assert.ok(Math.abs(target.z + 6 * 0.3 * 0.9805 * fitness) < 1e-10)
+    assert.deepEqual(p.vel, neutral.vel)
+  }
+})
+
+test('keeper targets follow sprint release and the braking plant before momentum catches up', () => {
+  const p = advance(player({ pace: 99 }), sprint, 120)
+  assert.deepEqual(recordedTarget(p, sprint), { x: 9.5, z: 0 })
+  assert.deepEqual(recordedTarget(p, { ...sprint, sprint: false }), { x: 6, z: 0 })
+  assert.ok(p.vel.x > 9)
+  assert.equal(norm(recordedTarget(p, { ...sprint, move: { x: -1, z: 0 } })), 0)
+  assert.ok(p.vel.x > 9)
+})
 
 test('pressure limits drive directionally and rewards bracing without injecting a push', () => {
   const p = challenged('pressure', 0, 24)

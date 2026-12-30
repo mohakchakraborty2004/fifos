@@ -84,7 +84,9 @@ function runningHeading(facing, velocity, move, speed) {
  * Missing input means coast under braking. Distances are metres, times seconds.
  * @param {import('../contracts/index.mjs').Player & {impact?:Impact}} p
  * @param {import('../contracts/index.mjs').Command | null | undefined} c
- * @param {Pick<import('../contracts/index.mjs').Context, 'dt'> & {tick?:number}} ctx Absolute simulation tick, falling back to the command tick.
+ * @param {Pick<import('../contracts/index.mjs').Context, 'dt'> & {
+ *   tick?:number, keeperTargets?:Map<string, import('../contracts/index.mjs').V2>
+ * }} ctx Absolute simulation tick, falling back to the command tick.
  * @returns {void}
  */
 export function movePlayer(p, c, ctx) {
@@ -165,6 +167,8 @@ export function movePlayer(p, c, ctx) {
   }
   const targetX = x * targetSpeed * drive
   const targetZ = z * targetSpeed * drive
+  // During keeper possession, distinguish commanded motion from carried momentum.
+  ctx.keeperTargets?.set(p.id, { x: targetX, z: targetZ })
   const dx = targetX - vx
   const dz = targetZ - vz
   const change = Math.hypot(dx, dz)

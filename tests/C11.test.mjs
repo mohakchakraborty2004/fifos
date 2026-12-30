@@ -394,6 +394,56 @@ test('with no previous touch, possession gained beyond the line cannot decide th
   assert.deepEqual(decide(s, ctx), original)
 })
 
+for (const scoring of [0, 1]) {
+  test(`team ${scoring} gets the goal but no scorer credit for an opponent's own goal`, async () => {
+    const make = await matchFactory(42)
+    for (const own of [true, false]) {
+      const { s, teams, tick } = make()
+      const side = own ? 1 - scoring : scoring
+      const player = teams[side].find(p => p.position === (own ? 'DF' : 'FW'))
+      if (!player) throw new Error('Missing fixture player')
+      const end = s.attack[scoring]
+      launch(s, xyz(end * 52.4, 1), xyz(end * 24))
+      const last = { kind: own ? 'pass' : 'shot', team: player.team, playerId: player.id,
+        tick: 0, t: 0.7, pos: { ...s.ball.pos }, deliberate: true, save: false }
+      s.lastTouch = structuredClone(last)
+      tick()
+      assert.deepEqual(s.lastTouch, last)
+      assert.deepEqual(s.score, scoring === 0 ? [1, 0] : [0, 1])
+      assert.deepEqual(s.restart, { kind: 'kickoff', team: 1 - scoring, pos: xy() })
+      const goals = s.events.filter(e => e.type === 'goal')
+      assert.equal(goals.length, 1)
+      assert.equal(goals[0].team, scoring)
+      if (own) assert.equal(Object.hasOwn(goals[0], 'playerId'), false)
+      else assert.equal(goals[0].playerId, player.id)
+    }
+  })
+
+  test(`team ${scoring} scorer credit uses only touches through whole-ball tangency`, async () => {
+    const make = await matchFactory(42)
+    for (const t of [0.25, 0.5, 0.75]) {
+      const { s, context, adjudicate } = make()
+      const end = s.attack[scoring]
+      launch(s, xyz(end * 52.5, 1))
+      const prevLastTouch = { ...touch(scoring, 0.9), playerId: s.selected[scoring],
+        tick: s.tick, pos: { ...s.ball.pos } }
+      const ctx = context()
+      const deflection = { ...touch(1 - scoring, t, 'deflection'), playerId: s.selected[1 - scoring], deliberate: false,
+        tick: s.tick, pos: xyz(end * (52.5 + 0.22 * t), 1) }
+      s.lastTouch = structuredClone(deflection)
+      s.ball.pos = xyz(end * 52.72, 1)
+      const result = adjudicate({ ...ctx, prevLastTouch, touches: [deflection] })
+      if (!result || result.shootout) throw new Error('Expected a match ruling')
+      assert.equal(result.type, 'goal')
+      assert.equal(result.team, scoring)
+      assert.equal(result.t, 0.5)
+      if (t <= 0.5) assert.equal(Object.hasOwn(result, 'playerId'), false)
+      else assert.equal(result.playerId, prevLastTouch.playerId)
+      assert.deepEqual(s.lastTouch, deflection)
+    }
+  })
+}
+
 test('switched ends determine scoring team, including own goals from a previous tick', () => {
   const [s, ctx] = frame([point(0, -52.5), point(1, -52.72)], null)
   s.lastTouch = { ...touch(1, 0.8, 'deflection'), tick: 60 }

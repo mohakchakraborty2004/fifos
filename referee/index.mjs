@@ -94,7 +94,7 @@ function boundary(s, ctx, exit) {
   if (inside && !excluded && (corner || !keeperThrow)) {
     return {
       type: 'goal', team: attacking, reason: 'goal', t, pos,
-      ...(touch && !touch.save ? { playerId: touch.playerId } : {}),
+      ...(touch?.team === attacking && !touch.save ? { playerId: touch.playerId } : {}),
       restart: { kind: 'kickoff', team: defending, pos: restartPosition('kickoff') }
     }
   }

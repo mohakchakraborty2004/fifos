@@ -1021,34 +1021,51 @@ for (const pending of [false, true]) {
     })
 }
 
-test('a same-tick goal reports only the in-play advantage foul through period settlement',
-  requires('referee/index.mjs'), async () => {
+test('a same-tick own goal reports the in-play advantage foul without naming the defender as scorer',
+  requires('referee/index.mjs', 'match/index.mjs', 'contracts/samples.mjs'), async () => {
+    const { samples } = await import('../contracts/samples.mjs')
+    const { createMatch, stepMatch } = await import('../match/index.mjs')
     const { decide } = await import('../referee/index.mjs')
     for (const team of [0, 1]) for (const t of [0.49, 0.5, 0.51]) {
-      const s = match({ possession: team, tick: 1 })
+      const { live } = samples()
+      const s = Object.assign(createMatch(live), { players: live.players, phase: 'live',
+        restart: null, possession: team, tick: 1, clock: 2700 })
       const sign = s.attack[team]
-      const offender = team === 0 ? 'B' : 'A'
-      const victim = team === 0 ? 'A' : 'B'
-      // The defender's own goal still benefits the fouled team.
-      s.lastTouch = { ...touch(offender, 'dribble'), tick: 0 }
-      const foul = challenge({ playerId: offender, victimId: victim, team: 1 - team, reckless: true, t })
+      const defender = s.players.find(p => p.team === 1 - team && p.position === 'DF')
+      s.lastTouch = { ...touch(defender.id, 'dribble', 0, ball(52.5 * sign)), team: defender.team, tick: 0 }
+      const foul = challenge({ playerId: defender.id, victimId: live.selected[team], team: defender.team,
+        reckless: true, t })
       const ctx = { dt: 1 / 60, touches: [], evidence: [foul], prevBall: ball(52.5 * sign),
-        path: [{ t: 0, pos: ball(52.5 * sign) }, { t: 1, pos: ball(52.72 * sign) }] }
+        path: [{ t: 0, pos: ball(52.5 * sign) }, { t: 1, pos: ball(52.72 * sign) }],
+        emit(type, data) { s.events.push({ type, tick: s.tick, ...data }) } }
       const candidate = evaluateFouls(s, ctx)
       assert.equal(candidate.type, 'advantage')
+      assert.equal(candidate.playerId, defender.id)
       assert.equal(ctx.advantageFoulTeam, undefined)
       const goal = finalizeSanctions(s, decide(s, ctx, null, candidate), ctx)
       assert.equal(goal.type, 'goal')
       assert.equal(goal.team, team)
       assert.equal(goal.t, 0.5)
-      assert.equal(goal.playerId, offender)
+      assert.equal(Object.hasOwn(goal, 'playerId'), false)
+      assert.deepEqual(s.score, [0, 0])
       assert.equal(ctx.advantageFoulTeam, t <= goal.t ? 1 - team : undefined)
       assert.equal(s.advantage, null)
       assert.equal(settlePeriodSanctions(s, goal, ctx), goal)
       assert.equal(ctx.advantageFoulTeam, t <= goal.t ? 1 - team : undefined)
-      assert.deepEqual((goal.cards ?? []).map(c => c.color), t <= goal.t ? ['yellow'] : [])
+      assert.deepEqual(goal.cards ?? [], t <= goal.t
+        ? [{ playerId: defender.id, color: 'yellow', reason: 'reckless challenge' }] : [])
+      stepMatch(s, goal, ctx)
+      assert.equal(s.phase, 'goal')
+      assert.equal(s.lastTouch.playerId, defender.id)
+      assert.equal(s.lastTouch.team, 1 - team)
+      assert.deepEqual(s.score, team === 0 ? [1, 0] : [0, 1])
+      assert.equal(defender.yellow, Number(t <= goal.t))
+      assert.equal(s.stats[defender.team].fouls, Number(t <= goal.t))
+      const goals = s.events.filter(e => e.type === 'goal')
+      assert.deepEqual(goals.map(e => e.team), [team])
+      assert.deepEqual(goals[0].score, s.score)
+      assert.equal(Object.hasOwn(goals[0], 'playerId'), false)
       s.tick++
-      s.phase = 'goal'
       ctx.evidence = []
       assert.equal(evaluateFouls(s, ctx), null)
       assert.equal(ctx.advantageFoulTeam, undefined)

@@ -6,6 +6,8 @@ import {matchFactory} from '../sim-qa/match.mjs'
 import {place,launch,xy,xyz,radius} from '../sim-qa/support.mjs'
 import {createSync,encodeSnapshot} from '../sync/index.mjs'
 import {createReplay} from '../replay/index.mjs'
+import {present} from '../hud/presentation.mjs'
+import {clubs} from '../roster/index.mjs'
 import {emitEvent,receiveEvent} from '../integration/events.mjs'
 
 const wire = msg => JSON.parse(JSON.stringify(msg))
@@ -374,4 +376,40 @@ test('a confirmed header completes advantage and keeps the delayed caution for t
   assert.equal(marker.yellow,1)
   assert.equal(s.stats[1].yellowCards,1)
   assert.equal(s.events.filter(e=>e.type==='card').length,1)
+})
+
+test('both HUDs keep the scoring team but omit a defender from own-goal callouts and results',async()=>{
+  const roster=new Map(clubs.flatMap(c=>c.players.map(p=>[p.id,p])))
+  const make=await matchFactory(42)
+  for (const team of [0,1]) for (const own of [true,false]) {
+    const {s,teams,tick}=make()
+    const sign=s.attack[team], player=teams[own?1-team:team][1]
+    place(player,52.08*sign,0).facing=xy(sign)
+    launch(s,xyz(52.48*sign,radius),xyz(3*sign))
+    s.possession=player.team
+    s.lastTouch={kind:'dribble',playerId:player.id,team:player.team,tick:0,t:.5,
+      pos:{...s.ball.pos},deliberate:true,save:false}
+    const before=structuredClone(s)
+    while (s.tick<3) tick()
+    assert.equal(s.phase,'goal')
+    assert.deepEqual(s.lastTouch,before.lastTouch)
+    assert.deepEqual(s.score,team?[0,1]:[1,0])
+    assert.deepEqual(s.stats.map(p=>p.goals),s.score)
+    const goals=s.events.filter(e=>e.type==='goal')
+    assert.equal(goals.length,1)
+    assert.equal(goals[0].team,team)
+    assert.equal(Object.hasOwn(goals[0],'playerId'),!own)
+    if (!own) assert.equal(goals[0].playerId,player.id)
+    const text='Goal · '+s.clubs[team]+(own?'':' · '+roster.get(player.id).shortName)
+    for (const seat of [0,1]) {
+      const client=createSync({seat,send:assert.fail})
+      assert.ok(client.receive(packet(before)))
+      assert.ok(client.receive(packet(s,before)))
+      const state=client.sample()
+      assert.deepEqual(present(state,roster,seat,{}).broadcast.lines,[text])
+      const result=present({...state,phase:'fulltime'},roster,seat,{}).broadcast.summary
+      assert.deepEqual(result.events,[text])
+      client.dispose()
+    }
+  }
 })

@@ -381,3 +381,51 @@ test('a stationary penalty taker recovers at rest and can move again after the s
     assert.deepEqual(play({move:xy(-.6,-.8),shield:true,aim:xy(0,-1)}),standing)
   }
 })
+
+for (const team of /** @type {const} */ ([0,1])) {
+  test('host charge stays with the player selected at receipt for seat '+team,async()=>{
+    const {s,teams}= (await matchFactory(42))()
+    const sign=s.attack[team]
+    const receiver=teams[team][7]
+    s.selected[team]=teams[team][8].id
+    place(receiver,30*sign,0).facing=xy(sign)
+    s.ball.pos={x:30.62*sign,y:.11,z:0}
+    const run=(held=0,validated=false,samePlayer=false)=>{
+      const state=structuredClone(s)
+      if (samePlayer) state.selected[team]=receiver.id
+      const c=Object.freeze(command(state,team,{action:'power',edge:'release',held}))
+      step(state,team?[null,c]:[c,null],[true,true],[null,null],validated)
+      assert.equal(state.selected[team],receiver.id)
+      assert.equal(state.lastTouch?.playerId,receiver.id)
+      assert.equal(c.held,held)
+      return state.ball.vel
+    }
+    const tap=run()
+    assert.deepEqual(run(.7,true),tap)
+    assert.notDeepEqual(run(.7,false),tap)
+    assert.deepEqual(run(.7,true,true),run(.7,false,true))
+  })
+
+  test('only validated human releases bypass legacy restart charge for seat '+team,async()=>{
+    const {s}= (await matchFactory(42))()
+    s.phase='restart'
+    s.restart={kind:'direct',team,pos:xy(30*s.attack[team])}
+    step(s)
+    const hold=command(s,team,{action:'shot',edge:'hold',held:.5})
+    step(s,team?[null,hold]:[hold,null])
+    const run=(validated=false,held=0,connected=true,carry=false)=>{
+      const state=structuredClone(s)
+      const release=Object.freeze(command(state,team,{seq:0,action:'shot',edge:'release',held}))
+      const seats=[true,true]
+      seats[team]=connected
+      step(state,team?[null,release]:[release,null],seats,carry?[null,null]:undefined,validated)
+      return state
+    }
+    const tap=run(true)
+    assert.equal(tap.lastTouch?.kind,'shot')
+    assert.notDeepEqual(tap.ball.vel,run().ball.vel)
+    assert.deepEqual(run(false,0,true,true),run())
+    assert.deepEqual(run(true,.5).ball.vel,run().ball.vel)
+    assert.deepEqual(run(true,0,false),run(false,0,false))
+  })
+}

@@ -201,6 +201,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {Contact[]} contacts
  * @property {Touch[]} touches
  * @property {object[]} evidence Includes KeeperContactEvidence and KeeperApproachEvidence during hand control
+ * @property {boolean} [authoritativeHeld] An accepted human taker command has a host-bounded duration, including zero.
  * @property {Map<string,V2>} [keeperTargets] Desired world velocities in m/s by player ID before applying traction on a held-ball step
  * @property {ReadonlySet<string>} [recoveryLocked] Players whose movement input was locked on entry to a held-ball step
  * @property {V3} prevBall

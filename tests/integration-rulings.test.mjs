@@ -25,9 +25,33 @@ function paired(t,s,observe) {
     client:createSync({seat,send:assert.fail,now:Date.now}),
     replay:createReplay({seat,send:assert.fail}),events:[]
   }))
+  // Some rulings start on the strike tick itself (including a first touch
+  // immediately after a drop). Stage that one solver input explicitly.
+  // Never send it as a client command or replace an actual queued sample.
+  /** @type {{team:number,command:import('../contracts/index.mjs').Command}|undefined} */
+  let staged
+  /** @param {number} team @param {object} fields */
+  function stageStrike(team,fields) {
+    assert.equal(staged,undefined)
+    staged={team,command:command(s,team,{...fields,edge:'release'})}
+  }
+  /** @type {typeof step} */
+  function simulate(state,inputs=[],...args) {
+    if (staged) {
+      const fixture=staged
+      staged=undefined
+      assert.equal(inputs[fixture.team],null)
+      assert.equal(state.tick+1,fixture.command.tick)
+      inputs=inputs.slice()
+      inputs[fixture.team]=fixture.command
+    }
+    return step(state,inputs,...args)
+  }
+  const seats=[{socket:1},{socket:2}]
   const host = createMatch({
-    config:{},simulation:{create:()=>s,step,message},codec:{encodeSnapshot},monotonicNow:Date.now,
-    seats:[{socket:1},{socket:2}],createLoop(options){return loop=createLoop(options)},
+    config:{},simulation:{create:()=>s,step:simulate,message},codec:{encodeSnapshot},
+    // Keep fractional milliseconds for charge timing. Date still drives snapshots.
+    monotonicNow:()=>s.tick*1000/60,seats,createLoop(options){return loop=createLoop(options)},
     send(socket,packet) {
       const view = views[socket-1]
       const {client,replay,events} = view
@@ -60,7 +84,7 @@ function paired(t,s,observe) {
       assert.equal(s.tick,before+1)
     }
   }
-  return {host,views,advance}
+  return {host,stageStrike,views,advance,seats}
 }
 
 for (const [boundary,x,z,dx,dz] of [
@@ -121,8 +145,8 @@ async function powerChallenge(t,team,{challenge,x=38,action='slide',late=false,e
   if (offside) place(teams[team][6],offside.x*sign,offside.z)
   launch(s,xyz(35.62*sign,.11))
   if (expiry) s.clock=2700-expiry/8
-  const {host,views,advance}=paired(t,s)
-  host.input(team,command(s,team,{action:'power',edge:'release',held:.7,aim:xy(sign)}))
+  const {host,stageStrike,views,advance}=paired(t,s)
+  stageStrike(team,{action:'power',held:.7,aim:xy(sign)})
   advance(challenge-1)
   assert.equal(s.possession,null)
   assert.deepEqual([s.lastTouch.tick,s.lastTouch.kind,s.lastTouch.playerId],[1,'power',shooter.id])
@@ -194,10 +218,10 @@ async function deflectedShot(t,team,{x=51.5,z=.3,keeperX,offside=false,soft=fals
   if (keeperX) place(teams[other][0],keeperX*sign,0)
   if (offside) place(teams[team][6],52.25*sign,-1.3)
   launch(s,xyz(35.62*sign,.11))
-  const {host,views,advance}=paired(t,s,(_,msg)=>{
+  const {host,stageStrike,views,advance}=paired(t,s,(_,msg)=>{
     assert.equal(Object.hasOwn((msg.state ?? msg.patch)?.discipline ?? {},'flight'),false)
   })
-  host.input(team,command(s,team,{action:soft ? 'shot' : 'power',edge:'release',held:soft ? .1 : .7,aim:xy(sign)}))
+  stageStrike(team,{action:soft ? 'shot' : 'power',held:soft ? .1 : .7,aim:xy(sign)})
   advance(1)
   const strike={tick:s.lastTouch.tick,t:s.lastTouch.t}
   function challenge(gap) {
@@ -401,14 +425,17 @@ for (const team of [0,1]) for (const [challenge,expiry] of [[19,19],[19,20],[35-
     for (const {state} of views) assert.deepEqual(state.restart,s.restart)
     advance(expiry+30)
     assert.equal(s.phase,'restart')
-    host.input(team,command(s,team,{action:'shot',edge:'release',held:.5,aim:xy(.6*sign,.8)}))
     advance(expiry+31)
+    host.input(team,command(s,team,{action:'shot',edge:'press',aim:xy(.6*sign,.8)}))
+    advance(expiry+61)
+    host.input(team,command(s,team,{action:'shot',edge:'release',held:.5,aim:xy(.6*sign,.8)}))
+    advance(expiry+62)
     assert.equal(s.lastRestart.kind,'penalty')
     assert.equal(s.lastTouch.kind,'shot')
-    advance(expiry+90)
+    advance(expiry+121)
     assert.equal(s.phase,'goal')
     assert.equal(s.restart,null)
-    advance(expiry+246)
+    advance(expiry+277)
     for (const state of [s,...views.map(v=>v.state)]) {
       assert.equal(state.phase,'halftime')
       assert.equal(state.score[team],1)
@@ -495,8 +522,8 @@ for (const team of [0,1]) for (const [scenario,x,gap] of [
   launch(s,xyz((x+.6)*sign,.11,25*sign))
   const expiry=scenario==='at expiry'
   if (expiry) s.clock=2700
-  const {host,views,advance}=paired(t,s)
-  host.input(team,command(s,team,{action:'power',edge:'release',held:.7,aim:xy(sign)}))
+  const {host,stageStrike,views,advance}=paired(t,s)
+  stageStrike(team,{action:'power',held:.7,aim:xy(sign)})
   host.input(offender,command(s,offender,{action:'slide',edge:'press',aim:xy(sign)}))
   advance(1)
   const late=scenario==='challenge after crossing'
@@ -1202,7 +1229,7 @@ for (const team of [0,1]) for (const shootout of [false,true]) {
         s.phase = 'restart'
         s.restart = {kind:'penalty',team,pos:xy(41.5*sign)}
       }
-      const {host,views,advance} = paired(t,s)
+      const {host,stageStrike,views,advance} = paired(t,s)
       const id = team?'CBA-dem':'VGR-blu'
       advance(3)
       assert.equal(s.restart.keeperId,id)
@@ -1213,8 +1240,8 @@ for (const team of [0,1]) for (const shootout of [false,true]) {
         host.input(defending,command(s,defending,{action:'rush',edge:'press',aim:xy(0,dive)}))
       }
       advance(15)
-      host.input(team,command(s,team,{action:'shot',edge:'release',
-        held:dive ? .5 : .1,aim:dive ? xy(.6*sign,.45) : xy(sign)}))
+      stageStrike(team,{action:'shot',
+        held:dive ? .5 : .1,aim:dive ? xy(.6*sign,.45) : xy(sign)})
       advance(18)
       for (const state of [s,...views.map(v=>v.client.sample())]) {
         assert.equal(state.restart,null)
@@ -1385,14 +1412,14 @@ for (const team of [0,1]) {
       s.clock = 2700
       s.penaltyExtended = true
       s.restart = {kind:'penalty',team,pos:xy(41.5*sign)}
-      const {host,views,advance} = paired(t,s)
+      const {host,stageStrike,views,advance} = paired(t,s)
       advance(10)
       const id = s.restart.keeperId
       assert.equal(id,effectiveKeeper(s,defending).id)
       if (standIn) host.input(defending,command(s,defending,{action:'rush',edge:'press',aim:xy(0,1)}))
       advance(15)
-      host.input(team,command(s,team,{action:'shot',edge:'release',
-        held:standIn ? .5 : .1,aim:xy(.6*sign,standIn || team===0 ? .45 : .3)}))
+      stageStrike(team,{action:'shot',
+        held:standIn ? .5 : .1,aim:xy(.6*sign,standIn || team===0 ? .45 : .3)})
       const contact = standIn ? 41 : 53
       advance(contact)
       assert.equal(s.lastTouch.playerId,id)
@@ -1611,7 +1638,12 @@ for (const team of [0,1]) for (const role of ['reserve','stand-in','injured','cl
       }
     }
     check()
-    advance(s.tick+120)
+    advance(s.tick+69)
+    if (role==='stand-in' || role==='reserve') {
+      const striker = 1-team
+      host.input(striker,command(s,striker,{action:'power',edge:'press',aim:xy(.998*s.attack[striker],.04)}))
+    }
+    advance(s.tick+51)
     check()
     if (role==='stand-in' || role==='reserve') {
       // The unguarded goal used to concede directly from this kickoff.
@@ -1773,7 +1805,7 @@ for (const team of [0,1]) for (const kind of ['corner','throw']) {
       check(client.sample())
       assert.equal(events.filter(e=>e.type==='sub' && e.playerId===reserve).length,1)
     }
-    host.input(team,command(s,team,{action:'pass',edge:'release',held:.25,aim:xy(-sign*.5,-1)}))
+    host.input(team,command(s,team,{action:'pass',edge:'release',aim:xy(-sign*.5,-1)}))
     advance(639)
     assert.equal(s.phase,'live')
     for (const {client,events} of views) {
@@ -2121,10 +2153,15 @@ for (const team of [0,1]) for (const shootout of [false,true]) {
         advance(21)
         assert.equal(s.restart.run,undefined)
         play(22,{action:'shot',edge:'press',aim:aim(side)})
-        const hold={action:'shot',edge:'hold',held:.5,aim:aim(-side),move:xy(0,-side)}
+        const hold={action:'shot',edge:'hold',held:.05,aim:aim(-side),move:xy(0,-side)}
         play(23,hold)
         play(25,run?{action:'run',edge:'press',aim:aim(side)}:hold)
-        advance(30)
+        // Q may cancel a charge on the host. Start the scoring wind-up
+        // explicitly and give it the full half second before release.
+        advance(26)
+        play(27,{...hold,edge:'press',held:0})
+        advance(29)
+        play(30,hold)
         assert.equal(s.restart.run,undefined)
         assert.equal(s.restart.charge.aim.z+first.aim.z,0)
         assert.equal(s.restart.charge.curl+first.curl,0)
@@ -2143,24 +2180,28 @@ for (const team of [0,1]) for (const shootout of [false,true]) {
         }
         reference??=frames
 
-        // An untimed release must use the retained authoritative charge.
+        for (let tick=33;tick<=54;tick+=3) {
+          advance(tick-1)
+          play(tick,{...hold,held:(tick-27)/60})
+        }
+        advance(56)
         const direction=side||1
-        play(31,{action:'shot',edge:'release',held:0,aim:aim(-direction),move:xy(0,-direction)})
+        play(57,{action:'shot',edge:'release',held:.5,aim:aim(-direction),move:xy(0,-direction)})
         assert.equal(s.lastTouch.kind,'shot')
         assert.ok(-direction*s.ball.vel.z>7)
         assert.equal(Math.sign(s.ball.spin.y),-direction*sign)
-        advance(33)
+        advance(60)
         for (const {state} of views) {
           assert.equal(state.restart,null)
           assert.deepEqual(state.ball,s.ball)
         }
-        advance(60)
+        advance(87)
         for (const {state,replay,events} of views) {
           assert.equal((shootout?state.shootout.score:state.score)[team],1)
           assert.equal(events.filter(e=>e.type==='kick').length,1)
           if (shootout) assert.equal(replay.sample(0),null)
           else {
-            assert.equal(replay.sample(0).tick,31)
+            assert.equal(replay.sample(0).tick,57)
             assert.equal(replay.sample(0).restart,null)
           }
         }
@@ -2193,7 +2234,7 @@ for (const team of [0,1]) for (const [change,fresh] of [
   assert.equal(keeperId!==natural.id,change==='stand-in')
   const rush=(seq,z)=>host.input(team,command(s,team,{seq,action:'rush',edge:'press',aim:xy(0,z)}))
   rush(7,1)
-  host.input(taking,command(s,taking,{action:'shot',edge:'hold',aim:xy(sign,.45),held:.1}))
+  host.input(taking,command(s,taking,{action:'shot',edge:'hold',aim:xy(sign,.45),held:.05}))
   const reserve=team?'VGR-cor':'CBA-nor'
   const outId=change==='natural'||change==='rejected'?natural.id:(team?'VGR-ves':'CBA-ban')
   const inId=change==='unrelated'?(team?'VGR-dun':'CBA-fel'):change==='rejected'?outId:reserve
@@ -2218,7 +2259,7 @@ for (const team of [0,1]) for (const [change,fresh] of [
   advance(9)
   assert.equal(views[team].ack,fresh?8:changed?4:7)
   assert.equal(views[taking].ack,7)
-  assert.equal(s.restart.charge.held,.1)
+  assert.equal(s.restart.charge.held,.05)
   assert.equal(s.restart.charge.action,'shot')
   for (const {client} of views) {
     const r=client.sample().restart
@@ -2368,9 +2409,9 @@ function pairedBackPass(t,team,{standIn=false,angle=0,assist=.5,held=.5,offset=.
   passer.pos=xy(-39.5*sign,z)
   passer.facing=xy(-sign)
   launch(s,xyz(-40*sign,.11,z))
-  const {host,views,advance}=paired(t,s)
+  const {host,stageStrike,views,advance}=paired(t,s)
   const aim=xy(-sign*Math.cos(angle),-sign*Math.sin(angle))
-  host.input(team,command(s,team,{action:'pass',edge:'release',held,assist,aim}))
+  stageStrike(team,{action:'pass',held,assist,aim})
   return {s,sign,passer,keeper,host,views,advance}
 }
 
@@ -2477,7 +2518,7 @@ for (const team of [0,1]) test('seat '+team+' cannot rehandle its own throw afte
   const {host,views,advance}=paired(t,s)
   advance(302)
   const angle=Math.atan2(3.66-z+.09,5.86)
-  host.input(team,command(s,team,{action:'pass',edge:'release',held:.3,
+  host.input(team,command(s,team,{action:'pass',edge:'release',
     aim:xy(-sign*Math.cos(angle),sign*Math.sin(angle))}))
   advance(team?384:377)
   assert.equal(s.lastTouch.kind,'block')
@@ -2579,7 +2620,7 @@ for (const team of [0,1]) for (const [change,at] of [
     first.pos = xy(mark.x-.5*sign,mark.z)
     first.facing = xy(sign)
     s.selected[team] = first.id
-    host.input(team,command(s,team,{action:'power',edge:'release',held:.85,aim:xy(sign,.08)}))
+    host.input(team,command(s,team,{action:'power',edge:'release',aim:xy(sign,.08)}))
     advance(29)
     for (const seat of [0,1]) host.restore(seat)
     for (const {state} of views) {
@@ -2599,7 +2640,7 @@ for (const team of [0,1]) for (const touches of ['single','repeated','distinct']
     Object.assign(s,{phase:'restart',tick:250,countdown:0,
       restart:{kind:'drop',team,takerId:nominee.id,pos:xy(31*sign)}})
     s.lifecycle.started = true
-    const {host,views,advance} = paired(t,s)
+    const {host,stageStrike,views,advance} = paired(t,s)
     advance(278)
     assert.equal(s.phase,'live')
     assert.equal(s.lastTouch,null)
@@ -2625,7 +2666,7 @@ for (const team of [0,1]) for (const touches of ['single','repeated','distinct']
       place(nominee,30.5*sign,0).facing = xy(sign)
       s.selected[team] = nominee.id
     }
-    host.input(team,command(s,team,{action:'power',edge:'release',held:.85,aim:xy(sign,.08)}))
+    stageStrike(team,{action:'power',held:.85,aim:xy(sign,.08)})
     const shot = s.tick+1
     advance(shot)
     assert.equal(s.lastTouch.tick,shot)
@@ -2728,7 +2769,7 @@ for (const [side,receiver,receipt] of [[1,'CBA-dem',570],[-1,'CBA-pav',514]]) {
  * @import {State, Team, Event, V2, Restart} from '../contracts/index.mjs'
  * @typedef {ReturnType<typeof import('../match/stats.mjs').createStats>} MatchStats
  * @typedef {State & {stats:[MatchStats,MatchStats], restart:(Restart & {preparedTick?:number})|null}} KeeperState
- * @typedef {{state:KeeperState,events:Event[]} & ReturnType<typeof paired>['views'][number]} KeeperView
+ * @typedef {{state:KeeperState,events:Event[],ack:number} & ReturnType<typeof paired>['views'][number]} KeeperView
  * @typedef {Omit<ReturnType<typeof paired>,'views'> & {views:KeeperView[]}} KeeperPair
  */
 
@@ -2797,6 +2838,7 @@ function deliverAfterHold(s,{host,views,advance},team) {
   // can disguise a taker and keeper stacked on the same spot.
   for (let age=0;age<60;age++) {
     advance(start+age)
+    if (age===53) host.input(team,command(s,team,{action:'pass',edge:'press',assist:.5}))
     assert.deepEqual([s.phase,s.restart?.takerId,s.restart?.preparedTick],['restart',taker,start])
     clear(s)
     for (const seat of [0,1]) {
@@ -2804,8 +2846,12 @@ function deliverAfterHold(s,{host,views,advance},team) {
       clear(views[seat].client.sample())
     }
   }
-  host.input(team,command(s,team,{action:'pass',edge:'release',held:.1,assist:.5}))
+  const delivery=command(s,team,{action:'pass',edge:'release',held:.1,assist:.5})
+  const expected=structuredClone(s)
+  step(expected,team?[null,delivery]:[delivery,null])
+  host.input(team,delivery)
   advance(start+60)
+  assert.deepEqual(s.ball.vel,expected.ball.vel)
   assert.equal(s.phase,'live')
   clear(s)
   for (const {events,client} of views) {
@@ -3004,3 +3050,168 @@ for (const [gap,strength,contact,charged] of /** @type {const} */ ([
     else assert.deepEqual([state.phase,state.ball.heldBy],['live',keeper.id])
   }
 })
+
+for (const team of /** @type {const} */ ([0,1])) for (const action of ['shot','pass']) {
+  for (const mode of ['unmatched','burst','tap','charged','cancel','cleared','pause','zero']) {
+    test('host timing through both restores, seat '+team+' kickoff '+action+' — '+mode,
+      /** @param {object} t */ t=>{
+        const s=/** @type {State & {restart:Restart & {charge?:{held:number}}}} */ (
+          create({clubs:['CBA','VGR'],matchId:'charge',seed:42,settings:{},room:undefined,lineups:undefined}))
+        s.restart.team=team
+        const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+        advance(181)
+        assert.equal(s.restart.charge,undefined)
+        const held=action==='shot' ? .85 : .1
+        const ticks=Math.round(held*60)
+        // 'zero' releases a genuine wind-up at zero. 'tap' starts from idle.
+        const pressing=!['unmatched','tap'].includes(mode)
+        let seq=0
+        const send=(/** @type {object} */ fields)=>{
+          const c=Object.freeze(command(s,team,{seq:seq++,action,held,...fields}))
+          host.input(team,c)
+        }
+        if (pressing) send({edge:'press',held:0})
+        if (pressing && mode!=='burst') {
+          for (let age=3;age<ticks;age+=3) {
+            advance(181+age)
+            send({edge:'hold',held:age/60})
+          }
+          advance(181+ticks)
+          if (mode!=='charged') {
+            send({edge:'hold'})
+            send({edge:'hold'})
+            advance(182+ticks)
+            assert.equal(s.restart.charge?.held,held)
+          }
+          if (mode==='pause') {
+            host.pause(true)
+            host.pause(false)
+          }
+          if (mode==='cleared') host.clear(team)
+          if (mode==='cancel') {
+            send({action:'cancel',edge:'press',held:0})
+            advance(s.tick+1)
+            assert.equal(s.restart.charge,undefined)
+          }
+        }
+        const expected=structuredClone(s)
+        const release=command(expected,team,{action,edge:'release',held:mode==='charged'?held:0})
+        // A tap on the offline solver starts without any previous charge.
+        delete expected.restart.charge
+        if (mode==='burst') step(expected)
+        step(expected,team?[null,release]:[release,null])
+        send({edge:'release',held:mode==='tap'||mode==='zero'?0:held})
+        for (const seat of [0,1]) host.restore(seat)
+        advance(s.tick+(mode==='burst'?2:1))
+        assert.equal(s.lastTouch?.kind,action)
+        assert.deepEqual(s.ball.vel,expected.ball.vel)
+        for (const seat of [0,1]) {
+          host.restore(seat)
+          assert.equal(views[seat].state.lastTouch?.kind,action)
+          assert.deepEqual(views[seat].state.ball.vel,JSON.parse(JSON.stringify(expected.ball.vel)))
+          assert.equal(views[seat].events.filter(/** @param {{type:string}} e */ e=>e.type==='kick').length,1)
+        }
+        assert.equal(views[team].ack,seq-1)
+      })
+  }
+}
+
+for (const team of /** @type {const} */ ([0,1])) for (const charged of [false,true]) {
+  test('seat '+team+' live strike uses '+(charged?'observed time':'tap power without a press'),/** @param {object} t */ async t=>{
+    const {s,teams}= (await matchFactory(42))()
+    const sign=s.attack[team], shooter=teams[team][8]
+    s.selected[team]=shooter.id
+    place(shooter,35*sign,0).facing=xy(sign)
+    launch(s,xyz(35.62*sign,.11))
+    const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+    const fields={action:'power',aim:xy(sign)}
+    if (charged) {
+      // Stabilize possession before beginning a timed shot.
+      advance(1)
+      for (let age=0;age<42;age+=3) {
+        assert.equal(s.selected[team],shooter.id)
+        host.input(team,command(s,team,{...fields,edge:age?'hold':'press',held:age/60}))
+        advance(s.tick+3)
+      }
+    }
+    const expected=structuredClone(s)
+    const release=command(expected,team,{...fields,edge:'release',held:charged ? .7 : 0})
+    step(expected,team?[null,release]:[release,null])
+    host.input(team,command(s,team,{...fields,edge:'release',held:.85}))
+    advance(s.tick+1)
+    assert.equal(s.lastTouch?.kind,'power')
+    assert.equal(s.lastTouch?.playerId,shooter.id)
+    assert.deepEqual(s.ball.vel,expected.ball.vel)
+    for (const seat of [0,1]) {
+      host.restore(seat)
+      assert.deepEqual(views[seat].state.ball.vel,JSON.parse(JSON.stringify(expected.ball.vel)))
+    }
+  })
+}
+
+for (const team of /** @type {const} */ ([0,1])) {
+  for (const [age,claim] of /** @type {const} */ ([[6,.1],[9,.15],[10,10/60],[12,.2],[9,.2],[0,.2]])) {
+    test('seat '+team+' incoming pass, '+age+' observed ticks and '+claim+' claimed seconds',
+      /** @param {object} t */ async t=>{
+        const {s,teams}=(await matchFactory(42))()
+        const sign=s.attack[team]
+        const receiver=teams[team][8]
+        s.selected[team]=receiver.id
+        place(receiver,0,0).facing=xy(sign)
+        launch(s,xyz(2.35*sign,.11),xyz(-5*sign))
+        const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+        // Same incoming ball on every run. Vary when the press reaches the
+        // host, including a delayed press and a release without a press.
+        advance(12-age)
+        for (let elapsed=0;elapsed<age;elapsed++) {
+          host.input(team,command(s,team,{action:'pass',edge:elapsed?'hold':'press',
+            held:Math.max(0,claim-(age-elapsed)/60)}))
+          advance(s.tick+1)
+        }
+        host.input(team,command(s,team,{action:'pass',edge:'release',held:claim}))
+        advance(13)
+        const pending=/** @type {{pendingStrike?:{command:{held:number}}}} */ (receiver).pendingStrike
+        if (age<=9) assert.equal(pending?.command.held,age/60)
+        else assert.equal(pending,undefined)
+        advance(21)
+        for (const state of [s,...views.map(v=>v.state)]) {
+          if (age<=9) assert.deepEqual([state.lastTouch?.kind,state.lastTouch?.tick,state.lastTouch?.playerId],
+            ['pass',20,receiver.id])
+          else assert.equal(state.lastTouch,null)
+        }
+      })
+  }
+
+  for (const mode of ['snapshot','cleared','cleared zero']) {
+    test('seat '+team+' direct kick after a same-tick '+mode+' restore',/** @param {object} t */ async t=>{
+      const {s}=(await matchFactory(42))()
+      s.phase='restart'
+      s.restart={kind:'direct',team,pos:xy(30*s.attack[team])}
+      const {host,views,advance,seats}=/** @type {KeeperPair} */ (paired(t,s,undefined))
+      advance(1)
+      for (let age=0;age<=4;age++) {
+        host.input(team,command(s,team,{seq:age,action:'pass',edge:age?'hold':'press',held:age/60}))
+        advance(age+2)
+      }
+      const restart=/** @type {Restart & {charge?:{held:number}}} */ (s.restart)
+      assert.ok(Math.abs((restart.charge?.held??0)-4/60)<1e-12)
+      if (mode!=='snapshot') {
+        const socket=seats[team].socket
+        seats[team].socket=0
+        host.clear(team)
+        seats[team].socket=socket
+      }
+      for (const seat of [0,1]) host.restore(seat)
+      const release=command(s,team,{seq:5,action:'pass',edge:'release',held:mode==='cleared zero'?0:5/60})
+      host.input(team,release)
+      advance(7)
+      const speed=Math.hypot(s.ball.vel.x,s.ball.vel.z)
+      // Five ticks retained across a passive snapshot, zero after handoff.
+      assert.ok(Math.abs(speed-(mode==='snapshot'?8.448:6.984))<.001,String(speed))
+      for (const seat of [0,1]) {
+        host.restore(seat)
+        assert.deepEqual(views[seat].state.ball.vel,JSON.parse(JSON.stringify(s.ball.vel)))
+      }
+    })
+  }
+}

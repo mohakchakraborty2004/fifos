@@ -63,7 +63,8 @@ export function create({matchId, seed, settings, clubs:ids, room, lineups}) {
   return s
 }
 
-function route(s, inputs, connected, carry, ctx) {
+/** @param {string[] | null} owners */
+function route(s, inputs, connected, carry, ctx, owners) {
   let shieldAim
   const previous = [...s.selected]
   const active = sides.map(i => connected[i] && inputs[i]?.matchId === s.matchId ? inputs[i] : null)
@@ -78,7 +79,14 @@ function route(s, inputs, connected, carry, ctx) {
     if (!connected[team] || !id) continue
     // B05 validates wire tick and sequence. Apply the accepted edge on its consumption tick.
     if (active[team]) {
-      ctx.commands[id] = {...active[team],tick:s.tick}
+      const command = {...active[team],tick:s.tick}
+      // A server-timed wind-up belongs to the player who held control at
+      // receipt. Restart assignment and automatic selection can both change it.
+      if (owners) {
+        if (owners[team] !== id) command.held = 0
+        if (s.restart?.team === team && s.restart.takerId === id) ctx.authoritativeHeld = true
+      }
+      ctx.commands[id] = command
       continue
     }
     // C13 can change control in this very tick. Only bridge movement for
@@ -94,13 +102,14 @@ function route(s, inputs, connected, carry, ctx) {
   return shieldAim
 }
 
-function play(s, inputs, connected, carry, ctx) {
+function play(s, inputs, connected, carry, ctx, authoritativeHeld=false) {
+  const owners = authoritativeHeld ? [...s.selected] : null
   const prepared = prepareRestart(s,ctx)
   const penaltyTaker = prepared?.kind === 'penalty' && !prepared.released ? prepared.takerId : null
   // A wind-up belongs to the human taker. A connected input gap keeps
   // it, but a handoff must leave the AI free to take its own restart.
   if (s.restart?.charge && !connected[s.restart.team]) delete s.restart.charge
-  const shieldAim = route(s,inputs,connected,carry,ctx)
+  const shieldAim = route(s,inputs,connected,carry,ctx,owners)
   planAI(s,ctx)
   planKeepers(s,ctx)
   if (s.phase === 'live' && s.ball.heldBy) ctx.keeperTargets = new Map()
@@ -171,8 +180,9 @@ function refreshAfterEntry(s,team,previous) {
  * @param {(import('../contracts/index.mjs').Command|null)[]} [inputs]
  * @param {boolean[]} [connected]
  * @param {({playerId:string,move:import('../contracts/index.mjs').V2,sprint:boolean,shield?:true,aim?:import('../contracts/index.mjs').V2}|null)[]} [carry] Host only.
+ * @param {boolean} [authoritativeHeld] The host bounded human charge times before delivery.
  */
-export function step(s, inputs = [null,null], connected = [true,true], carry) {
+export function step(s, inputs = [null,null], connected = [true,true], carry, authoritativeHeld=false) {
   if (s.phase === 'fulltime') return
   s.tick++
   // Dismissed players and dead ticks bypass movement. Expire the visual
@@ -195,7 +205,7 @@ export function step(s, inputs = [null,null], connected = [true,true], carry) {
   }
   const ctx = context(s)
   const period = s.period
-  if (['live','kickoff','restart','shootout'].includes(s.phase)) play(s,inputs,connected,carry,ctx)
+  if (['live','kickoff','restart','shootout'].includes(s.phase)) play(s,inputs,connected,carry,ctx,authoritativeHeld)
   else if (s.phase === 'goal') stepBall(s,ctx) // The shot can still reach the net.
   const offside = evaluateOffside(s,ctx)
   const foul = evaluateFouls(s,ctx)

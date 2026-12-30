@@ -1055,6 +1055,41 @@ test('a same-tick goal reports only the in-play advantage foul through period se
     }
   })
 
+for (const kind of ['corner', 'throw', 'goalKick']) {
+  test(`a standing ${kind} reports the same-tick advantage foul through the crossing only`,
+    requires('referee/index.mjs'), async () => {
+      const { decide } = await import('../referee/index.mjs')
+      for (const team of [0, 1]) for (const t of [0.2, 0.5, 0.6]) {
+        const s = match({ possession: team, tick: 1 })
+        const sign = s.attack[team]
+        const playerId = team === 0 ? 'B' : 'A'
+        const victimId = team === 0 ? 'A' : 'B'
+        const foul = challenge({ playerId, victimId, team: 1 - team, reckless: true, t })
+        const start = kind === 'throw' ? ball(6, sign * 34) : ball(sign * 52.5, 6)
+        const end = kind === 'throw' ? ball(6, sign * 34.22) : ball(sign * 52.72, 6)
+        // The fouled team wins a corner or throw. Its shot wide also
+        // fulfils advantage even though the opponents get the goal kick.
+        s.lastTouch = { ...touch(playerId, 'dribble'), tick: 0 }
+        const touches = kind === 'goalKick' ? [touch(victimId, 'power', 0.5, ball(sign * 52.61, 6))] : []
+        const ctx = { dt: 1 / 60, touches, evidence: [foul], prevBall: start,
+          path: [{ t: 0, pos: start }, { t: 1, pos: end }] }
+        const candidate = evaluateFouls(s, ctx)
+        assert.equal(candidate.type, 'advantage')
+        const ruling = decide(s, ctx, null, candidate)
+        assert.equal(ruling.restart.kind, kind)
+        assert.equal(ruling.team, kind === 'goalKick' ? 1 - team : team)
+        assert.equal(ruling.t, 0.5)
+        const settled = finalizeSanctions(s, ruling, ctx)
+        const expected = t <= ruling.t ? 1 - team : undefined
+        assert.equal(ctx.advantageFoulTeam, expected)
+        assert.equal(settlePeriodSanctions(s, settled, ctx), settled)
+        assert.equal(ctx.advantageFoulTeam, expected)
+        assert.deepEqual((settled.cards ?? []).map(c => c.playerId), t <= ruling.t ? [playerId] : [])
+        assert.equal(s.advantage, null)
+      }
+    })
+}
+
 test('only an unfulfilled advantage at the crossing can cancel an opposing goal', () => {
   const goal = { type: 'goal', team: 1, reason: 'goal', t: 0.5 }
   const foul = challenge({ reckless: true, pos: point(-23, 8) })
@@ -1103,6 +1138,7 @@ test('only an opposing line restart recalls an unfulfilled advantage at the cros
         assert.deepEqual(recall.restart, { kind: 'direct', team: 0, pos: foul.pos })
       }
       const settled = finalizeSanctions(s, recall ?? line, ctx)
+      assert.equal(ctx.advantageFoulTeam, undefined)
       assert.deepEqual(settled.cards, [{ playerId: 'B', color: 'yellow', reason: 'reckless challenge' }])
       assert.equal(s.advantage, null)
       assert.equal(settlePeriodSanctions(s, null, ctx), null)

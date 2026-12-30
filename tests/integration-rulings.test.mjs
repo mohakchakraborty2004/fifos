@@ -152,6 +152,61 @@ for (const team of [0,1]) for (const [scenario,x,gap,goalTick] of [
   }
 })
 
+for (const team of [0,1]) for (const [scenario,x,gap] of [
+  ['same tick',51.6,1], ['next tick',51.4,1], ['at expiry',51.6,1], ['challenge after crossing',51.7,1.44]
+]) test('standing goal kick after a power shot by seat '+team+' — '+scenario,async t=>{
+  const {s,teams} = (await matchFactory(20260011))()
+  const sign=s.attack[team], offender=1-team
+  const runner=teams[team].find(p=>p.position==='FW')
+  const marker=teams[offender].find(p=>p.position==='DF')
+  s.selected[team]=runner.id
+  s.selected[offender]=marker.id
+  s.nextSelected=[...s.selected]
+  place(runner,x*sign,25*sign).facing=xy(sign)
+  place(marker,(x-gap)*sign,25*sign).facing=xy(sign)
+  launch(s,xyz((x+.6)*sign,.11,25*sign))
+  const expiry=scenario==='at expiry'
+  if (expiry) s.clock=2700
+  const {host,views,advance}=paired(t,s)
+  host.input(team,command(s,team,{action:'power',edge:'release',held:.7,aim:xy(sign)}))
+  host.input(offender,command(s,offender,{action:'slide',edge:'press',aim:xy(sign)}))
+  advance(1)
+  const late=scenario==='challenge after crossing'
+  const tackle=s.events.find(e=>e.type==='tackle')
+  assert.equal(tackle.playerId,marker.id)
+  assert.equal(tackle.t>.75,late)
+  if (scenario==='next tick') {
+    assert.equal(s.advantage.team,team)
+    assert.equal(s.stats[offender].fouls,1)
+    advance(2)
+  }
+  if (expiry) {
+    assert.equal(s.phase,'halftime')
+    assert.equal(s.restart,null)
+  } else {
+    assert.equal(s.restart.kind,'goalKick')
+    assert.equal(s.restart.team,offender)
+  }
+  assert.equal(s.advantage,null)
+  const expected=late?0:1
+  assert.equal(s.stats[offender].fouls,expected)
+  advance(6)
+  for (const seat of [0,1]) host.restore(seat)
+  for (const state of [s,...views.map(v=>v.client.sample())]) {
+    assert.deepEqual(state.score,[0,0])
+    assert.equal(state.stats[team].fouls,0)
+    assert.equal(state.stats[offender].fouls,expected)
+    assert.equal(state.stats[offender].yellowCards,expected)
+    assert.deepEqual(state.personnel[offender].cautions.map(c=>c.playerId),late?[]:[marker.id])
+    assert.ok(!JSON.stringify(state).includes('advantageFoulTeam'))
+  }
+  for (const {events} of views) {
+    assert.deepEqual(events.filter(e=>e.type==='card').map(e=>[e.playerId,e.color]),late?[]:[[marker.id,'yellow']])
+    assert.deepEqual(events.filter(e=>e.type==='whistle').map(e=>[e.tick,e.restart.kind]),
+      expiry?[]:[[scenario==='next tick'?2:1,'goalKick']])
+  }
+})
+
 for (const team of [0,1]) for (const late of [false,true]) {
   test('seat '+team+' faces the reserve keeper substituted '+(late?'after':'before')+' penalty setup',t=>{
     const s = create({clubs:['CBA','VGR'],matchId:'keeper-change',seed:42})

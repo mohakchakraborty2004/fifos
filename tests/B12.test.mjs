@@ -771,17 +771,54 @@ test('shoot-out eligibility and match booking totals include a dismissal at the 
   assert.deepEqual(s.discipline.cards, [])
 })
 
-test('last-tick goal keeps the referee ruling and already finalized cards through the hold', () => {
-  const s = nearWhistle(2, 1)
-  const path = [{ t: 0, pos: { x: -52.5, y: 1, z: 0 } }, { t: 1, pos: { x: -52.72, y: 1, z: 0 } }]
-  const ruling = officiate(s, [reckless()], path)
-  assert.equal(ruling.type, 'goal')
-  assert.equal(s.phase, 'goal')
-  assert.equal(s.stats[1].yellowCards, 1)
-  wait(s, 180)
-  assert.equal(s.winner, 0)
-  assert.deepEqual(s.score, [1, 0])
-  assert.deepEqual(s.events.map(e => e.type), ['card', 'goal', 'fulltime'])
+test('a standing goal charges the earlier advantage foul once, including a cardless home foul', () => {
+  for (const timing of ['same tick', 'previous tick', 'after crossing']) {
+    const s = fixture()
+    take(s)
+    s.lastRestart.otherTouched = true
+    s.possession = 1
+    const challenge = { ...reckless('CBA1'), team: 0, victimId: 'VGR1',
+      reckless: false, careless: true, t: timing === 'after crossing' ? 0.9 : 0.1 }
+    const prior = timing === 'previous tick'
+    if (prior) assert.equal(officiate(s, [challenge]).type, 'advantage')
+    const path = [{ t: 0, pos: { x: -52.5, y: 1, z: 0 } }, { t: 1, pos: { x: -52.72, y: 1, z: 0 } }]
+    const ruling = officiate(s, prior ? [] : [challenge], path)
+    assert.equal(ruling.type, 'goal')
+    const expected = timing === 'after crossing' ? 0 : 1
+    assert.deepEqual(s.stats.map(side => side.fouls), [expected, 0])
+    assert.equal(s.stats[0].yellowCards, 0)
+    stepMatch(s, ruling, { ...context(s), advantageFoulTeam: 0 })
+    assert.ok(endGoalHold(s))
+    tick(s)
+    assert.equal(s.phase, 'kickoff')
+    take(s)
+    tick(s)
+    assert.deepEqual(s.score, [0, 1])
+    assert.deepEqual(s.stats.map(side => side.fouls), [expected, 0])
+    assert.equal(s.events.filter(e => e.type === 'goal').length, 1)
+  }
+})
+
+test('a last-tick goal keeps one foul and one card through the hold and period change', () => {
+  for (const period of [1, 2, 3, 4]) {
+    const s = nearWhistle(period, 1)
+    const path = [52.5, 52.72].map((x, t) => ({ t, pos: { x: x * s.attack[0], y: 1, z: 0 } }))
+    const ruling = officiate(s, [reckless()], path)
+    assert.equal(ruling.type, 'goal')
+    assert.equal(s.phase, 'goal')
+    assert.equal(s.stats[1].yellowCards, 1)
+    assert.equal(s.stats[1].fouls, 1)
+    const restored = JSON.parse(JSON.stringify(s))
+    wait(restored, 180)
+    const interval = period % 2 === 1
+    assert.equal(restored.winner, interval ? null : 0)
+    assert.deepEqual(restored.events.map(e => e.type), ['card', 'goal', interval ? 'half' : 'fulltime'])
+    if (interval) wait(restored, 300)
+    assert.equal(restored.phase, interval ? 'kickoff' : 'fulltime')
+    assert.deepEqual(restored.score, [1, 0])
+    assert.equal(restored.stats[1].fouls, 1)
+    assert.equal(restored.stats[1].yellowCards, 1)
+  }
 })
 
 test('an extended penalty only settles at completion, never on a retake or moving rebound', () => {

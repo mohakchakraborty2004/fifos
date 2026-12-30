@@ -69,8 +69,12 @@ export function recordStats(s, decision, ctx) {
     away.possession = 100 - home.possession
   }
 
-  // C10 reports the beneficiary. Advantage is charged when given, never on recall.
-  if (decision?.type === 'advantage' || (restart && decision.offenceTick == null &&
+  // A standing goal supersedes a same-tick advantage. C10 supplies the offender
+  // for that case only. Ordinary advantage and free kicks name the beneficiary.
+  const offender = ctx.advantageFoulTeam
+  if (goal && (offender === 0 || offender === 1)) {
+    s.stats[offender].fouls++
+  } else if (decision?.type === 'advantage' || (restart && decision.offenceTick == null &&
       (restart.kind === 'direct' || restart.kind === 'penalty' ||
         (restart.kind === 'indirect' && ['dangerous play', 'obstruction'].includes(decision.reason))))) {
     s.stats[1 - decision.team].fouls++

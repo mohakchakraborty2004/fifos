@@ -12,7 +12,7 @@ export async function matchFactory(seed) {
   const {planDuels} = await import('../duels/index.mjs')
   const {stepBall} = await import('../ball/index.mjs')
   const {evaluateOffside} = await import('../offside/index.mjs')
-  const {evaluateFouls,finalizeSanctions} = await import('../discipline/index.mjs')
+  const {advantageExpiry,evaluateFouls,finalizeSanctions} = await import('../discipline/index.mjs')
   const {stepMatch} = await import('../match/index.mjs')
   const {decide} = await import('../referee/index.mjs')
 
@@ -57,8 +57,11 @@ export async function matchFactory(seed) {
         random = (Math.imul(random,1664525) + 1013904223) >>> 0
         return random / 2**32
       }
-      return {dt,rng,emit,disciplineEnabled:true,commands:{},contacts:[],touches:[],evidence:[],
+      const ctx = {tick:s.tick,dt,rng,emit,disciplineEnabled:true,commands:{},contacts:[],touches:[],evidence:[],
+        prevPossession:s.possession,prevLastTouch:structuredClone(s.lastTouch ?? null),
         prevBall:{...s.ball.pos},path:[],clubs}
+      const expiry = advantageExpiry(s,ctx)
+      return expiry === undefined ? ctx : {...ctx,ballSampleAt:expiry}
     }
     let lastDecision
     function adjudicate(ctx) {
@@ -74,7 +77,10 @@ export async function matchFactory(seed) {
       const decision = finalizeSanctions ? finalizeSanctions(s,ruling,ctx) : ruling
       same(score,s.score)
       lastDecision = structuredClone(decision)
-      stepMatch(s,decision,ctx)
+      // At the period whistle, the match can promote a still-pending
+      // penalty. All other calls keep the referee's pre-settlement copy.
+      const promoted = stepMatch(s,decision,ctx)
+      if (promoted) lastDecision = structuredClone(promoted)
       return lastDecision
     }
     function details() {

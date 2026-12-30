@@ -46,9 +46,7 @@ export function settingsPatch(patch, shortHalves) {
   }
   if ('knockout' in patch) check(typeof patch.knockout === 'boolean')
   if ('stadium' in patch) check(patch.stadium === 'Harbour')
-  if ('weather' in patch) {
-    check(typeof patch.weather === 'string' && /^[\p{L}\d][\p{L}\d .'-]{0,47}$/u.test(patch.weather))
-  }
+  if ('weather' in patch) check(patch.weather === 'dry' || patch.weather === 'rain')
   return patch
 }
 

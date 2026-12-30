@@ -1,7 +1,9 @@
 import { effectiveKeeper } from '../contracts/keeper.mjs'
 
 /** @typedef {{injuries?:Array<{playerId:string, clearedTick?:number|null}>}} Squad */
-/** @typedef {import('../contracts/index.mjs').State & {personnel?:Squad[], shootout?:{eligible?:string[][]}|null}} State */
+/** @typedef {import('../contracts/index.mjs').State & {
+ *   personnel?:Squad[], shootout?:{eligible?:string[][]}|null, restart?:{released?:boolean}|null
+ * }} State */
 /** @typedef {import('../contracts/index.mjs').Command} Command */
 /** @typedef {import('../contracts/index.mjs').Player} Player */
 /** @typedef {import('../contracts/index.mjs').V2} V2 */
@@ -147,6 +149,12 @@ export function selectPlayers(s, inputs, ctx) {
 
     lock.id = active.id
     s.selected[team] = active.id
-    s.nextSelected[team] = alternative(ranked, active, input, preview)?.id ?? ''
+    // The marker is public. Even a neutral frame can retain a previous aim
+    // through alternative's tie preference, so use only the field ranking.
+    const pendingPenalty = taking && restart.kind === 'penalty' && !restart.released
+    const next = pendingPenalty
+      ? ranked.find(c => c.player !== active)?.player
+      : alternative(ranked, active, input, preview)
+    s.nextSelected[team] = next?.id ?? ''
   }
 }

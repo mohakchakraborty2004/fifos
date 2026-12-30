@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { clubs } from '../roster/index.mjs'
 import { selectPlayers } from '../selection/index.mjs'
+import { samples } from '../contracts/samples.mjs'
 
 const v = (x = 0, z = 0) => ({ x, z })
 const zero = { x: 0, y: 0, z: 0 }
@@ -281,3 +282,62 @@ test('shootout control skips nonparticipants and unresolved injuries', () => {
   assert.equal(s.selected[0], home[0].id)
   assert.equal(s.nextSelected[0], home[1].id)
 })
+
+for (const shootout of [false, true]) for (const team of /** @type {const} */ ([0, 1])) {
+  const phase = shootout ? 'shootout' : 'restart'
+  test(`team ${team} penalty preview hides direction before charge and after cancel in ${phase}`, () => {
+    const previews = new Set()
+    for (const side of [-1, 1]) {
+      const { live: s, command: base } = samples()
+      const [taker, left, right] = s.players.filter(p => p.team === team && p.position !== 'GK')
+      const [keeper] = s.players.filter(p => p.team !== team && p.position === 'GK')
+      const sign = shootout ? 1 : s.attack[team]
+      taker.pos = v(41.5 * sign)
+      // Equidistant options would retain a direction-dependent cached preview.
+      left.pos = v(35.5 * sign, -8)
+      right.pos = v(35.5 * sign, 8)
+      s.tick = 0
+      s.phase = phase
+      if (shootout) s.shootout = { team, score: [0, 0], attempt: 1, kicks: [], takerId: taker.id }
+      const penalty = { kind: /** @type {const} */ ('penalty'), team, pos: taker.pos, takerId: taker.id, keeperId: keeper.id }
+      s.restart = penalty
+      const aim = v(-0.6 * sign, 0.8 * side)
+      const target = side < 0 ? left : right
+      /** @param {Partial<import('../contracts/index.mjs').Command>} changes */
+      function sample(changes) {
+        const tick = ++s.tick
+        /** @type {import('../contracts/index.mjs').Command} */
+        const input = { ...base, tick, seq: tick, aim: v(), move: v(), action: 'none', edge: 'hold', ...changes }
+        selectPlayers(s, team ? [null, input] : [input, null], {
+          ...ctx, tick, contacts: [], touches: [], evidence: [], path: [], prevBall: s.ball.pos,
+          clubs: [], rng: () => 0, emit() { throw new Error('Unexpected selection event') }
+        })
+        if (!s.restart) return
+        assert.equal(s.selected[team], taker.id)
+        assert.equal(s.selected[1 - team], keeper.id)
+        assert.ok([left.id, right.id].includes(s.nextSelected[team]))
+        previews.add(s.nextSelected[team])
+      }
+
+      sample({ aim })
+      sample({ action: 'run', edge: 'press', aim })
+      sample({ action: 'switch', edge: 'press', aim })
+      sample({ move: aim })
+      sample({ action: 'shot', edge: 'press', aim })
+      const charged = { ...penalty, charge: { action: 'shot', aim } }
+      s.restart = charged
+      sample({ action: 'shot', edge: 'hold', aim })
+      s.nextSelected[team] = target.id // Restore a previously exposed marker.
+      sample({ action: 'cancel', edge: 'press' })
+      s.restart = penalty
+      while (s.tick < 21) sample({})
+
+      s.restart = null
+      if (!shootout) s.phase = 'live'
+      s.ball.pos = { ...taker.pos, y: 0.11 }
+      sample({ aim })
+      assert.equal(s.nextSelected[team], target.id)
+    }
+    assert.equal(previews.size, 1)
+  })
+}

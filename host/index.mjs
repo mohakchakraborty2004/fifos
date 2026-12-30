@@ -76,6 +76,11 @@ function broadcast(room, message) {
   for (const p of room.seats) send(p?.socket, message)
 }
 
+function disconnectMessage(seat, until) {
+  // A restored peer may see only the last few milliseconds of grace.
+  return { v: 1, type: 'disconnect', seat, until, serverTime: Date.now() }
+}
+
 function lobby(room) {
   broadcast(room, { v: 1, type: 'lobby', room: publicRoom(room) })
 }
@@ -169,7 +174,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
       if (room.match) room.match.restore(room.seats.indexOf(p))
       if (room.phase === 'loading') send(p.socket, loadMessage(room))
       for (const [seat, other] of room.seats.entries()) {
-        if (other?.until) send(p.socket, { v: 1, type: 'disconnect', seat, until: other.until })
+        if (other?.until) send(p.socket, disconnectMessage(seat, other.until))
       }
       lobby(room)
       return
@@ -440,7 +445,7 @@ export function createHost({ wss, simulation, clubs, rosterVersion, createLoop, 
     for (const other of room.seats) if (other) other.pause = other.swap = other.rematch = false
     if (room.phase === 'lobby') resetVotes(room)
     if (room.phase === 'loading') p.loaded = false
-    broadcast(room, { v: 1, type: 'disconnect', seat, until: p.until })
+    broadcast(room, disconnectMessage(seat, p.until))
     lobby(room)
   }
 

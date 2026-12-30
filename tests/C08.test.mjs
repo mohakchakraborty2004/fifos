@@ -1395,3 +1395,235 @@ test('actual handling of the restricted rebound still incurs an indirect free ki
   assert.equal(s.restart.kind,'indirect')
   assert.equal(s.restart.team,1)
 })
+
+function postRebound(options={}) {
+  return startBackPass(0,false,{offset:-0.2,held:0.4,assist:0,degrees:-17.2,...options})
+}
+
+test('two posts leave the settled dribble with the selected defender until challenged', () => {
+  const {s,keeper} = postRebound()
+  const touches = [], posts = []
+  while (s.tick < 1188 && s.phase === 'live') {
+    step(s)
+    if (s.events.some(e => e.tick === s.tick && e.type === 'post')) posts.push(s.tick)
+    if (s.lastTouch.tick === s.tick) touches.push([s.tick,s.lastTouch.playerId,s.lastTouch.kind])
+    if (s.tick === 610) {
+      assert.equal(s.selected[0],'CBA-pav')
+      const manual = structuredClone(s)
+      step(manual,[command(manual,0,{action:'pass',edge:'release',held:0.5,assist:0.5}),null])
+      assert.equal(manual.lastTouch.playerId,'CBA-pav')
+      assert.equal(manual.lastTouch.kind,'pass')
+      assert.equal(manual.lastTouch.tick,611)
+    }
+    if (s.tick >= 680 && s.tick < 1188) {
+      assert.equal(keeper.keeper.target,null)
+      assert.ok(Math.hypot(keeper.vel.x,keeper.vel.z) < 0.01)
+    }
+  }
+  assert.deepEqual(posts,[369,475])
+  assert.deepEqual(touches,[[576,'CBA-nal','dribble'],[578,'CBA-pav','dribble'],[1188,'VGR-ves','tackle']])
+  assert.equal(s.phase,'live')
+  assert.equal(s.ball.heldBy,null)
+})
+
+test('nearby rebound weights preserve a ready keeper outlet and settled outfield control', () => {
+  for (const [options,owner,kind,at] of [
+    [{held:0.395},'CBA-pav','dribble',539],
+    [{held:0.399},'CBA-pav','dribble',581],
+    [{held:0.401},'CBA-pav','dribble',555],
+    [{held:0.402},'CBA-pav','dribble',572],
+    [{offset:-0.19},'CBA-dem','driven',593]
+  ]) {
+    const {s} = postRebound(options)
+    while (s.tick < 640) {
+      step(s)
+      if (options.held === 0.399 && s.tick === 580) {
+        assert.equal(s.lastTouch.playerId,'CBA-nal')
+        assert.equal(s.lastTouch.kind,'pass')
+      }
+    }
+    assert.deepEqual([s.lastTouch.playerId,s.lastTouch.kind,s.lastTouch.tick],[owner,kind,at])
+  }
+})
+
+function settledTeammate() {
+  const s = fixture({keeperX:-51,x:-50,y:0.11,vx:0,vy:0})
+  s.players.push({...s.players[0],id:'DF0',position:'DF',pos:xy(-49.3)})
+  s.lastTouch = {team:0,playerId:'DF0',kind:'dribble',tick:0,deliberate:true,save:false}
+  s.possession = 0
+  return s
+}
+
+test('settled control stays stable across the stationary forecast boundary and yields to manual input', () => {
+  const s = settledTeammate()
+  const p = s.players[0]
+  for (const gap of [2.001,2,1.999,1,0.999,1.001,2.001,1.999]) {
+    p.pos.x = s.ball.pos.x-gap
+    tick(s)
+    assert.equal(p.keeper.target,null)
+    assert.equal(p.keeper.mode,'set')
+  }
+  p.pos.x = -51
+  const manual = command(s,0,{move:xy(0,1)})
+  assert.equal(tick(s,{GK0:manual}).commands.GK0,manual)
+  const rush = command(s,0,{action:'rush'})
+  assert.equal(tick(s,{DF0:rush}).commands.GK0.action,'rush')
+  assert.ok(p.keeper.target)
+})
+
+test('a stale dribble cannot mask a loose ball or opponent touch', () => {
+  for (const change of [
+    s => { s.possession = null },
+    s => { s.players[1].red = true },
+    s => { s.players[1].recovery = 0.2 },
+    s => { s.players[1].pos.x += 3 },
+    s => { s.players[1].vel = xy(4) },
+    s => { s.players.pop() },
+    s => { s.lastTouch = {...s.lastTouch,playerId:'FW1',team:1} },
+    s => { s.ball.vel.x = 0.35 }
+  ]) {
+    const s = settledTeammate()
+    tick(s)
+    assert.equal(s.players[0].keeper.target,null)
+    change(s)
+    tick(s)
+    assert.ok(s.players[0].keeper.target)
+  }
+})
+
+test('a slow roll across either goal line still draws tracking without illegal handling', () => {
+  for (const sign of [1,-1]) {
+    const s = settledTeammate()
+    s.attack = [sign,-sign]
+    const [keeper,defender] = s.players
+    keeper.pos = xy(-51.5*sign)
+    defender.pos = xy(-52*sign,0.3)
+    const line = pitch.halfLength+pitch.ballRadius
+    launch(s,xyz(-(line-0.035)*sign,pitch.ballRadius),xyz(-0.3*sign),xyz(0,0,0.3*sign/pitch.ballRadius))
+    while (s.tick < 20 && -sign*s.ball.pos.x < line) {
+      const ctx = tick(s)
+      assert.ok(keeper.keeper.target)
+      assert.equal(ctx.contacts.length,0)
+      stepBall(s,ctx)
+    }
+    assert.ok(-sign*s.ball.pos.x >= line)
+  }
+})
+
+function demRebound(degrees) {
+  return postRebound({offset:0.2,degrees})
+}
+
+test('Nal brakes through Dem’s trap and retreats without reclaiming a settled rebound', () => {
+  for (let angle=172179; angle<=172187; angle++) {
+    const {s,keeper} = demRebound(angle/10000)
+    while (s.tick < 532) step(s)
+    assert.equal(s.lastTouch.playerId,'CBA-dem')
+    assert.equal(s.lastTouch.tick,532)
+    assert.equal(s.selected[0],'CBA-dem')
+    while (s.tick < 700) {
+      step(s)
+      assert.equal(s.lastTouch.tick,532,`unexpected touch at ${s.tick} for ${angle/10000}°`)
+      assert.equal(s.ball.heldBy,null)
+      assert.equal(s.phase,'live')
+    }
+    assert.ok(Math.hypot(keeper.pos.x-s.ball.pos.x,keeper.pos.z-s.ball.pos.z) > 1.25)
+    assert.ok(Math.hypot(keeper.vel.x,keeper.vel.z) < 0.01)
+  }
+})
+
+test('a fresh toe entry while braking still deflects the ball once', () => {
+  for (const degrees of [17.2188,17.2189,17.219,17.22]) {
+    const {s,keeper} = demRebound(degrees)
+    while (s.tick < 530) step(s)
+    assert.equal(s.lastTouch.playerId,'CBA-dem')
+    const touches = []
+    while (s.tick < 700) {
+      step(s)
+      const t = s.lastTouch
+      if (t.tick !== s.tick) continue
+      touches.push([t.playerId,t.kind])
+      if (t.kind === 'interception') {
+        assert.ok(t.t > 0 && t.t < 1)
+        assert.ok(!t.deliberate && !t.save)
+      }
+    }
+    assert.deepEqual(touches,[[keeper.id,'interception'],['CBA-dem','dribble']])
+    assert.equal(s.phase,'live')
+  }
+})
+
+test('Dem can pass or carry out of pressure while the keeper yields', () => {
+  const {s} = demRebound(17.218)
+  while (s.tick < 610) step(s)
+  assert.equal(s.selected[0],'CBA-dem')
+  for (const [input,kind] of [
+    [{action:'pass',edge:'release',held:0.5,assist:0.5},'pass'],
+    [{move:xy(1)},'dribble']
+  ]) {
+    const play = structuredClone(s)
+    step(play,[command(play,0,input),null])
+    assert.equal(play.lastTouch.tick,611)
+    assert.equal(play.lastTouch.playerId,'CBA-dem')
+    assert.equal(play.lastTouch.kind,kind)
+    assert.ok(play.ball.vel.x > 0)
+  }
+})
+
+test('mirrored and emergency rebounds still allow exits and a teammate pass', () => {
+  for (const [team,emergency,until,player,kind] of [
+    [1,false,545,'VGR-ave','dribble'],
+    [0,true,551,'CBA-sul','dribble'],
+    [1,true,563,'VGR-hal','pass']
+  ]) {
+    const {s} = startBackPass(team,emergency,{held:0.4,assist:0,degrees:17.218})
+    while (s.tick < until) {
+      step(s)
+      assert.ok(!s.lastTouch.save && !s.ball.heldBy)
+    }
+    assert.equal(s.lastTouch.playerId,player)
+    assert.equal(s.lastTouch.kind,kind)
+    if (kind === 'dribble') assert.equal(s.restart?.kind,'corner')
+    else assert.equal(s.phase,'live')
+  }
+})
+
+test('a planted keeper at either end responds to a fresh threat, including a stand-in', () => {
+  for (const sign of [1,-1]) for (const emergency of [false,true]) {
+    const s = settledTeammate()
+    const [keeper,defender] = s.players
+    s.attack = [sign,-sign]
+    keeper.pos = xy(-51*sign)
+    keeper.facing = xy(sign)
+    defender.pos = xy(-49.3*sign)
+    s.ball.pos.x = -50*sign
+    if (emergency) {
+      s.players.push({...keeper,id:'dismissed',red:true})
+      keeper.position = 'DF'
+    }
+    for (let i=0; i<60; i++) {
+      const ctx = tick(s)
+      assert.deepEqual(ctx.commands[keeper.id].move,feet())
+      assert.equal(ctx.contacts.length,0)
+    }
+    s.ball.vel.x = -0.3*sign
+    tick(s)
+    assert.ok(keeper.keeper.target)
+    s.lastTouch = {...s.lastTouch,playerId:'FW1',team:1,kind:'shot',tick:s.tick}
+    s.possession = null
+    // At one metre, a faster ball can beat the same reaction and glove travel.
+    for (const speed of [1,3]) {
+      const shot = structuredClone(s)
+      shot.ball.vel.x = -speed*sign
+      shot.ball.spin.z = speed*sign/pitch.ballRadius
+      for (let i=0; i<30 && !shot.lastTouch.save; i++) {
+        const ctx = tick(shot)
+        ctx.emit = type => assert.equal(type,'save')
+        stepBall(shot,ctx)
+      }
+      assert.equal(shot.lastTouch.save,speed === 1)
+      if (speed === 1) assert.equal(shot.ball.heldBy,keeper.id)
+      else assert.ok(sign*(shot.ball.pos.x-keeper.pos.x) < 0)
+    }
+  }
+})

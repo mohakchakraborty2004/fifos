@@ -190,10 +190,23 @@ export function planKeepers(s, ctx) {
     const club = ctx.clubs.find(c => c.id === s.clubs[p.team])
     g.height = club?.players.find(q => q.id === p.id)?.height ?? 1.88
     const last = s.lastTouch
-    const onFoot = s.phase === 'live' && !s.restart && !s.ball.heldBy &&
-      s.possession === p.team && last?.playerId === p.id && last.kind === 'dribble' &&
+    const call = ctx.commands[s.selected[p.team]]
+    const rush = !shootout && call?.action === 'rush' && call.edge !== 'release' && !s.ball.heldBy
+    const dribble = s.phase === 'live' && !s.restart && !s.ball.heldBy &&
+      s.possession === p.team && last?.team === p.team && last.kind === 'dribble' &&
       last.deliberate && !last.save
-    const {target, covered, active} = readPlay(s,p,g,ctx.dt,onFoot ? null : project(p))
+    const onFoot = dribble && last.playerId === p.id
+    const b = s.ball.pos, v = s.ball.vel
+    const projection = onFoot ? null : project(p)
+    // Let a teammate settle the ball instead of chasing their trap. Resume
+    // normal positioning across the full stationary forecast range. Keep
+    // tracking even a slow roll towards the goal mouth.
+    const settled = projection && dribble && !rush && !g.dive && !g.penaltySide &&
+      b.y <= BALL && length(v) < 0.35 && (sign*v.x >= 0 || Math.abs(b.z) > POST+BALL) &&
+      // Check the outer limits of foot control too, in case the carrier has left.
+      s.players.some(q => q.id === last.playerId && q.team === p.team && !q.red &&
+        q.recovery <= 0 && distance(q.pos,b) <= 1.02 && distance(q.vel,v) <= 3.5)
+    const {target, covered, active} = readPlay(s,p,g,ctx.dt,settled ? null : projection)
     if (g.penaltySide) {
       // Continue the line step through push-off. B03 retains control of
       // acceleration and travel, including when a connected seat is idle.
@@ -209,7 +222,6 @@ export function planKeepers(s, ctx) {
       continue
     }
     if (ctx.commands[p.id] || s.restart?.takerId === p.id) continue
-    const b = s.ball.pos
     // After a confirmed trap, plant through C03's stride delay instead of
     // carrying the ball back to the defensive set point. C04 still has to
     // reach the loose ball and B02 must confirm the strike.
@@ -225,8 +237,6 @@ export function planKeepers(s, ctx) {
       }
       continue
     }
-    const call = ctx.commands[s.selected[p.team]]
-    const rush = !shootout && call?.action === 'rush' && call.edge !== 'release' && !s.ball.heldBy
     let dest = position(b, sign, covered, rush)
     if (rush) dest.z = clamp(b.z, -HALF_BOX + 1, HALF_BOX - 1)
     if (held || g.recovery || (g.tracking && !active && !rush)) dest = p.pos
@@ -243,10 +253,20 @@ export function planKeepers(s, ctx) {
     const dx = dest.x - p.pos.x, dz = dest.z - p.pos.z
     const gap = Math.hypot(dx,dz)
     const scale = gap < 0.09 ? 0 : 1 / Math.max(1.3, gap)
+    let move = {x:dx*scale,z:dz*scale}
+    let aim = held ? outlet(s,p,sign) : unit(b.x-p.pos.x,b.z-p.pos.z)
+    if (settled && !g.recovery && p.recovery <= 0 && distance(p.pos,b) <= 1.25) {
+      // A return step can dribble a teammate's ball while still braking.
+      // Let the planted foot clear it before stepping back into position.
+      const away = unit(p.pos.x-b.x,p.pos.z-b.z)
+      const closing = -(p.vel.x*away.x + p.vel.z*away.z)
+      const facing = p.facing.x*away.x + p.facing.z*away.z
+      if (closing < 0.5 || facing > 0) aim = away
+      if (closing > 0 || facing < 0.8 || dx*away.x + dz*away.z <= 0) move = {x:0,z:0}
+    }
     const release = !shootout && held && g.held >= 1.4
     ctx.commands[p.id] = {
-      matchId:s.matchId, tick:s.tick, seq:s.tick, move:{x:dx*scale,z:dz*scale},
-      aim:held ? outlet(s,p,sign) : unit(b.x - p.pos.x,b.z - p.pos.z),
+      matchId:s.matchId, tick:s.tick, seq:s.tick, move, aim,
       action:release ? 'pass' : rush ? 'rush' : gap < 3 ? 'contain' : 'none',
       edge:release ? 'release' : 'hold', held:g.held, sprint:gap > 3 || rush || !!g.dive,
       shield:false, assist:0

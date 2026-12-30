@@ -3710,3 +3710,76 @@ for (const release of [370,371]) test(`live shot ${release} holds the brace thro
     } finally {sync.dispose();motion.dispose();model.dispose()}
   }
 })
+
+test('an airborne shot recovery eases through the handoff while the remote pose cursor holds',async()=>{
+  const {create,step}=await import('../integration/simulation.mjs')
+  const {command,xy}=await import('../sim-qa/support.mjs')
+  const {createSync,encodeSnapshot}=await import('../sync/index.mjs')
+  const {readPresentation}=await import('../sync/presentation.mjs')
+  const s=create({matchId:'live',seed:17,clubs:['CBA','VGR']})
+  s.restart.team=0
+  const packets=[],inputs=[]
+  // The host acknowledges the previous input. Prediction is one tick ahead
+  // until control moves to a teammate and the old player cursor holds.
+  let base
+  for(let i=0;i<=375;i++){
+    if(i%3===0){
+      packets[i]=encodeSnapshot(s,base,i ? i-1 : 0,1.8e12+i*1000/60)
+      base=structuredClone(s)
+    }
+    const pass=i>=244 && i<=256, shot=i>=335 && i<=357
+    const start=pass?244:335, end=pass?256:357
+    const kick=pass||shot ? {action:pass?'pass':'shot',aim:pass?xy(-1):xy(.8,.6),
+      held:(i-start)/60,edge:i===start?'press':i===end?'release':'hold'} : {}
+    const move=i>=330 && i<=369 ? xy(Math.cos(.12),Math.sin(.12)) : xy()
+    if(i>=183)inputs[i]=command(s,0,{tick:i,seq:i,assist:.5,aim:xy(),move,...kick})
+    step(s,i<183?[null,null]:[inputs[i],command(s,1,{assist:.5,aim:xy()})])
+  }
+  for(const hz of [60,120]){
+    let now=0
+    const sync=createSync({seat:0,send(){},now:()=>now})
+    const id='CBA-osk', model=modelFor(s.players.find(p=>p.id===id))
+    const at=n=>model.joints[n].getWorldPosition(vector())
+    let previous,plant,confirmed=false,settled
+    try {
+      for(let i=0;i<=375;i+=.5){
+        now=i*1000/60
+        if(packets[i])assert.ok(sync.receive(packets[i]))
+        if(inputs[i])assert.ok(sync.input(inputs[i]))
+        if(i%(60/hz))continue
+        const timing={},frame=sync.sample(now,timing)
+        const actor=frame.players.find(p=>p.id===id)
+        const options={poseTick:timing.playerTicks[id]}
+        model.draw(frame,hz,options,actor)
+        if(readPresentation(frame)?.trace?.events.some(e=>e.kind==='shot'))confirmed=true
+        const foot=at('leftFoot'),head=at('head')
+        if(i>=360 && i<=364){
+          plant??=at('rightFoot')
+          assert.ok(at('rightFoot').distanceTo(plant)<.001,'loaded ankle moved')
+        }
+        if(i===365)assert.equal(frame.selected[0],id)
+        if(i>=366 && i<=368){
+          assert.ok(confirmed && frame.selected[0]!==id)
+          close(options.poseTick,366)
+          close(model.root.position.x,actor.pos.x)
+          close(model.root.position.z,actor.pos.z)
+          assert.ok(foot.distanceTo(previous.foot)<10/hz,`${hz} Hz swing at ${i}`)
+          assert.ok(head.distanceTo(previous.head)<4.5/hz,`${hz} Hz head at ${i}`)
+          const shown=rigPose(model)
+          if(i===366){
+            // A replay visit must neither consume nor restart the live handoff.
+            model.draw(frame,hz,{replay:true},actor)
+          }
+          model.draw(frame,hz,options,actor)
+          assert.deepEqual(rigPose(model),shown)
+          if(i>=368-60/hz){
+            settled??=shown
+            assert.deepEqual(shown,settled)
+          }
+        }
+        if(i===370)assert.ok(foot.distanceTo(previous.foot)>.01,'stale hold after cursor resumed')
+        previous={foot,head}
+      }
+    } finally {sync.dispose();model.dispose()}
+  }
+})

@@ -252,6 +252,44 @@ for (const team of [0,1]) {
     })
   }
 
+  test('area drop for team '+team+' can change stand-ins without creating a touch',()=>{
+    for (const tick of [3,27]) for (const injured of [false,true]) {
+      const s = areaDrop()
+      while (s.tick<tick) step(s)
+      const control = structuredClone(s)
+      const former = effectiveKeeper(s,team)
+      if (injured) assert.ok(recordInjury(s,{playerId:former.id,reason:'knock'}))
+      else former.red = true
+      const next = effectiveKeeper(s,team)
+      assert.notEqual(next.id,former.id)
+      while (s.tick<28) {
+        assert.equal(s.restart.preparedTick,1)
+        step(s)
+        step(control)
+        assert.deepEqual(s.ball,control.ball)
+      }
+      assert.equal(s.lastRestart.tick,28)
+      assert.equal(s.lastRestart.t,control.lastRestart.t)
+      assert.equal(s.lastRestart.takerId,next.id)
+      assert.equal(s.lastTouch,null)
+      if (injured) assert.ok(dist(former.pos,s.lastRestart.pos)>=4)
+
+      // Let a different player reach the ball first after it lands.
+      const first = s.players.find(p=>p.id===(team?'VGR-mor':'CBA-yul'))
+      const sign = s.attack[team]
+      next.pos = {x:-51*sign,z:0}
+      first.pos = {x:s.ball.pos.x-0.5*sign,z:s.ball.pos.z}
+      first.facing = {x:sign,z:0}
+      s.selected[team] = first.id
+      const inputs = [null,null]
+      inputs[team] = command(s,team,{action:'power',edge:'release',held:0.85,aim:{x:sign,z:0.08}})
+      step(s,inputs)
+      assert.equal(s.lastTouch.playerId,first.id)
+      assert.equal(s.lastRestart.dropFirstPlayerId,first.id)
+      assert.equal(s.lastRestart.otherTouched,false)
+    }
+  })
+
   test('area drop for team '+team+' repairs a stale restored nominee without restarting the fall',()=>{
     const s = areaDrop()
     step(s)

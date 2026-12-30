@@ -202,7 +202,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  *   {type:'error',code:string,message:string} |
  *   {type:'load',matchId:string,seed:number,rosterVersion:string,room:Room} |
  *   {type:'event',event:Event} | {type:'pong',time:number} |
- *   {type:'disconnect',seat:Team,until:number} | {type:'closed',reason:string}
+ *   {type:'disconnect',seat:Team,until:number,serverTime:number} | {type:'closed',reason:string}
  * ))} ServerMessage Times are epoch milliseconds. De-duplicate event IDs across all messages.
  */
 

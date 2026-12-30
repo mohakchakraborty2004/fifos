@@ -127,8 +127,17 @@ async function connect(page) {
         ui.update({room,seat})
       }
       if (type === 'lobby' && window.heldRooms) return window.heldRooms.push(room)
+      if (type === 'disconnect') {
+        window.disconnect = packet
+        ui.update({status:packet})
+      }
+      if (type === 'load') {
+        window.load = packet
+        if (window.clientVersion && window.clientVersion !== packet.rosterVersion) {
+          return ui.update({room,error:'VERSION'})
+        }
+      }
       if (type === 'lobby' || type === 'load') ui.update({room})
-      if (type === 'load') window.load = packet
       if (type === 'error') ui.update({error:packet})
       if (type === 'closed') {
         sessionStorage.removeItem('seat')
@@ -164,7 +173,7 @@ async function onlineBrowser(t) {
   const {rosterVersion} = await import('../roster/index.mjs')
   const {WebSocketServer} = await import('ws')
   const wss = new WebSocketServer({server:browser.server, path:'/ws'})
-  // Stop at the load boundary, before either client acknowledges simulation assets.
+  // Stop at the load boundary, before both clients acknowledge simulation assets.
   const host = createHost({wss, createDirectory, clubs, rosterVersion})
   t.after(() => { host.close(); wss.close() })
   return {...browser,wss}
@@ -220,6 +229,64 @@ test('two browser contexts create, recover, join, choose, swap and ready via A04
     await c.update({status:{phase:'countdown',countdown:3}})
     assert.equal(await c.page.locator('[data-count]').innerText(),'3')
   }
+})
+
+async function joinPair(browser) {
+  const host = await client(browser,'',true)
+  await host.click('Create Room')
+  await host.field('Nickname').fill('Ada')
+  await host.click('Create Room')
+  const code = await host.page.locator('[data-room-code]').textContent()
+  const guest = await client(browser,'?room='+code,true)
+  await guest.field('Nickname').fill('Paz')
+  await guest.click('Join Room')
+  await guest.page.locator('[data-room-code]').waitFor()
+  return {host,guest}
+}
+
+test('a stale client keeps Reload after its compatible peer acknowledges loading', async t => {
+  const browser = await onlineBrowser(t)
+  if (!browser) return
+  const {host,guest} = await joinPair(browser)
+  await guest.page.evaluate(() => { window.clientVersion = 'stale' })
+  await host.click('Ready')
+  await guest.click('Ready')
+  const reload = guest.page.getByRole('button',{name:'Reload'})
+  await reload.waitFor()
+  await host.page.waitForFunction(() => !!window.load)
+  await host.page.evaluate(() => socket.send(JSON.stringify({v:1,type:'loaded',matchId:window.load.matchId})))
+  await guest.page.getByText('Loaded',{exact:true}).waitFor()
+  assert.ok(await reload.isVisible())
+  assert.match(await guest.page.getByRole('alert').innerText(),/Incompatible game versions/)
+  assert.equal(await host.page.getByRole('alert').count(),0)
+  await host.click('Change Teams')
+  await guest.page.getByRole('button',{name:'Ready',exact:true}).waitFor()
+  assert.equal(await reload.count(),0)
+})
+
+test('VERSION persists only for the same room and loading match ID', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  const c = await client(browser)
+  const {room} = fixture()
+  const load = {...room,phase:'loading',matchId:'first'}
+  const reload = c.page.getByRole('button',{name:'Reload'})
+  await c.update({room:load,seat:0,error:'VERSION'})
+  await c.update({room:load,ping:33})
+  assert.ok(await reload.isVisible())
+  for (const next of [{...load,matchId:'second'},{...load,code:'BBBBBB'},{...load,phase:'lobby'},null]) {
+    await c.update({room:load,seat:0,error:'VERSION'})
+    await c.update({room:next})
+    assert.equal(await reload.count(),0)
+    assert.equal(await c.page.getByRole('alert').count(),0)
+  }
+  await c.update({room,seat:0,error:'VERSION'})
+  await c.update({room:load})
+  assert.equal(await reload.count(),0)
+  const unidentified = {...room,phase:'loading'}
+  await c.update({room:unidentified,error:'VERSION'})
+  await c.update({room:unidentified})
+  assert.equal(await reload.count(),0)
 })
 
 test('creator reload after pre-kickoff departure hides sealed invites until Change Teams', async t => {
@@ -416,6 +483,78 @@ test('invite, recovery messages, local options, visibility and disposal', async 
   assert.equal(await c.page.locator('.fifos-lobby').count(),0)
 })
 
+test('B05 disconnect keeps the original deadline on a delayed browser restore despite clock skew', async t => {
+  const browser = await onlineBrowser(t)
+  if (!browser) return
+  const {host,guest} = await joinPair(browser)
+  const count = host.page.locator('[data-count]')
+  let now = Date.now()
+  t.mock.method(Date,'now',() => now)
+  await host.page.clock.setFixedTime(new Date(now+60000))
+  await guest.page.close()
+  await host.page.getByText('Disconnected',{exact:true}).waitFor()
+  assert.equal(await count.textContent(),'45s')
+  const first = await host.page.evaluate(() => window.disconnect)
+  assert.equal(first.until-first.serverTime,45000)
+  const closed = once([...browser.wss.clients][0],'close')
+  await host.page.reload()
+  await closed
+  now += 42000
+  await host.page.clock.setFixedTime(new Date(now-60000))
+  await connect(host.page)
+  await host.page.waitForFunction(() => !!window.disconnect)
+  const restored = await host.page.evaluate(() => window.disconnect)
+  assert.equal(restored.until,first.until)
+  assert.equal(restored.until-restored.serverTime,3000)
+  assert.equal(await count.textContent(),'3s')
+})
+
+test('peer and retry countdowns survive repeats and wall clock jumps, then reset on fresh rooms', async t => {
+  const browser = await browserFor(t)
+  if (!browser) return
+  const now = 1700000000000
+  for (const skew of [-60000,60000]) {
+    const c = await client(browser)
+    const clock = c.page.clock
+    await clock.install({time:new Date(now+skew-10000)})
+    await clock.pauseAt(new Date(now+skew))
+    const count = c.page.locator('[data-count]')
+    const {room} = fixture()
+    room.seats[1].connected = false
+    const status = {type:'disconnect',seat:1,serverTime:now,until:now+45000}
+    await c.update({room,seat:0,status})
+    assert.equal(await count.textContent(),'45s')
+    await clock.fastForward(42000)
+    await c.update({room})
+    assert.equal(await count.textContent(),'3s')
+    await c.update({status})
+    assert.equal(await count.textContent(),'3s')
+    await clock.setSystemTime(new Date(now-skew))
+    await c.update({room})
+    assert.equal(await count.textContent(),'3s')
+
+    const retry = {phase:'reconnecting',until:now-skew+17500}
+    await c.update({status:retry})
+    assert.equal(await count.textContent(),'18s')
+    await clock.fastForward(5000)
+    await c.update({status:retry})
+    assert.equal(await count.textContent(),'13s')
+    await c.update({status})
+    assert.equal(await count.textContent(),'13s')
+    await c.update({room:fixture().room})
+    assert.equal(await count.textContent(),'')
+    await c.update({room,status:{...status,serverTime:now+44999}})
+    assert.equal(await count.textContent(),'1s')
+    await clock.fastForward(5)
+    assert.equal(await count.textContent(),'')
+    await c.update({room:{...room,code:'BBBBBB'},seat:0,status})
+    assert.equal(await count.textContent(),'45s')
+    await c.update({room:null})
+    await c.update({room:fixture().room,seat:0})
+    assert.equal(await count.textContent(),'')
+  }
+})
+
 test('local retries mask both stale seats until a fresh room arrives for host or guest', async t => {
   const browser = await browserFor(t)
   if (!browser) return
@@ -445,7 +584,7 @@ test('local retries mask both stale seats until a fresh room arrives for host or
     assert.equal(await c.page.locator('[data-count]').textContent(),'')
     assert.match(await connection.textContent(),/^Connected/)
     room.seats[1-seat].connected = false
-    await c.update({room,status:{type:'disconnect',seat:1-seat,until:now+42500}})
+    await c.update({room,status:{type:'disconnect',seat:1-seat,until:now+42500,serverTime:now}})
     assert.deepEqual(await labels(),seat === 0 ? ['Connected','Disconnected'] : ['Disconnected','Connected'])
     assert.equal(await c.page.locator('[data-count]').textContent(),'43s')
     await c.update({room:fixture().room})

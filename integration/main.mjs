@@ -20,10 +20,14 @@ import { createOverview } from './overview.mjs'
 
 const element = id => document.getElementById(id)
 let socket, challenge, opponentGrace
-let room, local, sync, latest, editor, hud, replay
+let room, local, sync, latest, hud, replay
+/** @type {ReturnType<typeof createLineup> | null} */
+let editor = null
 /** @type {ReturnType<typeof createInput> | null} */
 let input = null
-let seat = 0, attacking = true, power = 0, ping, sequence = 0
+/** @type {0|1} */
+let seat = 0
+let attacking = true, power = 0, ping, sequence = 0
 let noticeTimer, noticeCode, lastFrame = 0
 let sound, audioMatch, endTimer, volume = .7
 function stopSound() {
@@ -89,7 +93,7 @@ function send(msg) {
     const result = message(latest,0,msg)
     if (result?.ok === false) notice(result.reason)
     // The local loop is paused while the lineup dialog is open.
-    else if (result?.ok && msg.type === 'tactics') editor.update(latest)
+    else if (result?.ok && msg.type === 'tactics') editor?.update(latest)
     return true
   }
   if (msg.type === 'rematch' || msg.type === 'changeTeams') {
@@ -228,9 +232,8 @@ function clearMatch() {
 }
 
 function panelOpen() {
-  // The lineup dialog lives inside its own shadow root.
-  return document.querySelector('dialog[open]') ||
-    document.activeElement?.shadowRoot?.querySelector('dialog[open]')
+  // A disabled Substitute button can move focus out of the open shadow dialog.
+  return editor?.isOpen() || document.querySelector('dialog[open]')
 }
 
 function enableInput() {
@@ -267,7 +270,7 @@ function confirm(state) {
   input?.confirmContext(attacking)
   replay.record(state)
   playSound(state)
-  editor.update(state)
+  editor?.update(state)
   if (state.phase === 'countdown' && room) {
     lobby.update({status:{phase:'countdown',countdown:Math.ceil(state.countdown)}})
   }
@@ -310,11 +313,8 @@ function receive(msg) {
     begin(msg.seat)
     if (msg.room.matchId) waitForFrame()
   }
-  if (msg.type === 'load') {
-    if (msg.rosterVersion !== rosterVersion) {
-      lobby.update({error:'VERSION'})
-      return
-    }
+  const incompatible = msg.type === 'load' && msg.rosterVersion !== rosterVersion
+  if (msg.type === 'load' && !incompatible) {
     if (audioMatch && audioMatch !== msg.matchId) stopSound()
     begin(seat)
     transmit({v:1,type:'loaded',matchId:msg.matchId})
@@ -328,7 +328,8 @@ function receive(msg) {
     if (room.phase === 'lobby') editor?.update(room)
     if (['paused','forfeit','fulltime'].includes(room.phase)) releaseInput()
     const result = room.phase === 'fulltime' && latest ? {status:{phase:'fulltime',score:latest.score}} : {}
-    lobby.update({room,seat,...result})
+    // Bind VERSION to this load before the peer’s acknowledgement updates the room.
+    lobby.update({room,seat,...(incompatible ? {error:'VERSION'} : result)})
     if (['lobby','loading','countdown','fulltime','forfeit','paused'].includes(room.phase)) {
       lobby.setVisible(true)
       element('tools').hidden = true
@@ -548,7 +549,7 @@ for (const dialog of document.querySelectorAll('dialog.panel')) {
 element('menu').onclick = () => openPanel(() => element('pause').showModal())
 element('options').onclick = () => element('settings').showModal()
 element('help').onclick = () => element('controls').showModal()
-element('team').onclick = () => openPanel(() => editor.open())
+element('team').onclick = () => openPanel(() => editor?.open())
 element('skip').onclick = () => {
   replay.skip()
   focusField()

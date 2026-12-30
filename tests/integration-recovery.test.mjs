@@ -22,6 +22,14 @@ async function create(page) {
   return code(page)
 }
 
+async function join(page,first) {
+  await button(page,'Join Room').click()
+  await page.getByLabel('Room code').fill(first)
+  await page.getByLabel('Nickname').fill('Leo')
+  await button(page,'Join Room').click()
+  await button(page,'Ready').waitFor()
+}
+
 test('overlapping reload retries the same credential until the first socket closes',options,async t => {
   const browser = await launch(t)
   const context = await browser.newContext()
@@ -570,6 +578,29 @@ test('Q in live possession changes an off-ball run with the same seed and aim',o
   assert.ok(distance>.5)
 })
 
+test('open Lineup pauses the drill across Tab and prevented cancel',options,async t=>{
+  const {page,advance}=await localGame(t)
+  await button(page,'Practice').click()
+  await button(page,'Start Practice').click()
+  await advance(9)
+  await button(page,'Lineup').click()
+  const dialog=page.locator('dialog[open]')
+  await dialog.locator('.bench button').last().focus()
+  await page.keyboard.press('Tab')
+  await advance(60)
+  assert.equal(await page.evaluate(()=>window.state.tick),9)
+  await dialog.evaluate(el=>el.addEventListener('cancel',e=>e.preventDefault(),{once:true}))
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('KeyJ')
+  await advance(60)
+  assert.ok(await dialog.isVisible())
+  assert.equal(await page.evaluate(()=>window.state.tick),9)
+  await button(page,'Close team management').click()
+  await page.locator('#field:focus').waitFor()
+  await advance(1)
+  assert.deepEqual(await page.evaluate(()=>[window.state.tick,window.commands.at(-1).action]),[10,'none'])
+})
+
 test('offline switches survive substitutions, Menu and Lineup and reset with the match',options,async t => {
   const {page,advance} = await localGame(t)
   const start = async () => {
@@ -593,6 +624,15 @@ test('offline switches survive substitutions, Menu and Lineup and reset with the
   assert.ok(await dialog.locator('.pitch [data-id="CBA-fel"]').isVisible())
   assert.equal(await dialog.locator('.pitch [data-id="CBA-dem"], .bench [data-id="CBA-fel"]').count(),0)
   assert.ok(await button(page,'Substitute').isDisabled())
+  // The disabled button loses focus, but the modal must still pause the loop.
+  assert.ok(await page.evaluate(()=>document.activeElement===document.body))
+  await advance(60)
+  assert.ok(await dialog.isVisible())
+  assert.equal(await page.evaluate(()=>window.state.tick),substitutionTick)
+  await dialog.locator('#width').selectOption('wide')
+  await button(page,'Apply tactics').click()
+  assert.ok(await button(page,'Apply tactics').isDisabled())
+  await advance(60)
   assert.equal(await page.evaluate(()=>window.state.tick),substitutionTick)
   await page.keyboard.press('Escape')
   await page.locator('#field:focus').waitFor()
@@ -676,6 +716,7 @@ async function heartbeatPair(t,phase,endpoint=url) {
             }
             if (msg.ack!=null && window.probed) window.pendingProbe = false
             if (msg.type==='error') (window.errors ??= []).push(msg.code)
+            if (msg.type==='disconnect') window.repeatDisconnect=()=>this.onmessage(e)
             if (msg.room) window.room = msg.room
             if (msg.state) window.state = msg.state
             if (msg.patch) Object.assign(window.state,msg.patch)
@@ -739,10 +780,7 @@ async function heartbeatPair(t,phase,endpoint=url) {
   if (phase==='live' && endpoint===url) await away.setViewportSize({width:480,height:270})
   await Promise.all([home.goto(endpoint),away.goto(endpoint)])
   const first = await create(home)
-  await button(away,'Join Room').click()
-  await away.getByLabel('Room code').fill(first)
-  await away.getByLabel('Nickname').fill('Leo')
-  await button(away,'Join Room').click()
+  await join(away,first)
   await away.waitForFunction(()=>window.room?.paired)
   if (phase !== 'lobby') {
     await button(home,'Ready').click()
@@ -759,6 +797,92 @@ async function heartbeatPair(t,phase,endpoint=url) {
   }
   return {home,away}
 }
+
+test('open Lineup gates only the local seat in an online match',options,async t=>{
+  const {home,away}=await heartbeatPair(t,'live')
+  await button(home,'Lineup').click()
+  await home.locator('dialog[open] .bench button').last().focus()
+  await home.keyboard.press('Tab')
+  const seq=await home.evaluate(()=>window.lastSent)
+  const other=await away.evaluate(()=>window.lastSent)
+  await home.keyboard.press('KeyJ')
+  await away.waitForFunction(n=>window.lastSent>n+6,other)
+  assert.equal(await home.evaluate(()=>window.lastSent),seq)
+  await home.keyboard.press('Escape')
+  await home.locator('#field:focus').waitFor()
+  await home.waitForFunction(n=>window.ack>n,seq)
+})
+
+test('a stale roster keeps Reload through the other seat’s load acknowledgement',options,async t=>{
+  const browser = await launch(t)
+  const [home,away] = await Promise.all([browser.newPage(),browser.newPage()])
+  // Inspect the load before and after the compatible seat acknowledges it.
+  await home.addInitScript(()=>{
+    window.WebSocket=class extends WebSocket {
+      send(data) {
+        if (JSON.parse(data).type==='loaded') window.acknowledge=()=>super.send(data)
+        else super.send(data)
+      }
+    }
+  })
+  // Only the guest has an old cached module. Reload fetches the real version.
+  await away.route('**/roster/index.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
+    export * from './index.mjs?real'
+    export const rosterVersion = 'stale'
+  `}),{times:1})
+  await Promise.all([home.goto(url),away.goto(url)])
+  await join(away,await create(home))
+  await button(home,'Ready').click()
+  await button(away,'Ready').click()
+  await home.waitForFunction(()=>window.acknowledge!==undefined)
+  await button(away,'Reload').waitFor({timeout:5000})
+  assert.equal(await away.locator('.player').getByText('Loading',{exact:true}).count(),2)
+  await home.evaluate(()=>window.acknowledge())
+  await away.locator('.player').getByText('Loaded',{exact:true}).waitFor({timeout:5000})
+  assert.equal(await away.locator('.player').getByText('Loading',{exact:true}).count(),1)
+  assert.ok(await button(away,'Reload').isVisible())
+  assert.match(await away.getByRole('alert').innerText(),/incompatible/i)
+  assert.equal(await button(home,'Reload').count(),0)
+  const {token,seat}=await saved(away)
+  await Promise.all([away.waitForEvent('load'),button(away,'Reload').click()])
+  await Promise.all([home,away].map(page=>page.locator('#first').filter({hasText:'Kick-off'}).waitFor()))
+  const restored=await saved(away)
+  assert.equal(restored.seat,seat)
+  assert.notEqual(restored.token,token)
+  assert.equal(await button(away,'Reload').count(),0)
+})
+
+for (const skew of [-60000,60000]) test('waiting lobby separates local and server grace under clock skew '+skew,options,async t=>{
+  const {home,away}=await heartbeatPair(t,'lobby')
+  await home.evaluate(ms=>{
+    const now=Date.now
+    Date.now=()=>now()+ms
+  },skew)
+  await away.close()
+  await home.waitForFunction(()=>window.room.seats[1]?.connected===false)
+  const heading=home.locator('#lobby h1')
+  const countdown=heading.locator('[data-count]')
+  async function seconds(label) {
+    assert.match(await heading.textContent(),label)
+    return parseInt(await countdown.textContent(),10)
+  }
+  const initial=await seconds(/Opponent disconnected/)
+  assert.ok(initial>=43 && initial<=45)
+  await home.waitForFunction(n=>parseInt(document.querySelector('#lobby h1 [data-count]').textContent,10)<n,initial)
+  const remaining=await seconds(/Opponent disconnected/)
+  await home.evaluate(()=>window.repeatDisconnect())
+  assert.ok(await seconds(/Opponent disconnected/)<=remaining)
+  // Lose our own connection while the other seat is still reserved. The
+  // retry deadline is already local and cannot use the opponent's offset.
+  await home.evaluate(()=>window.dials[0].close())
+  await home.waitForFunction(()=>!!window.restoreSeat)
+  const local=await seconds(/Reconnecting/)
+  assert.ok(local>=43 && local<=45)
+  await home.evaluate(()=>window.restoreSeat())
+  await home.waitForFunction(()=>window.room.seats[0]?.connected && !JSON.parse(sessionStorage.getItem('fifos.recovery.v1')).until)
+  const restored=await seconds(/Opponent disconnected/)
+  assert.ok(restored>0 && restored<=remaining)
+})
 
 test('lost welcomes and a failed receipt recover one live seat within its original grace',options,async t=>{
   const {home,away} = await heartbeatPair(t,'live')

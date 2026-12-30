@@ -981,6 +981,46 @@ async function wirePeer(t, port, options = {}) {
   }
 }
 
+for (const seat of [0, 1]) {
+  test(`WS lobby disconnect for seat ${seat} keeps the original deadline on late restore`, { timeout: 5000 }, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100_000 })
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/ws' })
+    t.after(() => wss.close())
+    setup(t, {}, wss)
+    await once(wss, 'listening')
+    const dial = () => wirePeer(t, wss.address().port)
+    const home = await dial(), away = await dial()
+    await home.send({ type: 'create', nickname: 'Ada' })
+    await away.send({ type: 'join', nickname: 'Bea', code: home.last('welcome').room.code })
+    const peers = [home, away], sockets = [...wss.clients]
+    const observer = peers[1 - seat]
+    const until = Date.now() + 45_000
+    async function drop(i) {
+      const closed = once(sockets[i], 'close')
+      peers[i].socket.terminate()
+      await closed
+    }
+    function checkNotice(peer, remaining) {
+      const notice = peer.last('disconnect')
+      assert.deepEqual(notice, { v: 1, type: 'disconnect', seat, until, serverTime: Date.now() })
+      assert.equal(notice.until - notice.serverTime, remaining)
+    }
+    await drop(seat)
+    await observer.send()
+    checkNotice(observer, 45_000)
+    t.mock.timers.tick(10_000)
+    await drop(1 - seat)
+    t.mock.timers.tick(34_999)
+    const restored = await dial()
+    await restored.send({ type: 'resume', token: observer.last('welcome').token })
+    assert.equal(restored.last('welcome').seat, 1 - seat)
+    checkNotice(restored, 1)
+    t.mock.timers.tick(1)
+    await restored.send()
+    assert.equal(restored.last('lobby').room.seats[seat], null)
+  })
+}
+
 test('WS: two lost resume welcomes can retry the same credential until confirmed', { timeout: 5000 }, async t => {
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/ws' })
   t.after(() => wss.close())
@@ -1335,6 +1375,7 @@ test('unconfirmed retries cannot extend the original forfeit deadline', t => {
     keys.push(attempt.last('welcome').token)
     attempt.close()
     assert.equal(a.last('disconnect').until, until)
+    assert.equal(a.last('disconnect').serverTime, Date.now())
   }
   assert.equal(a.last('lobby').room.seats[1].connected, false)
   t.mock.timers.tick(1)

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createMatch} from '../host/match.mjs'
 import {createLoop} from '../runtime/index.mjs'
+import {createInput} from '../input/index.mjs'
 import {create,step,message} from '../integration/simulation.mjs'
 import {createSync,encodeSnapshot} from '../sync/index.mjs'
 import {emitEvent} from '../integration/events.mjs'
@@ -1545,3 +1546,69 @@ for (const team of [0,1]) for (const [change,fresh] of [
     assert.equal(r.charge,undefined)
   }
 })
+
+for (const team of [0,1]) for (const shootout of [false,true]) {
+  for (const scored of [false,true]) test('seat '+team+' J and K '+(shootout?'shootout':'penalty')+
+    (scored?' goal':' save')+' agreed by both clients',async t=>{
+    let reference
+    for (const key of ['KeyK','KeyJ']) await t.test(key,t=>{
+      const s=create({clubs:['CBA','VGR'],matchId:'penalty-stats',seed:42})
+      s.lifecycle.started=true
+      const sign=shootout ? 1 : s.attack[team]
+      if (shootout) {
+        s.period=4
+        s.competition.shootoutKick=team
+        startShootout(s,{emit(){}})
+      } else {
+        s.phase='restart'
+        s.restart={kind:'penalty',team,pos:xy(41.5*sign)}
+      }
+      const frames=[[],[]]
+      const {host,views,advance}=paired(t,s,(seat,msg)=>frames[seat].push(msg))
+      const target=new EventTarget()
+      const input=createInput({target})
+      t.after(()=>input.dispose())
+      const fire=(type,code)=>target.dispatchEvent(Object.assign(new Event(type),{code}))
+      fire('keydown',sign>0?'ArrowRight':'ArrowLeft')
+      if (scored) fire('keydown','ArrowDown')
+      fire('keydown',key)
+      for (let tick=1;tick<=31;tick++) {
+        if (tick===31) fire('keyup',key)
+        const c=input.sample({tick,matchId:s.matchId,attacking:true,penaltyTaker:true})
+        assert.equal(c.action,key==='KeyJ'?'pass':'shot')
+        if (tick===31) {
+          assert.equal(c.edge,'release')
+          assert.ok(Math.abs(c.held-.5)<1e-10)
+          for (const seat of [0,1]) {
+            host.restore(seat)
+            assert.equal(views[seat].state.restart.charge,undefined)
+          }
+        }
+        host.input(team,c)
+        advance(tick)
+      }
+      assert.equal(s.lastTouch.tick,31)
+      assert.equal(s.lastTouch.kind,'shot')
+      assert.ok(s.ball.vel.x*sign>0)
+      const launch=structuredClone(s.ball)
+      advance(66)
+      for (const seat of [0,1]) {
+        const {state,events}=views[seat]
+        assert.deepEqual(events.filter(e=>e.type==='kick').map(e=>[e.tick,e.kind]),[[31,'shot']])
+        assert.equal(events.filter(e=>e.type==='save').length,Number(!scored))
+        assert.equal((shootout?state.shootout.score:state.score)[team],Number(scored))
+        if (shootout) assert.deepEqual(state.score,[0,0])
+        const {passes,shots,shotsOnTarget,goals}=state.stats[team]
+        assert.deepEqual([passes,shots,shotsOnTarget,goals],shootout?[0,0,0,0]:[0,1,1,Number(scored)])
+        assert.equal(state.stats[1-team].saves,Number(!shootout && !scored))
+        assert.deepEqual(state.stats,s.stats)
+        host.restore(seat)
+        assert.deepEqual(views[seat].state.stats,s.stats)
+      }
+      // Neither the private wind-up nor the physical delivery should
+      // distinguish the two keys in snapshots, deltas or event packets.
+      reference??={launch,frames}
+      assert.deepEqual({launch,frames},reference)
+    })
+  })
+}

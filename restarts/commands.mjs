@@ -121,7 +121,10 @@ export function intent(s,r,sign,ctx) {
 export function contact(s,r,input) {
   const {action,aim,power:p,curl} = input
   const throwing = r.kind === 'throw'
-  const shot = r.kind === 'penalty' || shots.has(action)
+  // Pass controls take a shot from the penalty mark. Keep the input action
+  // for driven speed, loft and spin while reporting the strike to physics.
+  const kind = r.kind === 'penalty' && !shots.has(action) ? 'shot' : action
+  const shot = shots.has(kind)
   const loft = lofts.has(action)
   let speed = shot ? 17+16*p : 7+15*p
   let rise = shot ? 1+5*p : 0.15
@@ -142,7 +145,7 @@ export function contact(s,r,input) {
   return {
     id:s.matchId+':restart:'+s.tick+':'+r.takerId, playerId:r.takerId, team:r.team,
     // Match C04's action vocabulary so its planner skips already committed strikes.
-    kind:throwing ? 'throw' : action,t:0,pos,radius:0.1,
+    kind:throwing ? 'throw' : kind,t:0,pos,radius:0.1,
     vel:{x:velocity.x*0.65,y:rise*0.65,z:velocity.z*0.65},
     impulse:{x:mass*velocity.x,y:mass*rise,z:mass*velocity.z},
     spin:{x:0,y:throwing ? 0 : curl,z:loft ? -12*aim.x : 0}

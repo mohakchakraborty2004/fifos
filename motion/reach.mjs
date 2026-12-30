@@ -14,8 +14,14 @@ export function createReach(THREE,legs) {
   /** @type {{sign:number, elapsed:number, duration:number, width:number, yaw:number} | undefined} */
   let opening
   let advance = 0
+  let recover = 0, releaseLoad = 0
+  const recoveryFrom = new THREE.Vector3()
+  let tail = 0, openingHip = 0, flank = 0
+  const outside = new THREE.Vector3()
   let side = 0, wide = 0, hook = 0
-  function approach(p,s,yaw,ahead,across,spin,speed,contact,age,reset,dt=0) {
+  /** @param {import('../contracts/index.mjs').Touch | undefined} pending
+   * @param {boolean} canLoad */
+  function approach(p,s,yaw,ahead,across,spin,speed,contact,age,reset,dt=0,pending,canLoad) {
     const ball = s.ball
     if (opening) {
       opening.elapsed += dt
@@ -28,12 +34,76 @@ export function createReach(THREE,legs) {
     const low = ball.pos.y < .24 && !ball.heldBy && !p.keeper
     if (reset) stepping = opening = undefined
     if (reset || p.impact?.kind==='slide' || p.impact?.kind==='fall') {
+      recover=tail=openingHip=0
       wide = hook = advance = 0
       extendedYaw = undefined
       return
     }
     const free = low && (age>.36 || contact?.missed || contact?.kind==='dribble')
     const range = hypot(ahead,across)
+    // A remote player can begin opening the hip while turning across an
+    // incoming roll. Until confirmation use just the displayed approach.
+    // Exclude opponents projected into the receiving lane before landing.
+    const closing = -(forward*ahead+across*cross)/Math.max(.05,range)
+    const widePass = pending && pending.foot===(dir<0?'R':'L') && pending.pos.y<.2 &&
+      hypot(pending.pos.x-p.pos.x,pending.pos.z-p.pos.z)>legs[0].reach &&
+      dir*((pending.pos.x-p.pos.x)*cos(yaw)-(pending.pos.z-p.pos.z)*sin(yaw))>.45
+    const roll = ahead<-.25 && speed<1 && hypot(forward,cross)*.11<.68 &&
+      s.possession==null && range>1+closing*.08
+    const turningIn = canLoad && !recover && range>legs[0].reach*1.08 && free && !p.impact &&
+      speed<2 && spin*dir>4 && range<1.68 && (openingHip || widePass || roll) &&
+      ahead<.3 && a>.55 && closing>3 && abs(across*forward-ahead*cross)<.8*hypot(cross,forward) &&
+      (!openingHip || flank===dir) && !s.players.some(/** @param {import('../contracts/index.mjs').Player} q */ q=>{
+        if (q.red || q.team===p.team) return false
+        const lead = clamp((range-.78)/closing,0,.17)
+        const dx = q.pos.x-p.pos.x+(q.vel?.x??0)*lead
+        const dz = q.pos.z-p.pos.z+(q.vel?.z??0)*lead
+        const x = ball.pos.x-p.pos.x, z = ball.pos.z-p.pos.z
+        return hypot(dx,dz)<1.45 && dx*x+dz*z>0 && abs(dx*z-dz*x)<range*.62
+      })
+    const send = contact?.foot && contact?.side===flank && age<.06
+    if (turningIn) flank = dir
+    if (age<.06 || p.impact) recover = 0
+    // On a miss or interruption, bring the free leg back from its actual
+    // position on a short arc. Preserve the opposite ankle until landing.
+    if (!recover && openingHip>.03 && !turningIn && age>.4 && !p.impact) {
+      const foot = legs[Number(flank<0)]
+      recoveryFrom.copy(outside)
+      foot.land(recoveryFrom,0)
+      releaseLoad = openingHip
+      recover = dt
+    } else if (recover) recover += dt
+    const u = clamp(recover/.175,0,1)
+    const want = turningIn ? smooth((1.68-range)/.70) : send ? openingHip : 0
+    openingHip += clamp(want-openingHip,-dt*5.2,dt*10)
+    if (recover) openingHip = releaseLoad*(1-smooth(u))
+    tail = openingHip || recover ? .15 : Math.max(0,tail-dt)
+    if ((openingHip || recover) && (!contact?.foot || age>.4)) {
+      const leg = legs[Number(flank<0)]
+      const other = legs[Number(flank>0)]
+      const heading = other.anchor(target)
+      if (heading!==undefined) {
+        const hold = recover && u<1 && releaseLoad>.65
+        other.pose(target,heading,0,hold ? 1 : smooth(openingHip/.50))
+      } else {
+        target.copy(other.target).setY(other.sole)
+        other.pose(target,yaw+other.sign*.125,0,smooth(openingHip/.40))
+      }
+      if (turningIn) {
+        const x = flank*Math.min(a+.045,leg.reach*1.175), z = Math.max(ahead+.187,-.055)
+        outside.set(p.pos.x+x*cos(yaw)+z*sin(yaw),leg.sole+.093,p.pos.z-x*sin(yaw)+z*cos(yaw))
+      }
+      if (recover) {
+        const blend = smooth(u)
+        const x = flank*leg.reach*.15, z = .215
+        const w = 1-smooth((recover-.25)/.105)
+        target.set(p.pos.x+x*cos(yaw)+z*sin(yaw),leg.sole,p.pos.z-x*sin(yaw)+z*cos(yaw))
+        target.lerp(recoveryFrom,1-blend)
+        target.y += .065*sin(Math.PI*u)**2
+        leg.pose(target,yaw+flank*(.92-.81*blend),0,w*smooth(releaseLoad/.66))
+        if (!w) recover = 0
+      } else leg.pose(outside,yaw+flank*.92,0,openingHip)
+    }
     const loose = free && s.possession==null && speed<2 && a>.54 && range<1.04 &&
       ahead<-.20 && ahead>-.64 && hypot(cross,forward)<3.1
     // A quick pivot can turn a trailing ball into a lateral strike.
@@ -124,7 +194,7 @@ export function createReach(THREE,legs) {
       forward<0 && speed<2.5
     advance = clamp(advance+(intercept ? .2 : -.14),0,1)
     if (contact?.tick===s.tick) extendedYaw = undefined
-    if (!free || contact?.tick===s.tick) return
+    if (recover || openingHip || !free || contact?.tick===s.tick) return
 
     // Close the step under the far hip while turning across a loose ball.
     // The leg solver captures this landing and holds it through the strike.
@@ -225,6 +295,13 @@ export function createReach(THREE,legs) {
     hips.position.x += side*(.224*lunge+.055*pivot)
     hips.position.z -= .085*lunge+.085*pivot
     hips.position.y -= .147*lunge+.087*pivot+.048*smooth(advance)
+    hips.position.x += (flank*.276-hips.position.x)*openingHip
+    hips.position.z += (.085-hips.position.z)*openingHip
+    hips.position.y += (.745*legs[0].reach+.065-hips.position.y)*openingHip
   }
-  return {approach,load}
+  return {approach,load,
+    get retreat() { return recover>0 },
+    get bank() { return openingHip*flank },
+    get tail() { return tail },
+    get flank() { return openingHip>.01 ? flank : 0 }}
 }

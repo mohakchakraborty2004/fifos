@@ -2997,3 +2997,138 @@ test('a roll across the heels transfers support clear of the second touch in rep
     }
   }
 })
+
+// Short log from the seed 42 ground pass, independent of subsequent AI
+// decisions. Post-step XZ, velocity, facing, stride, ball XZ and velocity.
+const passTrack = [
+  [948,1.470299,.184212,0,0,-.513213,-.858261,.295938,3.283918,.416139,-5.054972,.416189],
+  [951,1.462712,.179647,-.318664,-.151919,-.856573,-.516026,.302885,3.037289,.436445,-4.810585,.396068],
+  [954,1.458265,.177623,.103052,.060616,-.517282,-.855815,.308314,2.802821,.455749,-4.568517,.376138],
+  [957,1.471162,.185061,.422966,.211206,-.064123,-.997942,.319672,2.5804,.474061,-4.328639,.356388],
+  [960,1.501035,.197689,.770946,.297817,.378286,-.925689,.342442,2.347478,.578531,-5.995034,7.742855],
+  [963,1.546794,.217599,1.027686,.532947,.728028,-.685547,.374827,2.049964,.962834,-5.90634,7.62936],
+  [966,1.599001,.252956,1.005237,.875125,.940641,-.339404,.413586,1.756823,1.341491,-5.819483,7.517165]
+]
+const remotePass = {
+  playerId:'CBA-osk',team:0,kind:'pass',foot:'R',tick:960,t:.29399667518,deliberate:true,save:false,
+  pos:{x:2.418391854,y:.11,z:.487400049}, contactPoint:{x:2.481130884,y:.11,z:.397046222}
+}
+const passTime = remotePass.tick-1+remotePass.t
+const splitId = {playerId:remotePass.playerId,tick:remotePass.tick,t:remotePass.t}
+
+function passSample(cursor,paired,marked) {
+  const s = samples().live
+  const p = s.players.find(q=>q.id===remotePass.playerId)
+  const i = Math.floor((cursor-948)/3)
+  const a = passTrack[i], b = passTrack[i+1], u = (cursor-a[0])/3
+  const value = j=>a[j]+(b[j]-a[j])*u
+  const yaw = Math.atan2(a[5],a[6]) + u*Math.atan2(b[5]*a[6]-a[5]*b[6],a[5]*b[5]+a[6]*b[6])
+  Object.assign(p,{pos:{x:value(1),z:value(2)},vel:{x:value(3),z:value(4)},
+    facing:{x:Math.sin(yaw),z:Math.cos(yaw)},stride:value(7),balance:1,recovery:0})
+  s.players=[p]
+  s.selected=['CBA-sul','VGR-ves']
+  s.possession=null
+  s.tick=paired ? (cursor<951 ? 954 : cursor<957 ? 960 : 966) : 3*Math.floor(cursor/3)+3
+  s.lastTouch=s.tick>=960 ? remotePass : null
+  s.events=s.lastTouch ? [{...remotePass,type:'kick',id:'test-pass'}] : []
+  const before=cursor<passTime
+  const split=a[0]===957
+  const weight=split ? before ? (cursor-957)/(passTime-957) : (cursor-passTime)/(960-passTime) : u
+  const body=split && !before ? b : a
+  s.ball.vel={x:body[10],y:0,z:body[11]}
+  s.ball.pos={y:.11}
+  for (const [j,key] of [[8,'x'],[9,'z']]) {
+    const from=split && !before ? remotePass.pos[key] : a[j]
+    const to=split && before ? remotePass.pos[key] : b[j]
+    s.ball.pos[key]=from+(to-from)*weight
+  }
+  const options={poseTick:cursor,ballTick:cursor,splitTouch:s.lastTouch && marked ? splitId : undefined}
+  return {s,p,options}
+}
+
+test('Remote pass follows the displayed centre through packet holds, skipped impact and retries', async t=>{
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  for (const paired of [true,false]) for (const [fps,offset] of [[60,0],[30,0],[30,1],[120,0]]) {
+    const model=modelFor(passSample(948,paired,false).p)
+    t.after(()=>model.dispose())
+    const boots=surfaces(model.root).map(mesh=>bootGeometry(mesh,'right'))
+    assert.equal(boots.length,2)
+    let crossed=false, plant, checks=0
+    for (let cursor=948+(paired ? .5024 : 0)+offset; cursor<964; cursor+=60/fps) {
+      const {s,p,options}=passSample(cursor,paired,!crossed)
+      const before=JSON.stringify(s)
+      model.draw(s,fps,options,p)
+      const pose=rigPose(model)
+      model.draw(s,fps,options,p)
+      assert.deepEqual(rigPose(model),pose)
+      assert.equal(JSON.stringify(s),before)
+      if (cursor>=955) {
+        const support=model.joints.leftFoot.getWorldPosition(vector())
+        plant??=support
+        assert.ok(plant.distanceTo(support)<.001)
+      }
+      if (cursor<passTime) continue
+      for (const boot of boots) {
+        boot.draw()
+        const actual=boot.distanceTo(s.ball.pos)-.11
+        if (!crossed) {
+          const gap=boot.distanceTo(remotePass.pos)-.11
+          assert.ok(Math.abs(gap)<.01,JSON.stringify({paired,fps,cursor,gap}))
+          assert.ok(boot.distanceTo(remotePass.contactPoint)<.01)
+        }
+        assert.ok(actual>0,'the outbound ball clears the boot')
+      }
+      crossed=true
+      checks++
+    }
+    assert.ok(checks>=2)
+  }
+})
+
+test('A split pass has one crossing and retires a cancelled event even when its envelope survives',async ()=>{
+  const {createSplit}=await import('../motion/split.mjs')
+  const event={...remotePass,type:'kick'}
+  for(const cancel of ['none','marker','switch','rewind','phase','replace']) {
+    const split=createSplit()
+    function step(cursor,marker,change=false) {
+      const {s,p}=passSample(cursor,true,true)
+      if (change && cancel==='phase') s.phase='stoppage'
+      if (change && cancel==='replace') s.lastTouch={...remotePass,playerId:'CBA-sul'}
+      split.begin(p,s,false,cursor,cursor,change && cancel==='switch',marker)
+      split.advance(1,1)
+      return split.select(event)
+    }
+    assert.equal(step(951.5,splitId),null)
+    assert.equal(step(957.5,splitId),null)
+    assert.equal(step(cancel==='rewind'?956:958.5,cancel==='marker'?undefined:splitId,true),null)
+    const result=step(960.5,splitId)
+    if (cancel!=='none') {
+      assert.equal(result,null)
+      assert.equal(step(961.5,undefined),null)
+      continue
+    }
+    assert.equal(result,remotePass)
+    close(split.now,960.5)
+    split.begin(passSample(960.5,true,true).p,passSample(960.5,true,true).s,false,960.5,960.5,false,splitId)
+    split.advance(1,0)
+    close(split.now,960.5)
+    assert.equal(step(961.5,undefined),remotePass)
+    close(split.now,961.5)
+    assert.equal(step(956,undefined),null)
+  }
+})
+
+test('Offline, selected and replay poses ignore remote split metadata',t=>{
+  for (const mode of ['offline','selected','replay']) {
+    const a=modelFor(passSample(948,true,false).p), b=modelFor(passSample(948,true,false).p)
+    t.after(()=>{a.dispose();b.dispose()})
+    for (let cursor=948;cursor<964;cursor++) {
+      const {s,p,options}=passSample(cursor,true,true)
+      if (mode==='selected') s.selected[0]=p.id
+      const reference=mode==='replay'?{replay:true}:mode==='selected'?{poseTick:cursor}:{}
+      a.draw(s,60,reference,p)
+      b.draw(s,60,{...reference,ballTick:cursor,splitTouch:options.splitTouch},p)
+      assert.deepEqual(rigPose(a),rigPose(b))
+    }
+  }
+})

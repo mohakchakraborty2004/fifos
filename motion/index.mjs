@@ -1,3 +1,4 @@
+import { createSplit } from './split.mjs'
 import { createPlayback } from './playback.mjs'
 import { createCarry } from './carry.mjs'
 import { createReception } from './reception.mjs'
@@ -17,7 +18,7 @@ import { clamp, createLeg, smooth, wrap } from './legs.mjs'
  * @typedef {import('../contracts/index.mjs').State} State
  * @typedef {import('../contracts/index.mjs').V3} V3
  * @typedef {import('./throw.mjs').ContactTiming & {
- *   named:boolean, exchange:boolean, skip:number, power:number, braced:boolean,
+ *   available?:number, named:boolean, exchange:boolean, skip:number, power:number, braced:boolean,
  *   extended:boolean, missed:boolean, rear:boolean, heel:boolean, slidePlant:boolean,
  *   cycle:number, previousCycle?:number, landingYaw:number, oldYaw?:number,
  *   transfer:boolean, running:boolean, foot:boolean, side:number, stumble?:number
@@ -102,6 +103,7 @@ function createSolver(THREE, { root, joints }) {
   let cursor
   /** @type {boolean|undefined} */
   let selected
+  const split = createSplit()
   let contactFloor = -Infinity, goalTick
   let leanIn = 0, guard = 0, anticipate = 0, activity = 0, gaze = 0, disposed = false
 
@@ -188,7 +190,7 @@ function createSolver(THREE, { root, joints }) {
       kind === 'slide' || kind === 'tackle' ? .85 : .36
     activeContact = {
       named:!!named, heel, exchange, skip, tick: event.tick, fraction: event.t ?? 1, power, kind, braced:brace !== undefined,
-      extended:named===kicking && Math.abs(side)>.71 && fore<0, missed:event.outcome === 'miss', rear:fore < -.4 && Math.abs(side)<.26,
+      extended:named===kicking && Math.abs(side)>.71 && (fore<0 || reach.flank===kicking.sign), missed:event.outcome === 'miss', rear:fore < -.4 && Math.abs(side)<.26,
       slidePlant:kind==='slide' && planted!==undefined,
       cycle:clamp(.51*speed-1.24,1.8,3.8), previousCycle:contact?.cycle,
       landingYaw:yaw, oldYaw, transfer, running:kind === 'dribble' && speed > 3,
@@ -215,8 +217,10 @@ function createSolver(THREE, { root, joints }) {
    * @param {number} dt Rendered seconds since last update.
    * @param {number} [tickFraction] Ball time within this tick, 1 for the endpoint.
    * @param {number} [poseTick] Live movement cursor, in simulation ticks.
+   * @param {number} [ballTick] Matching displayed ball cursor.
+   * @param {import('./split.mjs').SplitTouch} [splitTouch] Confirmed remote pass.
    */
-  function update(p, s, dt, tickFraction, poseTick) {
+  function update(p, s, dt, tickFraction, poseTick, ballTick, splitTouch) {
     if (disposed) return
     gloves.restore()
     const distance = hypot(p.pos.x - root.position.x, p.pos.z - root.position.z)
@@ -251,16 +255,23 @@ function createSolver(THREE, { root, joints }) {
       s.lastTouch.tick<=s.tick && s.tick-s.lastTouch.tick<=6 && keeperRole(p,s)
     const adjacent = live && cursor!=null && match===s.matchId && player===p.id &&
       elapsed>=0 && distance<.56 && tick!==undefined && s.tick>=tick && !placed && previous.phase===s.phase
-    const transfer = adjacent && throwSwitch && elapsed<=6 && (gloves.dive ?? 0)>.02
+    const transfer = adjacent && (throwSwitch && elapsed<=6 && (gloves.dive ?? 0)>.02 ||
+      switched && !!split.pending && elapsed<=12)
     const linked = adjacent && elapsed<=3 && (!switched || throwSwitch)
     cursor = live ? poseTick : undefined
     selected = own
     const reset = (rebase && !transfer) || placed || match !== s.matchId || player !== p.id || tick === undefined ||
       s.tick < tick || s.tick - tick > 12 || distance > 1.8
     if (reset) contactFloor = placed ? s.tick : -Infinity
+    split.begin(p,s,reset,poseTick,ballTick,own,splitTouch)
     const gap = tick===undefined ? NaN : s.tick-tick
-    const count = live ? Math.max(1,Math.ceil(elapsed-1e-8)) : Math.max(1,gap)
-    const advance = elapsed/count
+    // A change of control can rebase the source by several packets. Unload
+    // the old support over display time instead of replaying the entire gap.
+    const interrupted = live && reach.tail>0 && !split.pending && split.now===undefined &&
+      (own || (ballTick!==undefined && Math.abs(ballTick-poseTick)>.01))
+    const advanceTime = interrupted ? Math.min(elapsed,Math.max(1,Math.min(dt*HZ,2))) : elapsed
+    const count = live ? Math.max(1,Math.ceil(advanceTime-1e-8)) : Math.max(1,gap)
+    const advance = advanceTime/count
     // Reconstruct intermediate presentation samples for skipped ticks. Use
     // only observed endpoints. Never advance the simulation or invent hits.
     if (!reset && tick!==undefined && count > 1 && Number.isInteger(count)) {
@@ -292,7 +303,9 @@ function createSolver(THREE, { root, joints }) {
         frame.tick = first + (live ? Math.floor(f*gap) : i)
         // At low refresh rates the next snapshot can already contain the
         // rebound. Keep the prior approach up to the accepted collision.
-        if (s.lastTouch && s.lastTouch.tick > frame.tick && s.lastTouch.tick <= s.tick) {
+        split.advance(f,advance)
+        if (split.approach(incoming,previous.ball,s,f)) frame.ball = incoming
+        else if (s.lastTouch && s.lastTouch.tick > frame.tick && s.lastTouch.tick <= s.tick) {
           frame.ball = incoming
           // During a gather held velocity is zero. Keep the grip while
           // filling a skipped frame before the confirmed release.
@@ -332,6 +345,7 @@ function createSolver(THREE, { root, joints }) {
     previous.vz = p.vel.z
     previous.balance = p.balance
     previous.recovery = p.recovery
+    split.advance(1,advance)
     sample(p, s, yawGoal, reset, tickFraction, advance)
     const contact = activeContact
     gloves.settle(contact,s.tick)
@@ -359,7 +373,7 @@ function createSolver(THREE, { root, joints }) {
       p.pos.z === root.position.z && facing === yawGoal && stride === p.stride) {
       // A retry can move the presentation cursor without advancing gait.
       // Reuse the immutable socket and target from the original solve.
-      if (timedStrike) {
+      if (timedStrike && split.now===undefined) {
         displayOffset(s,tickFraction)
         if (!offset.equals(sampled)) kicking.solve(root,hips,displayedDrop,offset.copy(sampled))
       }
@@ -442,13 +456,13 @@ function createSolver(THREE, { root, joints }) {
       activeContact = kicking = null
       reception.clear()
     }
-    const event = latestContact(p, s)
+    const event = split.select(latestContact(p,s))
     if (event && event.tick >= contactFloor && s.tick - event.tick < 25 && (!activeContact || event.tick > activeContact.tick)) {
       startContact(event, s, lateral, yaw, reset)
     }
     // A replay, paused tick or repeated snapshot must never restart the swing.
     const contact = activeContact
-    const age = contact ? (s.tick - contact.tick + 1 - contact.fraction) / HZ : Infinity
+    const age = contact ? ((split.now??s.tick) - contact.tick + 1 - contact.fraction) / HZ : Infinity
     const envelope = 1 - smooth((age - .055) / .34)
     const dribble = contact?.kind === 'dribble'
     if (dribble && p.impact?.kind==='stumble') contact.stumble=p.impact.tick
@@ -496,7 +510,8 @@ function createSolver(THREE, { root, joints }) {
       // Meet the near face of a 22 cm ball with the boot, then sweep through
       // along the direction recorded at impact, even if the ball moves away.
       const sweep = follow * contact.power * (tackle ? .29 : 1)
-      const angle = boot.sweep(target,kicking,sweep)
+      const driver = kicking
+      const angle = boot.sweep(target,driver,sweep)
       // A wide tangent can lie beyond the root-centred radius after the
       // pelvis crosses the planted leg. IK still enforces the socket radius.
       target.sub(origin).clampLength(0,kicking.reach*(contact.extended ? 1.23 : 1.03)).add(origin)
@@ -508,7 +523,16 @@ function createSolver(THREE, { root, joints }) {
       // Accelerate out of a rear strike into the next matched footfall.
       const returnStep = contact.extended ? smooth((age-.025)/.17) :
         contact.transfer ? smooth((age-.015)/.171) : smooth((travel-.26)/.72)
-      kicking.pose(target, angle, -.24*sweep + .68*recover, envelope * (1 - returnStep))
+      if (split.now!==undefined && contact.available===undefined) {
+        nextStep.copy(target)
+        driver.land(nextStep,0)
+        const distance = nextStep.distanceTo(target)
+        const shortfall = distance-15*Math.max(0,dt-age)
+        // A very late draw cannot cover a whole stride. Retain the
+        // response but avoid chasing a ball which already left the boot.
+        contact.available = 1-.90*smooth((shortfall-.065)/.30)
+      }
+      driver.pose(target, angle, -.24*sweep + .68*recover, envelope * (1 - returnStep)*(contact.available??1))
       reception.clear()
     } else if (!held && hands < .01) {
       wind = reception.prepareFeet(p,ball,s.ball.vel,yaw,speed,forward,lateral,ahead,sideBall,
@@ -547,7 +571,7 @@ function createSolver(THREE, { root, joints }) {
       age,reset,dribble,kicking)
     carry.circle(p,s.ball,yaw,front,across,s.ball.vel.x*cos(yaw)-s.ball.vel.z*sin(yaw)-lateral,
       s.ball.vel.x*sin(yaw)+s.ball.vel.z*cos(yaw)-forward,age,reset,dribble,kicking)
-    reach.approach(p,s,yaw,front,across,spin,speed,contact,age,reset,dt)
+    reach.approach(p,s,yaw,front,across,spin,speed,contact,age,reset,dt,split.pending,split.remote)
     const moving = !keeper && !hands && !header && !throwing && !p.impact
     if (moving) gait.sample(p,s,yaw,cadence,dt,reset,activity,forward,lateral,turn,brake,range,age,contact)
     carry.backstep(p,s.ball,yaw,forward,lateral,front,across,age,reset || !moving,contact)
@@ -599,7 +623,7 @@ function createSolver(THREE, { root, joints }) {
       }
       if (preparing && !response.down && contact?.tick !== s.tick) {
         const recovering = age<.14 && leg===kicking
-        leg.clearBall(ball, moving && dribble && contact.named && age<.4 && (contact.running || recovering))
+        leg.clearBall(ball, reach.retreat || moving && dribble && contact.named && age<.4 && (contact.running || recovering))
       }
       // A stumbling runner may have rotated away from the previous
       // contact heading. Bring the free ankle back under the hip before
@@ -641,7 +665,10 @@ function createSolver(THREE, { root, joints }) {
       const settling = s.phase==='shootout' && gloves.returning && p.keeper?.mode==='set' && !p.keeper.penaltySide && !s.restart
       const resetSpeed = settling ? (leg.loaded ? 2.4 : 4.2) : 0
       const recoveryStep = gloves.recovering || landing ? 6.4 : resetSpeed
-      leg.constrain(dt,limit || (shortStep ? 5.7 : recoveryStep),reset,root,
+      const interval = swing && split.now!==undefined && age<dt ? dt-age : dt
+      const pace = reach.tail && !strike ? (reach.flank===leg.sign ? 12 : 6) :
+        limit || (shortStep ? 5.7 : recoveryStep)
+      leg.constrain(interval,pace,reset,root,
         swing || response.down || response.slide || held, firstStep ? 8 : undefined)
     }
 
@@ -722,6 +749,10 @@ function createSolver(THREE, { root, joints }) {
       if (moving) gait.body()
       if (moving) pivot.body()
       reach.load(hips)
+      if (reach.bank) {
+        spine.rotation.z += reach.bank*.16
+        neck.rotation.z -= reach.bank*.10
+      }
     }
     const compression = response.slide ? duel.transfer(response.progress,reset) : 0
     duelActive = upright
@@ -735,9 +766,10 @@ function createSolver(THREE, { root, joints }) {
     height = hips.position.y
     // Move the entire skeleton for aerial contact. The root stays on the pitch.
     hips.position.y += Math.max(jump, 0)
-    timedStrike = upright && strike>0 && contact?.tick===s.tick &&
-      Number.isFinite(event?.t) && event.t>=0 && event.t<1 && !!event.contactPoint
+    timedStrike = upright && strike>0 && (split.now!==undefined ? age<1/HZ : contact?.tick===s.tick) &&
+      event?.t!==undefined && Number.isFinite(event.t) && event.t>=0 && event.t<1 && !!event.contactPoint
     if (timedStrike) {
+      if (split.now!==undefined) tickFraction = Math.min(1,split.now-(contact?.tick ?? s.tick)+1)
       displayOffset(s,tickFraction)
       offset.copy(sampled)
       displayedDrop = drop

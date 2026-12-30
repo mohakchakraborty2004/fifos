@@ -108,7 +108,7 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
     // Only accepted receipts start or advance a wind-up. The limiter
     // sampled the host's monotonic clock for this exact admission.
     const now = stream.refilledAt
-    const { tick, phase, period, restart, possession } = state
+    const { tick, phase, period, restart } = state
     const playerId = state.selected[side]
     const live = phase === 'live' && !restart && !state.ball.heldBy
     const taking = (phase === 'kickoff' || phase === 'restart' || phase === 'shootout') &&
@@ -119,16 +119,24 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
       return { ...command, held: 0 }
     }
     if (!stream.control) {
+      let possession = state.possession
       const lastTeam = state.lastTouch?.team
       const attempt = state.shootout?.attempt
       const kind = restart?.kind
       const prepared = restart?.preparedTick
-      stream.control = () => state.phase === phase && state.period === period &&
-        state.selected[side] === playerId && state.restart === restart &&
-        (live ? !state.ball.heldBy && state.possession === possession && state.lastTouch?.team === lastTeam
-          : restart.team === side && restart.kind === kind && !restart.released &&
-            (prepared == null || prepared === restart.preparedTick) &&
-            (restart.preparedTick == null || restart.takerId === playerId) && state.shootout?.attempt === attempt)
+      stream.control = () => {
+        if (state.phase !== phase || state.period !== period ||
+            state.selected[side] !== playerId || state.restart !== restart) return false
+        if (!live) return restart.team === side && restart.kind === kind && !restart.released &&
+          (prepared == null || prepared === restart.preparedTick) &&
+          (restart.preparedTick == null || restart.takerId === playerId) && state.shootout?.attempt === attempt
+        if (state.ball.heldBy || state.lastTouch?.team !== lastTeam) return false
+        // The selected receiver may wind up while a teammate's pass travels.
+        // Remember the gain so losing the ball again ends this same wind-up.
+        if (possession === null && state.possession === side && lastTeam === side &&
+            state.lastTouch.playerId === playerId) possession = side
+        return state.possession === possession
+      }
     }
     const start = edge !== 'press' && stream.charge?.action === action ? stream.charge : null
     stream.charge = edge === 'release' ? null : start ?? { action, now, tick }

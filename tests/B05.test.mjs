@@ -1982,6 +1982,103 @@ test('paused and reloaded seats lose old wind-ups and can immediately start fres
   }
 })
 
+for (const side of /** @type {const} */ ([0, 1])) {
+  // Mirror the same Ban → Osk kickoff. A hold on input tick 370 traps
+  // the pass at simulation tick 371. A release instead shoots first time.
+  for (const queued of [false, true]) {
+    for (const release of queued ? [369, 370] : [369, 370, 371, 372, 380]) {
+      test(`seat ${side} keeps shot charge through reception, release ${release}, queued ${queued}`,
+        /** @param {test.TestContext} t */ t => {
+          let ms = 0, applied = -1
+          const { pair, loops, simulation } = setup(t, { monotonicNow: () => ms })
+          simulation.create = config => {
+            const s = integrated.create({ ...config, seed: 42 })
+            if (!s.restart) throw new Error('Missing opening kickoff')
+            s.restart.team = side
+            return s
+          }
+          simulation.step = (...args) => {
+            const c = args[1][side]
+            if (c?.action === 'shot' && c.edge === 'release') applied = c.held
+            hostStep(...args)
+          }
+          const { a, b, load } = pair()
+          if (side) {
+            a.post('choose', { clubId: 'VGR' })
+            b.post('choose', { clubId: 'CBA' })
+          }
+          const matchId = load(), sign = side ? -1 : 1
+          const [owner, opponent] = side ? [b, a] : [a, b]
+          loops[0].advance(183 / 60)
+          for (let i = 183; i < 420; i++) {
+            ms = i * 1000 / 60
+            const neutral = { tick: i, seq: queued ? 3 * i : i, move: { x: 0, z: 0 }, aim: { x: 0, z: 0 },
+              action: 'none', edge: 'hold', held: 0 }
+            opponent.post('input', input(matchId, neutral))
+            const pass = i >= 244 && i <= 256
+            if (pass || (i >= 335 && i <= release)) {
+              const start = pass ? 244 : 335, end = pass ? 256 : release
+              const kick = { ...neutral, action: pass ? 'pass' : 'shot', aim: { x: pass ? -sign : sign, z: 0 },
+                held: (i - start) / 60, edge: i === start ? 'press' : i === end ? 'release' : 'hold' }
+              if (queued && i === release) owner.post('input', input(matchId, { ...kick, seq: 3 * i - 1, edge: 'hold' }))
+              owner.post('input', input(matchId, kick))
+            } else owner.post('input', input(matchId, neutral))
+            loops[0].advance(1 / 60)
+          }
+          assert.ok(!owner.last('error') && !opponent.last('error'))
+          assert.ok(Math.abs(applied - Math.min(0.7, (release - 335) / 60)) < 1e-10, `held=${applied}`)
+          const shotTick = release + (queued ? 2 : 1)
+          const kicks = owner.received.filter(m => m.event?.type === 'kick' && m.event.team === side)
+          assert.deepEqual(kicks.map(({ event: e }) => [e.tick, e.playerId, e.kind]), [
+            [257, 'CBA-ban', 'pass'],
+            ...(shotTick > 371 ? [[371, 'CBA-osk', 'dribble']] : []),
+            [shotTick, 'CBA-osk', 'shot']
+          ])
+        })
+    }
+  }
+
+  test(`seat ${side} cannot retain queued power across a turnover or a different receiver`,
+    /** @param {test.TestContext} t */ t => {
+      let ms = 0
+      const { pair, loops, steps } = setup(t, { monotonicNow: () => ms })
+      const { a, b, load } = pair()
+      const owner = [a, b][side], cmd = controls(load())
+      const advance = (n = 1) => {
+        ms += n * 1000 / 60
+        loops[0].advance(n / 60)
+      }
+      advance()
+      const s = steps[0].state
+      const receiver = s.selected[side], teammate = s.nextSelected[side]
+      const incoming = { team: side, playerId: teammate, kind: 'pass' }
+      const opponent = { team: 1 - side, playerId: s.selected[1 - side], kind: 'pass' }
+      const reception = { team: side, playerId: receiver, kind: 'dribble' }
+      for (const change of ['missing', 'opponent pass', 'other receiver', 'loose', 'opponent touch', 'opponent control', 'handoff']) {
+        s.possession = null
+        s.lastTouch = change === 'missing' ? null : change === 'opponent pass' ? opponent : incoming
+        owner.post('input', cmd('shot', 'press'))
+        advance(6)
+        s.lastTouch = change === 'other receiver' ? incoming : reception
+        s.possession = side
+        advance()
+        owner.post('input', cmd('shot', 'hold', 1))
+        owner.post('input', cmd('shot', 'release', 1))
+        if (change === 'loose') s.possession = null
+        if (change === 'opponent touch') s.lastTouch = opponent
+        if (change === 'opponent control') s.possession = 1 - side
+        if (change === 'handoff') s.selected[side] = teammate
+        advance()
+        assert.equal(steps.at(-1).inputs[side].held, 0, change)
+        s.selected[side] = receiver
+        s.possession = side
+        s.lastTouch = reception
+        advance()
+        assert.equal(steps.at(-1).inputs[side].held, 0, change)
+      }
+    })
+}
+
 test('lost control invalidates queued charge even if the player is selected again', /** @param {test.TestContext} t */ t => {
   let ms = 0
   const { pair, loops, steps } = setup(t, { monotonicNow: () => ms })

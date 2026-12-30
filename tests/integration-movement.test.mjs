@@ -1,3 +1,4 @@
+import {createPractice} from '../integration/practice.mjs'
 import {createInput} from '../input/index.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -174,6 +175,68 @@ for (const team of [0,1]) {
 function keyboard(target,code,down=true) {
   target.dispatchEvent(Object.assign(new Event(down?'keydown':'keyup',{cancelable:true}),{code}))
 }
+
+test('a confirmed one-two stays with the authoritative match across a seat restore',t=>{
+  function play({restore=false,ordinary=false}={}) {
+    const s=createPractice({seed:42}).getState()
+    const seats=[{socket:1},null]
+    const target=new EventTarget()
+    const input=createInput({target})
+    let loop, snapshot, control
+    const host=createMatch({
+      config:{},monotonicNow:()=>s.tick*1000/60,simulation:{create:()=>s,step},codec:{encodeSnapshot},
+      seats,createLoop(options){return loop=createLoop(options)},
+      send(socket,packet) { if (packet.type==='snapshot') snapshot=structuredClone(packet) },
+      changed:assert.fail,failed:assert.fail
+    })
+    for (let tick=1;tick<=123;tick++) {
+      if (tick===32 || tick===33) {
+        if (!ordinary) keyboard(target,'KeyE',tick===32)
+        keyboard(target,'KeyJ',tick===32)
+      }
+      if (tick===80) {
+        seats[0].socket=null
+        host.clear(0)
+      }
+      if (tick===83) {
+        seats[0].socket=2
+        if (restore) {
+          host.restore(0)
+          assert.equal(snapshot.state.tick,82)
+          assert.deepEqual(snapshot.state.players,s.players)
+          assert.equal(snapshot.state.selected[0],'CBA-osk')
+        }
+      }
+      const c=seats[0].socket ? input.sample({tick,matchId:s.matchId,attacking:true}) : null
+      if (c) host.input(0,c)
+      loop.advance(1/60)
+      if (tick===33) {
+        assert.equal(s.lastTouch.tick,tick)
+        assert.equal(s.lastTouch.kind,ordinary?'pass':'oneTwo')
+        // Replay the exact kick velocity, spin and position without the run request.
+        control=structuredClone(s)
+        control.lastTouch.kind='pass'
+        control.events.findLast(e=>e.type==='kick').kind='pass'
+      } else if (tick>33) {
+        step(control,[c,null],[!!c,false])
+        if (tick<58) assert.deepEqual(s.players,control.players)
+      }
+    }
+    input.dispose()
+    host.stop()
+    const depth=state=>state.players.find(p=>p.id==='CBA-sar').pos.x
+    assert.equal(s.selected[0],'CBA-osk')
+    assert.equal(s.lastTouch.playerId,'CBA-osk')
+    assert.equal(s.lastTouch.kind,'dribble')
+    const gain=depth(s)-depth(control)
+    t.diagnostic(JSON.stringify({restore,ordinary,gain}))
+    if (ordinary) assert.deepEqual(s.players,control.players)
+    else assert.ok(gain>2)
+    return s
+  }
+  assert.deepEqual(play({restore:true}),play())
+  play({ordinary:true,restore:true})
+})
 
 test('shield and directional aim keep their cadence through real host input gaps',async t=>{
   const make = await matchFactory(42)

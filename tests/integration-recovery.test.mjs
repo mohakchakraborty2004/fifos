@@ -578,6 +578,40 @@ test('Q in live possession changes an off-ball run with the same seed and aim',o
   assert.ok(distance>.5)
 })
 
+test('E + J sends the passer forward after the receiver takes over in the drill',options,async t=>{
+  const {page,advance}=await localGame(t)
+  await button(page,'Practice').click()
+  await button(page,'Start Practice').click()
+  await page.locator('#field:focus').waitFor()
+  async function play(giveAndGo) {
+    await advance(30)
+    if (giveAndGo) await page.keyboard.down('KeyE')
+    await page.keyboard.down('KeyJ')
+    await advance(2)
+    await page.keyboard.up('KeyJ')
+    if (giveAndGo) await page.keyboard.up('KeyE')
+    await advance(1)
+    const kick=await page.evaluate(()=>window.state.lastTouch)
+    assert.equal(kick.tick,33)
+    assert.equal(kick.playerId,'CBA-sar')
+    assert.equal(kick.kind,giveAndGo?'oneTwo':'pass')
+    await advance(90)
+    const run=await page.evaluate(()=>{
+      const s=window.state
+      return {selected:s.selected[0],receiver:s.lastTouch.playerId,
+        x:s.players.find(p=>p.id==='CBA-sar').pos.x}
+    })
+    assert.equal(run.selected,'CBA-osk')
+    assert.equal(run.receiver,run.selected)
+    return run.x
+  }
+  const pass=await play(false)
+  await button(page,'Reset').click()
+  const run=await play(true)
+  t.diagnostic('Passer x at tick 123, J '+pass.toFixed(2)+' m, E + J '+run.toFixed(2)+' m')
+  assert.ok(run>18 && run>pass+2)
+})
+
 test('open Lineup pauses the drill across Tab and prevented cancel',options,async t=>{
   const {page,advance}=await localGame(t)
   await button(page,'Practice').click()

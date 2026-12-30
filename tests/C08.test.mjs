@@ -1195,12 +1195,12 @@ test('live stand-in catches and distributes a soft shot but uses no gloves on a 
   }
 })
 
-function backPass(team, connected=true, emergency=false) {
+function startBackPass(team, emergency, {offset=0.2, held=0.5, assist=0.5, degrees=0}) {
   const s = create({clubs:['CBA','VGR'],seed:42,matchId:'test'})
   Object.assign(s,{phase:'live',tick:301,countdown:0,restart:null,possession:team})
   s.lifecycle.started = true
   const sign = s.attack[team]
-  const z = sign*(emergency ? 0.4 : 0.2)
+  const z = sign*offset
   const passer = s.players.find(p => p.id === (team ? 'VGR-rak' : 'CBA-sul'))
   let keeper = s.players.find(p => p.team === team && p.position === 'GK')
   if (emergency) {
@@ -1213,11 +1213,17 @@ function backPass(team, connected=true, emergency=false) {
   passer.facing = xy(-sign)
   launch(s,xyz(-40*sign,0.11,z))
   const inputs = [null,null]
-  inputs[team] = command(s,team,{action:'pass',edge:'release',held:emergency ? 0.2 : 0.5,
-    assist:0.5,aim:xy(-sign)})
+  const angle = degrees*Math.PI/180
+  inputs[team] = command(s,team,{action:'pass',edge:'release',held,assist,
+    aim:xy(-sign*Math.cos(angle),-sign*Math.sin(angle))})
   step(s,inputs)
   assert.equal(s.lastTouch.kind,'pass')
   assert.equal(s.lastTouch.playerId,passer.id)
+  return {s,keeper,sign,passer}
+}
+
+function backPass(team, connected=true, emergency=false) {
+  const {s,keeper,sign} = startBackPass(team,emergency,emergency ? {offset:0.4,held:0.2} : {})
   const advance = () => step(s,[null,null],[connected,connected])
   const trap = emergency ? 350 : 339
   while (s.tick < trap) {
@@ -1304,4 +1310,88 @@ test('ordinary outfield possession does not grant keeper instructions', () => {
   const {commands} = tick(s)
   assert.equal(commands['CBA-sul'],undefined)
   assert.equal(commands[keeper.id].edge,'hold')
+})
+
+for (const [team,emergency,options,hit] of [
+  [0,false,{assist:0},338],
+  [0,false,{offset:0,held:0.7},334],
+  [0,false,{degrees:12},340],
+  [1,false,{degrees:12},340],
+  [0,true,{degrees:12},340],
+  [1,true,{degrees:12},340],
+  [0,false,{degrees:-12,held:0.2,assist:0},359],
+  [1,false,{degrees:-12,held:0.2,assist:0},358]
+]) {
+  const role = emergency ? 'stand-in' : 'keeper'
+  test(`team ${team} ${role} keeps hands off after a back-pass interception at ${hit}`, () => {
+    const {s,keeper,passer} = startBackPass(team,emergency,options)
+    while (s.tick < hit) step(s)
+    assert.equal(s.lastTouch.tick,hit)
+    assert.equal(s.lastTouch.playerId,keeper.id)
+    assert.equal(s.lastTouch.kind,'interception')
+    assert.equal(s.lastTouch.deliberate,false)
+    assert.equal(s.discipline.delivery.playerId,passer.id)
+    if (hit === 338) assert.ok(Math.abs(s.ball.vel.x-4.883) < 0.001)
+    while (s.phase === 'live' && s.tick < hit+90) {
+      step(s)
+      assert.ok(!s.lastTouch.save && !s.ball.heldBy)
+    }
+    assert.equal(s.events.some(e => e.type === 'save'),false)
+    if (options.degrees === 12 || hit === 359) {
+      assert.equal(s.restart?.kind,'corner')
+      assert.equal(s.restart.team,1-team)
+    } else assert.equal(s.phase,'live')
+  })
+}
+
+test('incidental touches respect the recipient and keeper release recorded by discipline', () => {
+  const {s,keeper,passer} = startBackPass(0,false,{assist:0})
+  while (s.tick < 338) step(s)
+  const delivery = {...s.discipline.delivery,throwIn:true}
+  for (const [from,released,restricted] of [
+    [{...delivery,targetId:keeper.id},null,true],
+    [{...delivery,targetId:'CBA-kav'},null,false],
+    [{...delivery,playerId:keeper.id,throwIn:false},null,false],
+    [null,keeper.id,true],
+    [null,passer.id,false]
+  ]) {
+    const rebound = structuredClone(s)
+    Object.assign(rebound.discipline,{delivery:from,released})
+    step(rebound)
+    assert.equal(rebound.lastTouch.kind,restricted ? 'interception' : 'parry')
+    assert.equal(rebound.phase,'live')
+  }
+})
+
+for (const team of [0,1]) {
+  test(`team ${team} can catch a clearance blocked by a rival`, () => {
+    const {s,keeper,sign,advance} = backPass(team)
+    const rival = s.players.find(p => p.team !== team && p.position === 'FW')
+    place(rival,s.ball.pos.x+0.7*sign,s.ball.pos.z+0.3*sign)
+    while (s.tick < 350) advance()
+    assert.equal(s.lastTouch.kind,'loft')
+    assert.equal(s.discipline.delivery.playerId,keeper.id)
+    while (s.tick < 352) advance()
+    assert.equal(s.lastTouch.kind,'block')
+    assert.equal(s.lastTouch.playerId,rival.id)
+    assert.equal(s.discipline.delivery,null)
+    const catchTick = team ? 371 : 363
+    while (s.tick < catchTick) advance()
+    assert.equal(s.lastTouch.tick,catchTick)
+    assert.equal(s.lastTouch.kind,'catch')
+    assert.equal(s.ball.heldBy,keeper.id)
+    assert.equal(s.phase,'live')
+  })
+}
+
+test('actual handling of the restricted rebound still incurs an indirect free kick', () => {
+  const {s,keeper} = startBackPass(0,false,{assist:0})
+  while (s.tick < 338) step(s)
+  assert.equal(s.lastTouch.kind,'interception')
+  // Inject illegal control independently of the AI glove decision.
+  s.ball.heldBy = keeper.id
+  step(s)
+  assert.equal(s.events.at(-1).reason,'back-pass')
+  assert.equal(s.restart.kind,'indirect')
+  assert.equal(s.restart.team,1)
 })

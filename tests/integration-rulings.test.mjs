@@ -1613,28 +1613,35 @@ for (const team of [0,1]) for (const shootout of [false,true]) {
   })
 }
 
+function pairedBackPass(t,team,{standIn=false,angle=0,assist=.5,held=.5,offset=.2}={}) {
+  const s=create({clubs:['CBA','VGR'],matchId:'ground-return',seed:42})
+  Object.assign(s,{phase:'live',tick:301,countdown:0,restart:null,possession:team})
+  s.lifecycle.started=true
+  const sign=s.attack[team]
+  if (standIn) {
+    const dismissed=effectiveKeeper(s,team)
+    dismissed.red=true
+    s.personnel[team].dismissed.push(dismissed.id)
+    effectiveKeeper(s,team).pos={...dismissed.pos}
+  }
+  const keeper=effectiveKeeper(s,team)
+  const z=offset*sign
+  const passer=s.players.find(p=>p.id===(team?'VGR-rak':'CBA-sul'))
+  s.selected[team]=passer.id
+  passer.pos=xy(-39.5*sign,z)
+  passer.facing=xy(-sign)
+  launch(s,xyz(-40*sign,.11,z))
+  const {host,views,advance}=paired(t,s)
+  const aim=xy(-sign*Math.cos(angle),-sign*Math.sin(angle))
+  host.input(team,command(s,team,{action:'pass',edge:'release',held,assist,aim}))
+  return {s,sign,passer,keeper,host,views,advance}
+}
+
 for (const team of [0,1]) for (const standIn of [false,true]) {
   test('seat '+team+(standIn?' stand-in':' keeper')+' plays out a ground back-pass with both humans idle',t=>{
-    const s=create({clubs:['CBA','VGR'],matchId:'ground-return',seed:42})
-    Object.assign(s,{phase:'live',tick:301,countdown:0,restart:null,possession:team})
-    s.lifecycle.started=true
-    const sign=s.attack[team]
-    if (standIn) {
-      const dismissed=effectiveKeeper(s,team)
-      dismissed.red=true
-      s.personnel[team].dismissed.push(dismissed.id)
-      effectiveKeeper(s,team).pos={...dismissed.pos}
-    }
-    const keeper=effectiveKeeper(s,team)
-    const z=(standIn ? .4 : .2)*sign
+    const {s,sign,passer,keeper,host,views,advance}=pairedBackPass(t,team,
+      standIn ? {standIn,offset:.4,held:.2} : {})
     const trap=standIn?350:339
-    const passer=s.players.find(p=>p.id===(team?'VGR-rak':'CBA-sul'))
-    s.selected[team]=passer.id
-    passer.pos=xy(-39.5*sign,z)
-    passer.facing=xy(-sign)
-    launch(s,xyz(-40*sign,.11,z))
-    const {host,views,advance}=paired(t,s)
-    host.input(team,command(s,team,{action:'pass',edge:'release',held:standIn ? .2 : .5,assist:.5,aim:xy(-sign)}))
     advance(trap)
     assert.equal(s.lastTouch.tick,trap)
     assert.equal(s.lastTouch.kind,'dribble')
@@ -1670,3 +1677,82 @@ for (const team of [0,1]) for (const standIn of [false,true]) {
     }
   })
 }
+
+for (const [team,hit,options] of [
+  [0,338,{assist:0}],
+  [0,334,{offset:0,held:.7}],
+  [0,340,{angle:Math.PI/15}],
+  [1,340,{angle:Math.PI/15}],
+  [0,359,{assist:0,held:.2,angle:-Math.PI/15}],
+  [1,358,{assist:0,held:.2,angle:-Math.PI/15}]
+]) test('seat '+team+' keeps hands off a back-pass deflected by the keeper at '+hit,t=>{
+  const {s,passer,keeper,host,views,advance}=pairedBackPass(t,team,options)
+  advance(hit)
+  assert.equal(s.lastTouch.tick,hit)
+  assert.equal(s.lastTouch.playerId,keeper.id)
+  assert.equal(s.lastTouch.kind,'interception')
+  assert.equal(s.lastTouch.deliberate,false)
+  assert.equal(s.discipline.delivery.playerId,passer.id)
+  for (const seat of [0,1]) host.restore(seat)
+  advance(360)
+  for (const {state,events} of views) {
+    assert.equal(state.phase,'live')
+    assert.equal(state.ball.heldBy,null)
+    assert.equal(state.stats[team].saves,0)
+    assert.equal(events.some(e=>e.type==='save' || e.reason==='back-pass'),false)
+  }
+})
+
+for (const team of [0,1]) test('seat '+team+' can catch a blocked clearance after a back-pass',t=>{
+  const {s,sign,passer,keeper,host,views,advance}=pairedBackPass(t,team)
+  advance(339)
+  assert.equal(s.lastTouch.kind,'dribble')
+  assert.equal(s.discipline.delivery.playerId,passer.id)
+  const rival=s.players.find(p=>p.team!==team && p.position==='FW')
+  place(rival,s.ball.pos.x+.7*sign,s.ball.pos.z+.3*sign)
+  advance(350)
+  assert.equal(s.lastTouch.kind,'loft')
+  assert.equal(s.lastTouch.playerId,keeper.id)
+  assert.equal(s.discipline.delivery.playerId,keeper.id)
+  advance(352)
+  assert.equal(s.lastTouch.kind,'block')
+  assert.equal(s.lastTouch.playerId,rival.id)
+  assert.equal(s.discipline.delivery,null)
+  for (const seat of [0,1]) host.restore(seat)
+  advance(375)
+  for (const {state,events} of views) {
+    assert.equal(state.phase,'live')
+    assert.equal(state.ball.heldBy,keeper.id)
+    assert.equal(state.stats[team].saves,1)
+    assert.deepEqual(events.filter(e=>e.type==='save').map(e=>[e.playerId,e.kind]),[[keeper.id,'catch']])
+  }
+})
+
+for (const team of [0,1]) test('seat '+team+' cannot rehandle its own throw after a post and foot deflection',t=>{
+  const s=create({clubs:['CBA','VGR'],matchId:'rehandling',seed:42})
+  Object.assign(s,{phase:'live',tick:301,countdown:0,restart:null,possession:team})
+  s.lifecycle.started=true
+  const keeper=effectiveKeeper(s,team)
+  const sign=s.attack[team], z=team?1:2
+  keeper.pos=xy(-47*sign,z*sign)
+  launch(s,xyz(-46.64*sign,1.1,z*sign))
+  s.ball.heldBy=keeper.id
+  const {host,views,advance}=paired(t,s)
+  advance(302)
+  const angle=Math.atan2(3.66-z+.09,5.86)
+  host.input(team,command(s,team,{action:'pass',edge:'release',held:.3,
+    aim:xy(-sign*Math.cos(angle),sign*Math.sin(angle))}))
+  advance(team?384:377)
+  assert.equal(s.lastTouch.kind,'block')
+  assert.equal(s.lastTouch.playerId,keeper.id)
+  assert.equal(s.discipline.released,keeper.id)
+  for (const seat of [0,1]) host.restore(seat)
+  advance(396)
+  for (const {state,events} of views) {
+    assert.equal(state.phase,'live')
+    assert.equal(state.ball.heldBy,null)
+    assert.equal(events.filter(e=>e.kind==='throw').length,1)
+    assert.equal(events.filter(e=>e.type==='post').length,1)
+    assert.equal(events.some(e=>e.type==='save' || e.reason==='keeper rehandling'),false)
+  }
+})

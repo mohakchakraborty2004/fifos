@@ -3,7 +3,9 @@ import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { flightReader, intercept, diveSpan, reachHeight, GLOVE, SPACING } from './forecast.mjs'
 
 /**
- * @typedef {import('../contracts/index.mjs').State & {lastRestart?:{dive?:number}|null}} State
+ * @typedef {{team:0|1,playerId:string,targetId?:string|null}} Delivery
+ * @typedef {import('../contracts/index.mjs').State & {lastRestart?:{dive?:number}|null,
+ *   discipline?:{delivery?:Delivery|null,released?:string|null}}} State
  * @typedef {import('../contracts/index.mjs').Context} Context
  * @typedef {import('../contracts/index.mjs').Player & {keeper?:ReturnType<typeof ready>,nextDribbleTick?:number}} Keeper
  */
@@ -351,6 +353,13 @@ export function keeperContacts(s, ctx) {
     const last = s.lastTouch
     // Keep feet available for a teammate's deliberate kick or throw-in.
     if (last?.team === p.team && last.deliberate && !last.save && last.kind !== 'header') continue
+    // An incidental keeper touch replaces lastTouch without lifting C10's
+    // restriction. Only confirmed play can clear the delivery or release.
+    if (s.phase === 'live') {
+      const from = s.discipline?.delivery
+      if (s.discipline?.released === p.id || (from?.team === p.team && from.playerId !== p.id &&
+          (!from.targetId || from.targetId === p.id))) continue
+    }
     const start = {x:g.feet.x + old.x, y:old.y, z:g.feet.z + old.z}
     const vel = {
       x:(p.pos.x + g.hand.x - start.x) / ctx.dt, y:(g.hand.y - old.y) / ctx.dt,

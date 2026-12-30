@@ -1268,9 +1268,12 @@ test('offline goalkeeper can choose a side before the AI shoots',options,async t
   await page.keyboard.down('ArrowDown')
   await page.keyboard.down('KeyK')
   await advance(24)
+  // Both keyups arrive before the next sample. The strike was still aimed
+  // down when K came up, even though no direction remains on the keyboard.
   await page.keyboard.up('KeyK')
-  await advance(1)
   await page.keyboard.up('ArrowDown')
+  await advance(1)
+  assert.ok(await page.evaluate(()=>window.state.ball.vel.z>1))
   const ready = await page.evaluate(()=>{
     const s = window.state
     for (let i=0;i<400 && s.shootout.team===0;i++) window.advance(1)

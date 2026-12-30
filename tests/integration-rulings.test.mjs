@@ -1866,6 +1866,60 @@ for (const team of [0,1]) for (const shootout of [false,true]) {
   })
 }
 
+for (const team of [0,1]) for (const shootout of [false,true]) {
+  test('seat '+team+' keeps '+(shootout?'shootout':'penalty')+' aim when keyups share a poll',async t=>{
+    let reference
+    for (const late of [false,true]) await t.test(late?'poll after all keyups':'poll on K up',t=>{
+      const s=create({clubs:['CBA','VGR'],matchId:'penalty-release',seed:42})
+      s.lifecycle.started=true
+      const sign=shootout ? 1 : s.attack[team]
+      if (shootout) {
+        s.period=4
+        s.competition.shootoutKick=team
+        startShootout(s,{emit(){}})
+      } else {
+        s.phase='restart'
+        s.restart={kind:'penalty',team,pos:xy(41.5*sign)}
+      }
+      const frames=[[],[]]
+      const {host,views,advance}=paired(t,s,(seat,msg)=>frames[seat].push(msg))
+      advance(1)
+      const target=new EventTarget()
+      const input=createInput({target})
+      t.after(()=>input.dispose())
+      const arrows=[sign>0?'ArrowRight':'ArrowLeft','ArrowDown']
+      const fire=(type,code)=>target.dispatchEvent(Object.assign(new Event(type),{code}))
+      for (const code of [...arrows,'KeyK']) fire('keydown',code)
+      for (let tick=2;tick<=32;tick++) {
+        if (tick===32) {
+          fire('keyup','KeyK')
+          if (late) for (const code of arrows) fire('keyup',code)
+        }
+        const c=input.sample({tick,matchId:s.matchId,attacking:true,penaltyTaker:true})
+        if (tick===32) {
+          if (!late) for (const code of arrows) fire('keyup',code)
+          assert.equal(c.edge,'release')
+          assert.equal(c.aim.z,Math.SQRT1_2)
+          assert.ok(Math.abs(c.held-.5)<1e-10)
+        }
+        host.input(team,c)
+        advance(tick)
+      }
+      assert.equal(s.lastTouch.tick,32)
+      assert.equal(s.lastTouch.kind,'shot')
+      const launch=structuredClone(s.ball)
+      if (!team && !shootout) assert.ok(Math.abs(launch.vel.z-6.81436)<1e-5)
+      advance(66)
+      for (const {state,events} of views) {
+        assert.equal((shootout?state.shootout.score:state.score)[team],1)
+        if (!team && !shootout) assert.deepEqual(events.filter(e=>e.type==='goal').map(e=>e.tick),[60])
+      }
+      reference??={launch,frames}
+      assert.deepEqual({launch,frames},reference)
+    })
+  })
+}
+
 function pairedBackPass(t,team,{standIn=false,angle=0,assist=.5,held=.5,offset=.2}={}) {
   const s=create({clubs:['CBA','VGR'],matchId:'ground-return',seed:42})
   Object.assign(s,{phase:'live',tick:301,countdown:0,restart:null,possession:team})

@@ -4,6 +4,7 @@ import { clubs } from '../roster/index.mjs'
 import { create, step, lobbyMessage } from '../integration/simulation.mjs'
 import { createPractice } from '../integration/practice.mjs'
 import { createInput } from '../input/index.mjs'
+import {preDuel} from '../sim-qa/pressure.mjs'
 
 const options = {clubs:['CBA','VGR'],matchId:'integrated',seed:42,settings:{halfSeconds:15}}
 function command(s,fields) {
@@ -67,6 +68,39 @@ test('offline runs the host pipeline, freezes 180 ticks, confirms one kick and r
   assert.deepEqual(rematch.stats,fresh.stats)
   assert.ok(rematch.stats.every(team=>Object.values(team).every(n=>n===0)))
 })
+
+for (const release of [193,200,null,195,197]) {
+  test('presser works around a shield after first contact — '+(release??'idle drill'),async()=>{
+    const {s,tick,first,offender,carrier,connected} = await preDuel(release)
+    const advance = () => tick({aim:{x:0,z:0}},{aim:{x:0,z:0}},connected)
+    const team = offender.team
+    const {x,z} = carrier.pos
+    const dx = s.ball.pos.x-x, dz = s.ball.pos.z-z
+    advance()
+    assert.equal(s.tick,first)
+    assert.equal(s.advantage.playerId,offender.id)
+    assert.equal(s.advantage.decision.reason,'careless challenge')
+    assert.ok(s.events.some(e=>e.tick===first && e.type==='tackle' && e.outcome==='playerFirst'))
+    if (connected[1]) assert.notEqual(s.selected[team],offender.id)
+    if (release===193) {
+      while (s.tick<834) advance()
+      assert.equal(s.lastTouch.playerId,'CBA-sul')
+      assert.equal(s.lastTouch.tick,834)
+    }
+    const last = s.lastTouch.tick
+    let lateral = 0
+    while (s.tick<first+120 && s.lastTouch?.tick===last && s.phase==='live') {
+      advance()
+      // Perpendicular distance from the original carrier-to-ball line.
+      const offset = (offender.pos.x-x)*dz - (offender.pos.z-z)*dx
+      lateral = Math.max(lateral, Math.abs(offset)/Math.hypot(dx,dz))
+    }
+    assert.ok(lateral>.5)
+    assert.equal(s.stats[team].fouls,1)
+    assert.ok(s.lastTouch.tick>last)
+    assert.equal(s.lastTouch.playerId,offender.id)
+  })
+}
 
 function pressuredGame(release) {
   const game = release ? createPractice({mode:'offline'}) : createPractice()

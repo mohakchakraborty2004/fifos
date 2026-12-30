@@ -11,6 +11,8 @@ import { styles } from './styles.mjs'
  * @property {boolean} [replayActive] The displayed frame is a replay. State stays authoritative.
  * @property {HTMLElement|null} [summaryRoot] Optional lobby slot for the full-time summary.
  * @property {number} [power] Local charge from 0 to 1.
+ * @property {boolean} [throwActive] Current local press or hold of a supported keeper throw action.
+ * Pass false or omit on release, cancellation, pause, replay, suspension or loss of control.
  * @property {Team} [seat] Overrides the local team until changed.
  * @property {(head:import('../contracts/index.mjs').V3) => {x:number,y:number}|null} [project]
  * Optional camera projection into root-relative CSS pixels. Return null if offscreen.
@@ -35,7 +37,11 @@ const template = `
 <div id="card">
   <div class="identity"><span id="number"></span><i id="badge"></i><span id="name"></span><span id="next"></span></div>
   <div class="gauge">STA<span id="stamina" role="meter" aria-label="Stamina"><i></i></span></div>
-  <div class="gauge">PWR<span id="power" role="meter" aria-label="Power"><i></i></span></div>
+  <div class="gauge">
+    <div id="powerLabel">PWR</div>
+    <span id="power" role="meter" aria-label="Power"><i></i></span>
+    <div id="throwCue" role="status" aria-atomic="true" hidden></div>
+  </div>
 </div>
 <div id="radar" role="img">
   <div id="pitch">
@@ -196,11 +202,18 @@ export function createHUD({ root, clubs, seat }) {
     }
   }
 
-  /** @param {View['local']} local @param {Feedback['project']} project */
-  function renderLocal(local, project) {
+  /** @param {State} s @param {View['local']} local @param {Feedback} feedback */
+  function renderLocal(s, local, { project, throwActive }) {
     ui.card.hidden = !local
     const pixel = local && project?.(local.head)
     ui.cursor.hidden = !pixel
+    // Online hand distribution has zero kick power. Only the current input
+    // sample distinguishes a throw from idle or an unsupported action.
+    const live = s.phase === 'live' && !s.restart
+    const holding = live && !!local && s.ball.heldBy === local.id
+    const hint = throwActive === true ? 'Aim · Release to throw' : 'Aim · Pass to throw'
+    ui.throwCue.hidden = !holding
+    write(ui.throwCue, holding ? hint : '')
     if (!local) return
     if (pixel) ui.cursor.style.transform = `translate(${pixel.x}px,${pixel.y}px) translate(-50%,-100%)`
     ui.badge.className = 'mark ' + (seat === 0 ? 'home' : 'away')
@@ -208,7 +221,13 @@ export function createHUD({ root, clubs, seat }) {
     write(ui.name, local.name)
     write(ui.next, local.next == null ? '' : 'Next ' + local.next)
     meter(ui.stamina, local.stamina)
-    meter(ui.power, local.power)
+    ui.powerLabel.hidden = ui.power.hidden = holding
+
+    // An automatic throw can leave the key down. Clear only the thrower's
+    // release frame, preserving throw-ins and the receiver's own charge.
+    const released = live && s.lastTouch?.kind === 'throw' && s.lastTouch.playerId === local.id &&
+      s.lastTouch.tick === s.tick && s.lastRestart?.tick !== s.tick
+    meter(ui.power, holding || released ? 0 : local.power)
   }
 
   /** @param {State} s @param {Feedback} feedback */
@@ -242,7 +261,7 @@ export function createHUD({ root, clubs, seat }) {
     ui.board.hidden = !!summary
     ui.radar.hidden = !!summary || !!feedback.replayActive
     ui.summary.hidden = !summary
-    renderLocal(view.local, feedback.project)
+    renderLocal(s, view.local, feedback)
     if (summary) {
       renderSummary(view.broadcast, tally)
       return

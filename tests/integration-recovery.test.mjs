@@ -905,8 +905,42 @@ test('a restoring seat waits for a verified frame before offering controls',opti
       return window.lastSent
     })
     await away.waitForFunction(()=>!!window.restoreSeat)
-    await away.evaluate(()=>window.restoreSeat())
-    await away.waitForFunction(()=>window.held?.length>=2)
+    const retry=away.locator('#lobby h1').filter({hasText:'Reconnecting'})
+    await retry.waitFor()
+    const seconds=async()=>parseInt(await retry.locator('[data-count]').innerText(),10)
+    // Let the countdown fall below a fresh grace period before resuming.
+    if (!repeat) await away.waitForFunction(()=>parseInt(document.querySelector('#lobby h1 [data-count]').textContent,10)<45)
+    const initial=await seconds()
+    // Hold the ordered stream immediately after the real welcome, including
+    // the initial snapshot. Leave must remain usable while gameplay waits.
+    await away.evaluate(repeat=>{
+      const socket=window.dials.at(-1), receive=socket.onmessage
+      const pending=[]
+      socket.onmessage=event=>{
+        if (JSON.parse(event.data).type!=='welcome') return receive(event)
+        // The second retry also crosses a browser clock adjustment.
+        const now=Date.now
+        if (repeat) Date.now=()=>now()+60000
+        try { receive(event) } finally { Date.now=now }
+        socket.onmessage=packet=>pending.push(packet)
+        window.releaseSnapshot=()=>{
+          socket.onmessage=receive
+          window.releaseSnapshot=null
+          for (const packet of pending) receive(packet)
+        }
+      }
+      window.restoreSeat()
+    },repeat)
+    await away.waitForFunction(()=>!!window.releaseSnapshot && window.held?.length>=2)
+    assert.ok(await retry.isVisible())
+    assert.ok(await seconds()<=initial)
+    assert.equal(await away.locator('[data-connection]').textContent(),'Reconnecting…')
+    assert.ok(await button(away,'Leave').isVisible())
+    assert.ok(await button(away,'Request pause').isHidden())
+    assert.equal(await field.count(),0)
+    assert.ok(await away.locator('#tools').isHidden())
+    await away.keyboard.press('KeyJ',{delay:16})
+    await away.evaluate(()=>window.releaseSnapshot())
     assert.equal(await waiting.textContent(),'Reconnecting…')
     assert.ok(await waiting.isVisible())
     assert.equal(await field.count(),0)

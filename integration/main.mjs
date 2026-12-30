@@ -71,7 +71,12 @@ const lobby = createLobby({root:element('lobby'),clubs,send,onPractice,
   onControls:() => element('controls').showModal()})
 let storage
 try { storage = sessionStorage } catch { /* Private browsing can deny storage. */ }
+let resumeDeadline = 0
 const recovery = createRecovery({send:transmit,connect,storage,onStatus(status) {
+  if (status.type === 'resuming' && status.until != null) {
+    // Preserve remaining grace if the browser clock changes before welcome.
+    resumeDeadline = performance.now() + (status.until - Date.now())
+  }
   if (['rejected','expired','closed','left'].includes(status.type)) clearMatch()
   // A retry can still be open with a welcome in flight. Its queued room
   // and match packets must never reach the new, unseated lobby.
@@ -346,9 +351,17 @@ function receive(msg) {
     if (room.phase === 'lobby') editor?.update(room)
     if (['paused','forfeit','fulltime'].includes(room.phase)) releaseInput()
     const result = room.phase === 'fulltime' && latest ? {status:{phase:'fulltime',score:latest.score}} : {}
-    // Bind VERSION to this load before the peer’s acknowledgement updates the room.
-    lobby.update({room,seat,...(incompatible ? {error:'VERSION'} : result)})
-    if (['lobby','loading','countdown','fulltime','forfeit','paused'].includes(room.phase)) {
+    const showLobby = ['lobby','loading','countdown','fulltime','forfeit','paused'].includes(room.phase)
+    // An active welcome confirms the seat before its first snapshot. Keep the
+    // original local retry deadline until confirm() takes over the cue.
+    if (!showLobby && msg.type === 'welcome' && room.matchId) {
+      const until = Date.now() + (resumeDeadline - performance.now())
+      lobby.update({room,seat,status:{phase:'reconnecting',until}})
+    } else {
+      // Bind VERSION to this load before the peer’s acknowledgement updates the room.
+      lobby.update({room,seat,...(incompatible ? {error:'VERSION'} : result)})
+    }
+    if (showLobby) {
       showFrameWait(false)
       lobby.setVisible(true)
       element('tools').hidden = true

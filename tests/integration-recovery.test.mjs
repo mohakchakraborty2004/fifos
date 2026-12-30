@@ -573,6 +573,121 @@ async function localGame(t,halfSeconds=2) {
   return {page,advance}
 }
 
+test('keeper throw feedback follows one local sample per step, independently of power',options,/** @param {object} t */ async t=>{
+  const {page,advance}=await localGame(t)
+  await page.route('**/input/index.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
+    import {createInput as create} from './index.mjs?real'
+    export function createInput() {
+      const input=create()
+      window.polls=0
+      return {...input,sample(frame){window.polls++;return input.sample(frame)}}
+    }`}))
+  await page.route('**/hud/index.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
+    import {createHUD as create} from './index.mjs?real'
+    export function createHUD(args) {
+      const hud=create(args)
+      return {...hud,update(s,options){
+        window.feedback={active:options.throwActive,power:options.power,replay:options.replayActive}
+        hud.update(s,options)
+      }}
+    }`}))
+  await page.route('**/replay/index.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
+    export * from './index.mjs?real'
+    import {createReplay as create} from './index.mjs?real'
+    export function createReplay(args) {
+      const replay=create(args)
+      return {...replay,sample:(...args)=>window.showReplay ? window.state : replay.sample(...args)}
+    }`}))
+  await page.reload()
+  await button(page,'Practice').click()
+  await button(page,'Start Practice').click()
+  const read=()=>page.evaluate('window.feedback')
+  const cue=page.locator('#throwCue')
+  const power=page.getByRole('meter',{name:'Power'})
+  async function catchBall() {
+    await button(page,'Reset').click()
+    await page.locator('#field:focus').waitFor()
+    await page.evaluate(()=>{
+      const s=/** @type {typeof window & {state:import('../contracts/index.mjs').State}} */ (window).state
+      const k=s.players.find(p=>p.team===0 && p.position==='GK')
+      if (!k) throw Error('missing keeper')
+      s.selected[0]=s.ball.heldBy=k.id
+      s.possession=0
+      s.ball.pos={x:k.pos.x+.35,y:1.1,z:k.pos.z}
+      s.ball.vel={x:0,y:0,z:0}
+      s.lastTouch={kind:'catch',playerId:k.id,team:0,tick:0,t:0,pos:{...s.ball.pos},save:true,deliberate:false}
+    })
+  }
+  for (const [action,key,modifier] of [
+    ['pass','KeyJ'],['through','KeyI'],['driven','KeyJ','KeyR'],['loft','KeyI','KeyE'],
+    ['cross','KeyL'],['shot','KeyK'],['chip','KeyK','KeyE'],['oneTwo','KeyJ','KeyE']
+  ]) {
+    await catchBall()
+    const active=action!=='chip' && action!=='oneTwo'
+    if (modifier) await page.keyboard.down(modifier)
+    await page.keyboard.down(key)
+    await advance(1)
+    assert.deepEqual(await read(),{active,power:0,replay:false},action)
+    const hint=active ? 'Aim · Release to throw' : 'Aim · Pass to throw'
+    assert.equal(await cue.textContent(),hint)
+    assert.ok((await cue.ariaSnapshot()).toUpperCase().includes(hint.toUpperCase()))
+    assert.equal(await power.count(),0)
+    await advance(1)
+    assert.equal((await read()).active,active,action)
+    if (action==='chip') assert.ok((await read()).power>0)
+    await page.keyboard.up(key)
+    if (modifier) await page.keyboard.up(modifier)
+    await advance(1)
+    assert.equal((await read()).active,false)
+    assert.equal(await cue.isVisible(),!active)
+    assert.equal(await power.count(),active ? 1 : 0)
+    assert.deepEqual(await page.evaluate('[polls,commands.map(c=>[c.action,c.edge]),state.lastTouch.kind==="throw"]'),
+      [3,['press','hold','release'].map(edge=>[action,edge]),active])
+  }
+  await catchBall()
+  await page.keyboard.down('KeyJ')
+  await advance(1)
+  await page.evaluate('window.showReplay=true')
+  await advance(0)
+  assert.deepEqual(await read(),{active:false,power:0,replay:true})
+  assert.equal(await cue.isVisible(),false)
+  assert.equal(await power.count(),0)
+  await page.evaluate('window.showReplay=false')
+  await advance(0)
+  assert.equal((await read()).active,false)
+  assert.equal(await page.evaluate('polls'),1)
+  await advance(1)
+  assert.equal((await read()).active,true)
+  await page.keyboard.press('Space')
+  await advance(1)
+  assert.equal((await read()).active,false)
+  assert.equal(await cue.textContent(),'Aim · Pass to throw')
+  await page.keyboard.up('KeyJ')
+
+  // A new holder confirmed after the sample cannot inherit its indication.
+  await page.keyboard.down('KeyK')
+  await advance(1)
+  assert.equal((await read()).active,true)
+  await page.evaluate(()=>{
+    /** @typedef {import('../contracts/index.mjs').State} Frame */
+    const game=/** @type {typeof window & {afterStep?:(s:Frame)=>void}} */ (window)
+    game.afterStep=s=>{
+      s.selected[0]=s.ball.heldBy='CBA-dem'
+      delete game.afterStep
+    }
+  })
+  await advance(1)
+  assert.equal((await read()).active,false)
+  await page.keyboard.up('KeyK')
+  await catchBall()
+  await page.keyboard.down('KeyI')
+  await advance(1)
+  assert.equal((await read()).active,true)
+  await button(page,'Reset').click()
+  assert.equal((await read()).active,false)
+  await page.keyboard.up('KeyI')
+})
+
 test('local replay omits private keeper pushes without changing confirmed play',options,/** @param {object} t */ async t=>{
   const {page}=await localGame(t)
   await page.route('**/replay/index.mjs',route=>route.fulfill({contentType:'text/javascript',body:`

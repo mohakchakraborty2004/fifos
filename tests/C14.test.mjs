@@ -223,6 +223,97 @@ test('two public HUDs render equal scores, reject late snapshots and dispose ind
   assert.equal(root.children.length, 0)
 })
 
+// Mount the same partial DOM and match fixtures on a fresh client or a restored frame.
+/** @param {0|1} seat */
+function keeperCard(seat) {
+  const root = new Element()
+  const options = /** @type {unknown} */ ({ root, clubs, seat })
+  const hud = createHUD(/** @type {Parameters<typeof createHUD>[0]} */ (options))
+  const ui = root.children[0].ui
+  const keeper = frame().selected[seat]
+  const players = frame().players.map(p => ({ ...p, position: p.id === keeper ? 'GK' : 'FW' }))
+  /** @param {object} changes @param {Parameters<typeof hud.update>[1]} feedback
+   * @param {string|number|null} expected Cue text, meter percent or hidden card. */
+  function check(changes, feedback, expected) {
+    const state = /** @type {unknown} */ (frame({ players, ...changes }))
+    hud.update(/** @type {Parameters<typeof hud.update>[0]} */ (state),
+      { ...feedback, project: () => ({ x: 70, y: 50 }) })
+    const cue = typeof expected === 'string'
+    assert.equal(ui.throwCue.hidden, !cue)
+    assert.equal(ui.throwCue.textContent, cue ? expected : '')
+    assert.equal(ui.card.hidden, expected === null)
+    if (expected === null) return
+    assert.equal(ui.powerLabel.hidden, cue)
+    assert.equal(ui.power.hidden, cue)
+    assert.equal(ui.power.getAttribute('aria-valuenow'), cue ? '0' : String(expected))
+    assert.equal(ui.power.style['--fill'], cue ? '0%' : expected + '%')
+  }
+  return { keeper, ui, check }
+}
+
+for (const seat of /** @type {const} */ ([0, 1])) {
+  test(`seat ${seat} sees an idle or active throw cue only for its own live holder, including on restore`, () => {
+    const { keeper, ui, check } = keeperCard(seat)
+    const held = { ball: { ...frame().ball, heldBy: keeper } }
+    const idle = 'Aim · Pass to throw'
+    const active = 'Aim · Release to throw'
+    check({}, { power: .48, throwActive: true }, 48) // keeper playing with feet
+    check(held, {}, idle)
+    check(held, { power: 0, throwActive: true }, active) // online press and hold
+    check(held, { power: 1, throwActive: true }, active)
+    assert.equal(ui.stamina.getAttribute('aria-valuenow'), '62')
+    assert.equal(ui.cursor.hidden, false)
+    assert.equal(ui.radar.hidden, false)
+    check(held, { power: .5, throwActive: false }, idle) // offline chip
+    check(held, { throwActive: true }, active)
+    check(held, { power: 1 }, idle) // omission must not retain an earlier hold
+    keeperCard(seat).check(structuredClone(held), {}, idle)
+    keeperCard(seat).check(structuredClone(held), { throwActive: true }, active)
+    check(held, { throwActive: true }, active)
+    check(held, { throwActive: false }, idle) // cancel or release before the next snapshot
+    const lastTouch = { kind: 'throw', playerId: keeper, team: seat, tick: frame().tick }
+    check({ lastTouch }, {}, 0)
+    const feedback = { power: .41, throwActive: true }
+    check({ ball: { ...frame().ball, heldBy: frame().selected[1 - seat] } }, feedback, 41)
+    check({ ...held, phase: 'stoppage' }, feedback, 41)
+    const restart = { kind: 'goalKick', team: seat, takerId: keeper }
+    check({ phase: 'restart', restart }, feedback, 41)
+    check({ ...held, restart }, feedback, 41)
+  })
+
+  test(`seat ${seat} clears throw feedback across interruptions, handoffs and a fresh match`, () => {
+    const { keeper, check } = keeperCard(seat)
+    const held = { ball: { ...frame().ball, heldBy: keeper } }
+    const idle = 'Aim · Pass to throw'
+    const active = { throwActive: true }
+    check(held, active, 'Aim · Release to throw')
+    check(held, { ...active, replayActive: true }, null)
+    check(held, {}, idle)
+    check(held, active, 'Aim · Release to throw')
+    check(held, { throwActive: false }, idle) // integration clears on pause or suspension
+    check(held, active, 'Aim · Release to throw')
+    check({ ...held, selected: frame().nextSelected }, { ...active, power: .7 }, 70)
+    check({ ...held, selected: ['', ''] }, active, null)
+    check(held, active, 'Aim · Release to throw')
+    check({ ...held, matchId: 'again', tick: 0 }, {}, idle)
+  })
+
+  test(`seat ${seat} clears auto-throw power on release without masking another player's charge`, () => {
+    const { keeper, check } = keeperCard(seat)
+    const { tick, selected, nextSelected, ball } = frame()
+    const lastTouch = { kind: 'throw', playerId: keeper, team: seat, tick }
+    const down = { power: 1, throwActive: true }
+    check({ tick: tick - 1, ball: { ...ball, heldBy: keeper } }, down, 'Aim · Release to throw')
+    check({ lastTouch }, down, 0)
+    keeperCard(seat).check({ lastTouch }, down, 0)
+    selected[seat] = nextSelected[seat]
+    check({ lastTouch, selected }, { power: .7, throwActive: true }, 70)
+    const lastRestart = { kind: 'throw', tick, team: seat }
+    check({ lastTouch, lastRestart }, { power: .4 }, 40)
+    check({ lastTouch, tick: tick + 1 }, { power: .55 }, 55)
+  })
+}
+
 test('both seats show the C10 countdown including zero, then restore normal captions', () => {
   for (const [kind, label] of [['keeper', 'Keeper hold'], ['throw', 'Throw-in'], ['goalKick', 'Goal kick']]) {
     const root = new Element()

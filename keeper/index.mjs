@@ -6,7 +6,7 @@ import { flightReader, intercept, diveSpan, reachHeight, GLOVE, SPACING } from '
  * @typedef {{team:0|1,playerId:string,targetId?:string|null}} Delivery
  * @typedef {import('../contracts/index.mjs').State & {lastRestart?:{dive?:number}|null,
  *   discipline?:{delivery?:Delivery|null,released?:string|null}}} State
- * @typedef {import('../contracts/index.mjs').Context} Context
+ * @typedef {import('../contracts/index.mjs').Context & {keeperRelease?:import('../contracts/index.mjs').Command}} Context
  * @typedef {import('../contracts/index.mjs').Player & {keeper?:ReturnType<typeof ready>,nextDribbleTick?:number}} Keeper
  */
 
@@ -136,8 +136,47 @@ function readPlay(s, p, g, dt, path) {
   return {target, covered, active}
 }
 
-function outlet(s, p, sign) {
-  let best = 0, aim = {x:sign,z:0}
+const SHORT_SPEED = 13, SHORT_RISE = 4
+
+// Only test pressure already at the hand. The launch uses world velocity
+// from the actual ball centre. Feet have moved one tick ahead of that centre.
+// C05 still plans every contact and B02 decides if and when it occurs.
+/** @param {State} s @param {Context} ctx @param {Keeper} p
+ * @param {import('../contracts/index.mjs').V2} aim @param {boolean} [backup] */
+function crowded(s, ctx, p, aim, backup = false) {
+  const b = s.ball.pos
+  for (const q of s.players) {
+    if (q.red || q === p || (!backup && q.team === p.team)) continue
+    const x = q.pos.x - q.vel.x*ctx.dt - b.x
+    const z = q.pos.z - q.vel.z*ctx.dt - b.z
+    if (x*x + z*z > 1) continue
+    const vx = SHORT_SPEED*aim.x - q.vel.x
+    const vz = SHORT_SPEED*aim.z - q.vel.z
+    const club = ctx.clubs.find(c => c.id === s.clubs[q.team])
+    const h = club?.players.find(m => m.id === q.id)?.height ?? 1.8
+    let overlap = false, entering = true
+    for (const [y,r] of [[0.55*h-b.y,0.25],[0.75*h-b.y,0.24]]) {
+      if (x*x+y*y+z*z > (r+BALL)**2) continue
+      overlap = true
+      const closing = x*vx + z*vz + y*SHORT_RISE
+      if (backup && closing >= -0.01) return true
+      if (closing <= 0.1) entering = false
+    }
+    // Require unambiguous approach for the original. If the ball is already
+    // touching a torso, the alternative must separate in three dimensions.
+    if (!backup && overlap && entering) return true
+    // Also leave room for nearby players outside the initial contact.
+    if (backup && !overlap && x*vx + z*vz > 0 &&
+        Math.abs(x*vz-z*vx) < 0.4*Math.hypot(vx,vz)) return true
+  }
+  return false
+}
+
+/** @param {State} s @param {Keeper} p @param {number} sign
+ * @param {{ctx:Context,original:import('../contracts/index.mjs').V2}} [retry] */
+function outlet(s, p, sign, retry) {
+  const original = retry?.original
+  let best = 0, aim = original ?? {x:sign,z:0}
   for (const q of s.players) {
     if (q.red || q.team !== p.team || q === p) continue
     const dx = q.pos.x - p.pos.x, dz = q.pos.z - p.pos.z
@@ -149,8 +188,10 @@ function outlet(s, p, sign) {
     }
     const score = space - Math.abs(16 - range) * 0.2
     if (score > best) {
+      const direction = unit(dx,dz)
+      if (retry && crowded(s,retry.ctx,p,direction,true)) continue
       best = score
-      aim = unit(dx,dz)
+      aim = direction
     }
   }
   return aim
@@ -271,6 +312,8 @@ export function planKeepers(s, ctx) {
       edge:release ? 'release' : 'hold', held:g.held, sprint:gap > 3 || rush || !!g.dive,
       shield:false, assist:0
     }
+    // Private to this tick. A replacement human command always takes precedence.
+    if (release) ctx.keeperRelease = ctx.commands[p.id]
   }
 }
 
@@ -332,17 +375,24 @@ function distribute(s, ctx, p, g) {
   const cmd = ctx.commands[p.id]
   const requested = cmd?.edge === 'release' && ['pass','through','driven','loft','cross','shot'].includes(cmd.action)
   if (!requested && g.held < 5) return
-  const aim = requested && Math.hypot(cmd.aim.x,cmd.aim.z) > 0.1
+  let aim = requested && Math.hypot(cmd.aim.x,cmd.aim.z) > 0.1
     ? unit(cmd.aim.x,cmd.aim.z) : outlet(s,p,g.sign)
   const long = requested && ['loft','cross','shot','driven'].includes(cmd.action)
-  const speed = long ? 18 : 13
+  const speed = long ? 18 : SHORT_SPEED
+  // At timeout, only a fully neutral command leaves the choice to the keeper.
+  // A carried move or an unfinished wind-up still keeps the original path.
+  const idle = cmd?.action === 'none' && cmd.edge === 'hold' && !cmd.held &&
+    !cmd.sprint && !cmd.shield && !cmd.move.x && !cmd.move.z && !cmd.aim.x && !cmd.aim.z
+  const automatic = requested && cmd === ctx.keeperRelease
+  if (!long && (automatic || idle) && s.phase === 'live' && !s.restart &&
+      crowded(s,ctx,p,aim)) aim = outlet(s,p,g.sign,{ctx,original:aim})
   const {pos,vel:v} = s.ball
   s.ball.heldBy = null
   g.recovery = 0.4
   ctx.contacts.push({
     playerId:p.id, team:p.team, id:`${p.id}:throw:${s.tick}`, kind:'throw',
     deliberate:true, save:false, t:0, pos:{...pos}, radius:GLOVE, vel:{x:aim.x*speed,y:0,z:aim.z*speed},
-    impulse:{x:(aim.x*speed-v.x)*MASS,y:((long ? 7 : 4)-v.y)*MASS,z:(aim.z*speed-v.z)*MASS},
+    impulse:{x:(aim.x*speed-v.x)*MASS,y:((long ? 7 : SHORT_RISE)-v.y)*MASS,z:(aim.z*speed-v.z)*MASS},
     spin:{x:0,y:0,z:0}
   })
 }

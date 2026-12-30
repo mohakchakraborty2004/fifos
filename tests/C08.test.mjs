@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { stepBall } from '../ball/index.mjs'
 import { DT as dt, DEFAULT_SETTINGS } from '../contracts/index.mjs'
+import { planDuels } from '../duels/index.mjs'
 import { createInput } from '../input/index.mjs'
 import { createMatch, stepMatch } from '../match/index.mjs'
 import { movePlayer } from '../movement/index.mjs'
@@ -1625,5 +1626,239 @@ test('a planted keeper at either end responds to a fresh threat, including a sta
       if (speed === 1) assert.equal(shot.ball.heldBy,keeper.id)
       else assert.ok(sign*(shot.ball.pos.x-keeper.pos.x) < 0)
     }
+  }
+})
+
+// Seed 73, OSC v VGR, tick 27333. Keep the two viable targets and the
+// selected forward. Mirror the second-half release at the other goal, too.
+function outletScene(team=0, emergency=false) {
+  const ids = team ? ['VGR','OSC'] : ['OSC','VGR']
+  /** @type {import('../contracts/index.mjs').State} */
+  const s = create({clubs:ids,seed:73,matchId:'local-offline',settings:DEFAULT_SETTINGS,room:undefined,lineups:undefined})
+  s.phase = 'live'
+  s.restart = null
+  s.attack = [-1,1]
+  s.period = 2
+  s.tick = 27332
+  const side = team ? -1 : 1
+  /** @param {number} x @param {number} z */
+  const point = (x,z) => xy(side*x,side*z)
+  /** @param {string} id @param {number} x @param {number} z */
+  function player(id,x,z) {
+    const p = s.players.find(q=>q.id===id)
+    if (!p) throw Error(id)
+    return place(p,x*side,z*side)
+  }
+  const k = player(emergency?'OSC-sav':'OSC-ela',49.030179177,1.253758815)
+  const dismissed = emergency && player('OSC-ela',49,0)
+  k.facing = point(-0.997537733,0.070131816)
+  const first = player('OSC-maj',39.512847292,17.36308109)
+  const other = player('OSC-kur',39.610786985,-16.679503088)
+  const rival = player('VGR-mor',48.459339677,1.476684845)
+  const second = player('VGR-kes',37.72528112,-4.42583725)
+  // Keep full teams for lifecycle checks, with the remaining players upfield.
+  if (dismissed) dismissed.red = true
+  const nearby = [k,first,other,rival,second]
+  const upfield = s.players.filter(q=>!nearby.includes(q))
+  upfield.forEach((q,i)=>place(q,side*(q.team===team?6:-6),3*(i-8)))
+  s.players = [...nearby,...upfield]
+  s.selected = team ? [rival.id,k.id] : [k.id,rival.id]
+  s.possession = k.team
+  s.ball = {pos:xyz(side*48.671065593,1.1,side*1.279006268),vel:xyz(),spin:xyz(),heldBy:k.id}
+  s.lastTouch = {tick:27032,playerId:k.id,team:k.team,kind:'catch',t:0.625,pos:{...s.ball.pos},save:true,deliberate:false}
+  return {s,k,first,other,rival,second,point}
+}
+
+/** @param {ReturnType<typeof outletScene>} scene
+ * @param {{ai?:boolean,manual?:object,age?:number,move?:boolean,replace?:boolean}} [options] */
+function distributeScene(scene, {ai=false,manual,age,move=false,replace=false}={}) {
+  const {s,k} = scene
+  const origin = {...s.ball.pos}
+  const cmd = command(s,k.team,{aim:xy(),assist:0.5,...manual})
+  /** @type {import('../contracts/index.mjs').Context} */
+  const ctx = {tick:s.tick,commands:ai?{}:{[k.id]:cmd},dt,clubs,contacts:[],touches:[],evidence:[],
+    path:[],prevBall:origin,rng:()=>0.5,emit:(type)=>({type,tick:s.tick,id:type})}
+  planKeepers(s,ctx)
+  if (!k.keeper) return ctx
+  if (ai) delete ctx.commands[k.id]
+  k.keeper.held = age ?? Array(ai?83:300).fill(dt).reduce((a,b)=>a+b,0)
+  ctx.tick = ++s.tick
+  planKeepers(s,ctx)
+  if (replace) ctx.commands[k.id] = {...ctx.commands[k.id]}
+  if (move) for (const p of s.players) movePlayer(p,ctx.commands[p.id],ctx)
+  keeperContacts(s,ctx)
+  planStrikes(s,ctx)
+  if (!ctx.contacts.length) return ctx
+  assert.equal(ctx.contacts.length,1)
+  const c = ctx.contacts[0]
+  assert.equal(c.kind,'throw')
+  assert.deepEqual(c.pos,origin)
+  assert.equal(c.t,0)
+  assert.equal(c.playerId,k.id)
+  planDuels(s,ctx)
+  stepBall(s,ctx)
+  assert.equal(ctx.touches[0].kind,'throw')
+  assert.deepEqual(ctx.touches[0].pos,origin)
+  return ctx
+}
+
+for (const team of [0,1]) for (const ai of [false,true]) {
+  test(`automatic throw clears Mor at the existing ${ai?'AI':'idle'} deadline, team ${team}`, () => {
+    for (const emergency of [false,true]) {
+      const early = outletScene(team,emergency)
+      const pending = distributeScene(early,{ai,age:(ai?82:299)*dt-1e-10})
+      assert.equal(pending.contacts.length,0)
+      const scene = outletScene(team,emergency)
+      const {s,k,point} = scene
+      const ctx = distributeScene(scene,{ai})
+      assert.deepEqual(ctx.touches.map(q=>q.kind),['throw'])
+      const aim = point(-0.46500532,-0.885307886)
+      const launch = ctx.contacts[0].impulse
+      if (!launch) throw Error('missing throw impulse')
+      assert.ok(Math.abs(launch.x/pitch.ballMass-13*aim.x)<1e-6)
+      assert.ok(Math.abs(launch.z/pitch.ballMass-13*aim.z)<1e-6)
+      assert.ok(Math.abs(launch.y/pitch.ballMass-4)<1e-6)
+      const speed = Math.hypot(s.ball.vel.x,s.ball.vel.z)
+      assert.ok(Math.abs(s.ball.vel.z/speed-aim.z)<1e-6)
+      assert.equal(s.ball.heldBy,null)
+      assert.equal(s.lastTouch?.playerId,k.id)
+    }
+  })
+}
+
+test('manual short and long throws retain requested aim, neutral fallback and power', () => {
+  for (const action of ['pass','through','loft','driven','shot','cross']) {
+    const long = !['pass','through'].includes(action)
+    for (const assist of [0,0.5,1]) for (const aim of [xy(),xy(-0.6,0.8),xy(-0.6,-0.8)]) {
+      const scene = outletScene()
+      const manual = {action,edge:'release',held:0.35,aim,assist}
+      const ctx = distributeScene(scene,{manual,age:assist===1?5:0.4})
+      const {impulse} = ctx.contacts[0]
+      if (!impulse) throw Error('missing throw impulse')
+      const speed = long ? 18 : 13
+      const dx = scene.first.pos.x-scene.k.pos.x, dz = scene.first.pos.z-scene.k.pos.z
+      const range = Math.hypot(dx,dz)
+      const direction = aim.x || aim.z ? aim : xy(dx/range,dz/range)
+      assert.ok(Math.abs(impulse.x/pitch.ballMass-speed*direction.x)<1e-6)
+      assert.ok(Math.abs(impulse.z/pitch.ballMass-speed*direction.z)<1e-6)
+      assert.ok(Math.abs(impulse.y/pitch.ballMass-(long?7:4))<1e-6)
+      assert.equal(ctx.touches[1]?.kind,aim.z<0?undefined:'body')
+    }
+  }
+})
+
+test('no change for an open first lane, a later interception, or a tight separating angle', () => {
+  for (const ai of [false,true]) for (const [x,z] of [[45,3],[48.28,1.6],[48.38,1.45]]) {
+    const scene = outletScene()
+    place(scene.rival,x,z)
+    const ctx = distributeScene(scene,{ai})
+    assert.ok((ctx.contacts[0].impulse?.z??0)>0)
+    if (x===45) assert.equal(ctx.touches.length,1)
+    else assert.ok(ctx.touches[1].t>0 && ctx.touches[1].t<1)
+  }
+  const scene = outletScene()
+  // The approach along the original launch is tangent to the low torso.
+  place(scene.rival,scene.s.ball.pos.x-0.25,scene.s.ball.pos.z-0.099)
+  assert.ok((distributeScene(scene).contacts[0].impulse?.z??0)>0)
+})
+
+test('a second blocker, out-of-range alternative or sealed exit leaves the original throw live', () => {
+  /** @type {Array<(scene:ReturnType<typeof outletScene>)=>void>} */
+  const setups = [
+    ({second})=>place(second,48.26,0.56),
+    ({other})=>place(other,37,-29), // more than 32 m away
+    ({other})=>place(other,47,-14), // less than 3 m forward
+    ({other})=>place(other,39,12),
+    ({second,other})=>place(second,other.pos.x+0.6,other.pos.z)
+  ]
+  for (const setup of setups) {
+    const scene = outletScene()
+    setup(scene)
+    const ctx = distributeScene(scene)
+    // A neutral manual release uses the original receiver ranking.
+    const manual = outletScene()
+    setup(manual)
+    const baseline = distributeScene(manual,{manual:{action:'pass',edge:'release'}})
+    assert.deepEqual(ctx.contacts,baseline.contacts)
+    assert.deepEqual(ctx.touches,baseline.touches)
+    assert.deepEqual(scene.s.ball,manual.s.ball)
+    assert.equal(ctx.touches[1].kind,'body')
+    assert.equal(ctx.touches[1].t,0)
+  }
+})
+
+test('moving bodies use the throw origin before the feet advance, preserving late entries', () => {
+  for (const ai of [true,false]) for (const late of [false,true]) {
+    const scene = outletScene()
+    scene.k.vel = xy(-2,1.5)
+    if (late) place(scene.rival,48.415,1.518)
+    scene.rival.vel = late ? xy(2,-1) : xy(-3,1)
+    const ctx = distributeScene(scene,{ai,move:true})
+    assert.equal((ctx.contacts[0].impulse?.z??0)>0,late)
+    if (late) assert.ok(ctx.touches[1].t>0)
+    else assert.equal(ctx.touches.length,1)
+  }
+})
+
+test('dead balls and shootout holds never trigger an automatic distribution', () => {
+  for (const phase of /** @type {const} */ (['stoppage','goal','restart','shootout'])) {
+    const scene = outletScene()
+    scene.s.phase = phase
+    assert.equal(distributeScene(scene).contacts.length,0)
+  }
+})
+
+test('manual movement, aim and charge preserve the original timeout', () => {
+  for (const manual of [
+    {move:xy(0.1,0)}, {aim:xy(0,-0.01)}, {action:'pass',edge:'hold',held:0.6},
+    {action:'cancel',edge:'press'}, {sprint:true}, {shield:true}, {seq:0,aim:xy(0.1,0)}
+  ]) {
+    const scene = outletScene()
+    const ctx = distributeScene(scene,{manual,age:5})
+    assert.ok((ctx.contacts[0].impulse?.z??0)>0)
+    assert.equal(ctx.touches[1].kind,'body')
+    assert.equal(ctx.touches[1].t,0)
+  }
+})
+
+test('reuse the keeper receiver range and space ranking when the first target is blocked', () => {
+  const scene = outletScene()
+  place(scene.other,37,-24)
+  const ctx = distributeScene(scene)
+  assert.ok((ctx.contacts[0].impulse?.z??0)<0)
+  assert.deepEqual(ctx.touches.map(q=>q.kind),['throw'])
+})
+
+test('a same-value replacement for an AI pass keeps the requested lane', () => {
+  const ctx = distributeScene(outletScene(),{ai:true,replace:true})
+  assert.deepEqual(ctx.touches.map(q=>q.kind),['throw','body'])
+  assert.equal(ctx.touches[1].t,0)
+})
+
+test('routed timeout treats first seq 0, seq 1 and a connected gap equally', () => {
+  for (const team of [0,1]) for (const emergency of [false,true]) {
+    const {s,k,point} = outletScene(team,emergency)
+    // Initialise keeper state on the preceding tick, then restore at timeout.
+    s.tick--
+    step(s)
+    if (!k.keeper) throw Error('missing keeper state')
+    k.keeper.held = Array(300).fill(dt).reduce((a,b)=>a+b,0)
+    const gap = structuredClone(s)
+    step(gap,[null,null],[true,true])
+    assert.equal(gap.lastTouch?.kind,'throw')
+    assert.equal(gap.lastTouch?.playerId,k.id)
+    assert.ok(gap.ball.vel.z*point(0,-1).z > 0)
+    for (const seq of [0,1]) {
+      const explicit = structuredClone(s)
+      const cmd = command(explicit,team,{seq,aim:xy(),assist:0.5})
+      step(explicit,team?[null,cmd]:[cmd,null],[true,true])
+      assert.deepEqual(explicit.ball,gap.ball)
+      assert.deepEqual(explicit.lastTouch,gap.lastTouch)
+    }
+    const moving = structuredClone(s)
+    const carry = {playerId:k.id,move:point(-0.01,0),sprint:false}
+    step(moving,[null,null],[true,true],team?[null,carry]:[carry,null])
+    assert.equal(moving.lastTouch?.kind,'body')
+    assert.equal(moving.lastTouch?.t,0)
   }
 })

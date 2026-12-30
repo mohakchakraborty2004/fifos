@@ -29,6 +29,11 @@ let input = null
 let seat = 0
 const onlineMeter = createOnlineMeter()
 let attacking = true, power = 0, ping, sequence = 0
+// Match keeper.distribute. A throw has no wind-up power online.
+const throwActions = new Set(['pass','through','driven','loft','cross','shot'])
+/** @type {string|null} */
+let thrower = null
+let replayActive = false
 let noticeTimer, lastFrame = 0
 /** @type {string | undefined} */
 let noticeCode
@@ -188,6 +193,7 @@ function connect() {
 function releaseInput() {
   onlineMeter.reset()
   power = 0
+  thrower = null
   removeEventListener('keydown',networkInput)
   removeEventListener('keyup',networkInput)
   lastSample = 0
@@ -208,6 +214,7 @@ function waitForFrame() {
   lowBudget.interrupt()
   if (probe != null) return
   power = 0
+  thrower = null
   if (input && !suspended) {
     input.suspend()
     suspended = {continuous:true}
@@ -224,6 +231,7 @@ function resetViews() {
   frameAt = probe = probeDeadline = opponentGrace = null
   serverOffset = Infinity
   releaseInput()
+  replayActive = false
   hud?.dispose()
   replay?.dispose()
   sync?.dispose()
@@ -284,7 +292,14 @@ function openPanel(open) {
 }
 
 /** @param {import('../contracts/index.mjs').State} state */
+function localHolder(state) {
+  const id = state.ball.heldBy
+  return state.phase === 'live' && !state.restart && id && state.selected[seat] === id ? id : null
+}
+
+/** @param {import('../contracts/index.mjs').State} state */
 function confirmInputContext(state) {
+  if (thrower && localHolder(state) !== thrower) thrower = null
   const side = state.restart?.team ?? state.possession ?? state.lastTouch?.team
   if (side != null) attacking = side === seat
   input?.confirmContext(attacking)
@@ -448,10 +463,14 @@ function resetLocal() {
 
 /** @param {number} dt @param {ReturnType<typeof createInput>} controls */
 function sample(dt,controls) {
-  return controls.sample({tick:latest.tick+1,matchId:latest.matchId,attacking,dt,
-    penaltyTaker: (latest.phase==="restart" || latest.phase==="shootout") && latest.restart?.kind==="penalty" &&
-      latest.restart.team===seat && !latest.restart.released && latest.restart.takerId===latest.selected[seat],
+  const state = latest
+  const command = controls.sample({tick:state.tick+1,matchId:state.matchId,attacking,dt,
+    penaltyTaker: (state.phase==="restart" || state.phase==="shootout") && state.restart?.kind==="penalty" &&
+      state.restart.team===seat && !state.restart.released && state.restart.takerId===state.selected[seat],
     forward:scene.forward()})
+  thrower = !replayActive && (command.edge === 'press' || command.edge === 'hold') &&
+    throwActions.has(command.action) ? localHolder(state) : null
+  return command
 }
 
 // Catch up simulation time locally only. Network input samples never run in this loop.
@@ -546,6 +565,8 @@ function render(force = false) {
   }
   const replayTiming = {}
   const replayFrame = replay.sample(now,scene.advanceReplay,replayTiming)
+  replayActive = replayFrame !== null
+  if (replayActive) thrower = null
   // A sync sample may display an earlier ball than its authoritative tick.
   // Only the visible replay ball may be ahead of its confirmed frame.
   const timing = {}
@@ -558,13 +579,13 @@ function render(force = false) {
   element('skip').hidden = !replayFrame
   if (liveLow && !replayFrame) lowBudget.submitted(performance.now())
   const direct = !local && !replayFrame && latest.phase !== 'fulltime' && lowBudget.direct
-  scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat,replayFrame !== null,ballTick,direct,sampled ? timing.playerTicks : undefined,ballView)
+  scene.draw(frame,Math.min(.1,(now-lastFrame)/1000),seat,replayActive,ballTick,direct,sampled ? timing.playerTicks : undefined,ballView)
   lastFrame = now
   const summaryRoot = !local && latest.phase === 'fulltime'
     ? element('lobby').querySelector('[data-match-summary]') : undefined
   const status = opponentWarning(now)
   hud.update(latest,{seat,status,ping:local ? undefined : ping,power,project:scene.project,
-    replayActive:replayFrame !== null,summaryRoot})
+    throwActive:thrower !== null,replayActive,summaryRoot})
 }
 
 function backdrop() {

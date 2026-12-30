@@ -155,6 +155,50 @@ test('forged writes, extra fields, stale inputs, duplicate actions and bursts ne
   assert.ok(steps.every(s => s.inputs[1] === null))
 })
 
+test('WS weather defaults to dry on creation and changes only by a supported settings patch',
+  { timeout: 5000 }, /** @param {test.TestContext} t */ async t => {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/ws' })
+    t.after(() => wss.close())
+    const { host } = setup(t, {}, wss)
+    await once(wss, 'listening')
+    const peer = await wirePeer(t, wss.address().port)
+    const create = { type: 'create', nickname: 'Ada' }
+    await peer.send({ ...create, settings: { weather: 'sunny' } })
+    assert.equal(peer.last('error').code, 'INVALID_MESSAGE')
+    assert.equal(host.rooms.size, 0)
+    await peer.send(create)
+    assert.equal(peer.last('welcome').room.settings.weather, 'dry')
+    await peer.send({ type: 'settings', settings: { weather: 'sunny' } })
+    const response = peer.frames.at(-2) // before the pong barrier
+    assert.deepEqual([response.type, response.code], ['error', 'INVALID_MESSAGE'])
+    await peer.send({ type: 'settings', settings: { halfSeconds: 180 } })
+    const partial = peer.last('lobby').room.settings
+    assert.deepEqual([partial.halfSeconds, partial.weather], [180, 'dry'])
+    for (const weather of ['rain', 'dry']) {
+      await peer.send({ type: 'settings', settings: { weather } })
+      assert.equal(peer.last('lobby').room.settings.weather, weather)
+    }
+  })
+
+test('invalid weather preserves room settings and readiness for both seats', /** @param {test.TestContext} t */ t => {
+  const { pair } = setup(t)
+  const { a, b } = pair()
+  a.post('settings', { settings: { weather: 'rain' } })
+  b.post('ready', { ready: true })
+  const before = b.last('lobby').room
+  assert.equal(before.settings.weather, 'rain')
+  assert.equal(before.seats[1].ready, true)
+  const count = b.received.length
+  assert.equal(a.post('settings', {}).code, 'INVALID_MESSAGE')
+  for (const weather of ['sunny', 'wet', 'Rain', 'dry ', '', null, 1, ['rain']]) {
+    const error = a.post('settings', { settings: { weather, knockout: true } })
+    assert.equal(error.code, 'INVALID_MESSAGE')
+  }
+  assert.equal(b.received.length, count)
+  assert.equal(a.post('settings', { settings: {} }).type, 'lobby')
+  for (const peer of [a, b]) assert.deepEqual(peer.last('lobby').room, before)
+})
+
 test('only Harbour is accepted and invalid venue patches preserve settings and readiness', t => {
   const { pair } = setup(t)
   const { a, b } = pair()

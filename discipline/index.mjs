@@ -1,4 +1,5 @@
-import { restartPosition } from '../pitch/index.mjs'
+import { pitch, restartPosition } from '../pitch/index.mjs'
+import { predictFlight } from '../ball/index.mjs'
 import { updatePossession } from '../dribble/index.mjs'
 import { classify } from './offences.mjs'
 import { handling, restartDelay } from './handling.mjs'
@@ -189,11 +190,56 @@ function priority(d) {
     (d.restart?.kind === 'penalty' ? 1 : d.restart?.kind === 'direct' ? 0.5 : 0)
 }
 
-/** @param {Match} s @param {Memory} m @param {Foul} foul @param {boolean} shot */
-function canContinue(s, m, foul, shot) {
+/**
+ * Estimate an immediate chance, never a goal ruling. Use the actual swept
+ * path first, since the ball can already be in the net or bouncing back.
+ * @param {State} s @param {Context} ctx @param {Call} decision @param {Touch[]} touches
+ */
+function shotInFlight(s, ctx, decision, touches) {
+  const { team, t } = decision
+  let strike = ctx.prevLastTouch === undefined ? s.lastTouch : ctx.prevLastTouch
+  for (const hit of touches) {
+    if (hit.t >= t) break
+    strike = hit
+  }
+  if (!strike?.deliberate || strike.save || !SHOTS.has(strike.kind)) return false
+  if (strike.tick < s.tick && ctx.prevPossession === 1 - team) return false
+  const age = (s.tick - strike.tick + t - strike.t) * ctx.dt
+  if (!(age > 0 && age < WINDOW_SECONDS)) return false
+  // Direction determines who benefits, including a strike towards one's own goal.
+  const sign = s.attack[team]
+  const target = pitch.halfLength + pitch.ballRadius
+  /** @param {Touch['pos']} a @param {Touch['pos']} b */
+  function onTarget(a, b) {
+    const u = (sign * target - a.x) / (b.x - a.x)
+    return Math.abs(a.z + u * (b.z - a.z)) < pitch.goalWidth / 2 &&
+      a.y + u * (b.y - a.y) < pitch.goalHeight
+  }
+  const path = ctx.path ?? []
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1].pos, b = path[i].pos
+    if (sign * a.x <= target && sign * b.x > target) return onTarget(a, b)
+  }
+
+  // Only free flight can extend the opportunity into another tick. A prior
+  // strike starts pending advantage but cannot itself realize it.
+  let ball = s.ball
+  if (s.possession !== null || ball.heldBy || sign * ball.pos.x > target) return false
+  for (let i = 0; i * ctx.dt < WINDOW_SECONDS && sign * ball.vel.x > 0; i++) {
+    const next = predictFlight(ball, ctx.dt, s.settings.weather)
+    if (sign * next.pos.x >= target) return onTarget(ball.pos, next.pos)
+    ball = next
+  }
+  return false
+}
+
+/** @param {Match} s @param {Memory} m @param {Foul} foul @param {boolean} shot
+ * @param {Context} ctx @param {Touch[]} touches */
+function canContinue(s, m, foul, shot, ctx, touches) {
   const { decision, advantage, clearChance } = foul
   if (advantage === false || decision.restart?.kind === 'penalty') return false
-  if (s.possession !== decision.team && !clearChance && !shot) return false
+  if (s.possession !== decision.team && !clearChance && !shot &&
+      !shotInFlight(s, ctx, decision, touches)) return false
   if (!decision.cards.length) return true
   const cards = withDismissals(s, [...m.cards, ...decision.cards])
   if (cards.some(c => c.color === 'red')) {
@@ -321,7 +367,7 @@ export function evaluateFouls(state, ctx) {
   const { decision, delayed } = foul
   const { team, playerId, reason, t } = decision
   const shot = touches.some(touch => touch.team === team && touch.t >= t && SHOTS.has(touch.kind))
-  if (!canContinue(s, m, foul, shot)) return stop(s, m, decision)
+  if (!canContinue(s, m, foul, shot, ctx, touches)) return stop(s, m, decision)
   s.advantage = { team, playerId, tick: s.tick, t, decision, delayed: delayed ?? null, shot }
   return { type: 'advantage', team, playerId, reason, t, cards: [] }
 }

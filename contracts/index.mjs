@@ -122,7 +122,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
  * @property {[string,string]} selected
  * @property {[string,string]} nextSelected
  * @property {Restart|null} restart
- * @property {(Restart & {tick:number,t:number,otherTouched:boolean})|null} [lastRestart]
+ * @property {(Restart & {tick:number,t:number,otherTouched:boolean,dropFirstPlayerId?:string})|null} [lastRestart]
  * @property {{score:[number,number],team:Team,takerId:string,attempt:number,kicks:object[]}|null} [shootout]
  * @property {boolean} [penaltyExtended]
  * @property {object|null} advantage

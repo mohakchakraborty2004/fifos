@@ -1756,3 +1756,66 @@ for (const team of [0,1]) test('seat '+team+' cannot rehandle its own throw afte
     assert.equal(events.some(e=>e.type==='save' || e.reason==='keeper rehandling'),false)
   }
 })
+
+for (const team of [0,1]) for (const touches of ['single','repeated','distinct']) {
+  test('drop after a non-nominee gets there first, '+touches+' player contact, seat '+team,async t=>{
+    const {s} = (await matchFactory(42))()
+    const sign = s.attack[team]
+    const nominee = s.players.find(p=>p.id===(team?'VGR-ves':'CBA-ban'))
+    const first = s.players.find(p=>p.id===(team?'VGR-nas':'CBA-yul'))
+    Object.assign(s,{phase:'restart',tick:250,countdown:0,
+      restart:{kind:'drop',team,takerId:nominee.id,pos:xy(31*sign)}})
+    s.lifecycle.started = true
+    const {host,views,advance} = paired(t,s)
+    advance(278)
+    assert.equal(s.phase,'live')
+    assert.equal(s.lastTouch,null)
+    assert.equal(s.lastRestart.tick,278)
+    assert.equal(s.lastRestart.dropFirstPlayerId,undefined)
+
+    // Once the drop has landed, only the non-nominee reaches it.
+    place(nominee,0,20)
+    place(first,30.5*sign,0).facing = xy(sign)
+    s.selected[team] = first.id
+    if (touches!=='single') {
+      for (const tick of [309,320]) {
+        advance(tick)
+        assert.equal(s.lastTouch.tick,tick)
+        assert.equal(s.lastTouch.playerId,first.id)
+        assert.equal(s.lastTouch.kind,'dribble')
+        assert.equal(s.lastRestart.otherTouched,false)
+      }
+    }
+    const distinct = touches==='distinct'
+    if (distinct) {
+      place(first,0,20)
+      place(nominee,30.5*sign,0).facing = xy(sign)
+      s.selected[team] = nominee.id
+    }
+    host.input(team,command(s,team,{action:'power',edge:'release',held:.85,aim:xy(sign,.08)}))
+    const shot = s.tick+1
+    advance(shot)
+    assert.equal(s.lastTouch.tick,shot)
+    assert.equal(s.lastTouch.kind,'power')
+    assert.equal(s.lastTouch.playerId,distinct?nominee.id:first.id)
+    for (const seat of [0,1]) {
+      const check = state=>{
+        assert.equal(state.lastRestart.takerId,nominee.id)
+        assert.equal(state.lastRestart.dropFirstPlayerId,first.id)
+        assert.equal(state.lastRestart.otherTouched,distinct)
+      }
+      check(views[seat].state)
+      host.restore(seat)
+      check(views[seat].state)
+    }
+    while (s.phase==='live' && s.tick<400) advance(s.tick+1)
+    if (!team && touches==='single') assert.equal(s.tick,328)
+    assert.equal(s.lastTouch.tick,shot)
+    for (const {state,events} of views) {
+      assert.equal(state.restart.kind,distinct?'kickoff':'goalKick')
+      assert.equal(state.restart.team,1-team)
+      assert.equal(state.score[team],Number(distinct))
+      assert.equal(events.filter(e=>e.type==='goal').length,Number(distinct))
+    }
+  })
+}

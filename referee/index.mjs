@@ -3,7 +3,7 @@ import { recallForBoundary } from '../discipline/index.mjs'
 import { effectiveKeeper } from '../contracts/keeper.mjs'
 
 /** @typedef {import('../contracts/index.mjs').Decision & {penaltyComplete?:boolean}} Decision */
-/** @typedef {import('../contracts/index.mjs').Restart & {tick:number,t:number,touchId?:string,otherTouched:boolean}} LastRestart */
+/** @typedef {import('../contracts/index.mjs').Restart & {tick:number,t:number,touchId?:string,otherTouched:boolean,dropFirstPlayerId?:string}} LastRestart */
 /** @typedef {{team:Team,takerId:string,attempt:number}} Shootout */
 /** @typedef {{pendingPenalty?:{tick:number}|null}} PenaltyTracking */
 /** @typedef {import('../contracts/index.mjs').State & {lastRestart?:LastRestart|null,shootout?:Shootout|null,penaltyExtended?:boolean,lifecycle?:PenaltyTracking}} State */
@@ -131,8 +131,15 @@ function restartInterruption(s, ctx, until, tracking) {
   for (const touch of ctx.touches) {
     if (touch.t > until + timeEpsilon) break
     if (touch.tick < origin.tick) continue
+    if (touch.tick === origin.tick && touch.t < origin.t - timeEpsilon) continue
+    if (origin.kind === 'drop') {
+      // The drop starts on ground contact. The nominee may never play it.
+      origin.dropFirstPlayerId ??= touch.playerId
+      if (touch.playerId === origin.dropFirstPlayerId) continue
+      origin.otherTouched = true
+      break
+    }
     if (touch.tick === origin.tick) {
-      if (touch.t < origin.t - timeEpsilon) continue
       const id = /** @type {{id?:string}} */ (touch).id
       const same = id && origin.touchId ? id === origin.touchId : Math.abs(touch.t - origin.t) <= timeEpsilon
       if (!skippedOrigin && touch.playerId === origin.takerId && same) {
@@ -150,8 +157,6 @@ function restartInterruption(s, ctx, until, tracking) {
       } else if (!shootout) break
       continue
     }
-    if (origin.kind === 'drop') continue
-
     const team = origin.team === 0 ? 1 : 0
     const pos = {
       x: Math.max(-end, Math.min(end, touch.pos.x)),

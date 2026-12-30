@@ -25,7 +25,7 @@ World units are metres and seconds. Y points up, X toward the away goal in perio
 | C12, C08 | `executeRestart(s,ctx)` owns dead-ball deliveries. `keeperContacts(s,ctx)` plans glove contacts. |
 | C04, C05, C03 | Open play uses `planStrikes`, `planDuels`, `planTouches` in order with (s,ctx). |
 | B02 | `stepBall(s,ctx)` alone integrates, records ordered path and touches and emits confirmed kicks. It continues free flight during a goal hold. C08 plans catch, parry, tip, punch and throw. Only a confirmed legal catch sets heldBy. |
-| C12, B12, C03 | `confirmRestart(s,ctx)` records lastRestart, clears restart and changes to live except in shootouts. `trackPenalty(s,ctx)` projects the penalty status for the current tick. `updatePossession(s,ctx)` handles loose balls. |
+| C12, B12, C03 | `confirmRestart(s,ctx)` records lastRestart, clears restart and changes to live except in shootouts. On a drop, `lastRestart.takerId` remains the nominee. The referee records the first actual touch in `lastRestart.dropFirstPlayerId` and sets `otherTouched` only after a distinct player touches the ball. `trackPenalty(s,ctx)` projects the penalty status for the current tick. `updatePossession(s,ctx)` handles loose balls. |
 | C09, C10, C11 | `evaluateOffside(s,ctx)`, `evaluateFouls(s,ctx)`, `decide(s,ctx,offside,foul)`, `finalizeSanctions(s,decision,ctx)`. C11 alone rules on a goal. C10 consumes delay and confirmed penaltyRetake evidence. |
 | B12 | `stepMatch(s,decision,ctx)` applies cards, goals, intervals, shootout attempts and final result. `substitute(s,seat,outId,inId,ctx)` returns {ok,reason?}. `endGoalHold(s)` follows a successful mutual skip. |
 

@@ -570,6 +570,74 @@ test('later tick second touch is illegal except for a dropped ball', () => {
   }
 })
 
+for (const graze of [null, 'CBA-yul', 'CBA-ban']) {
+  test(`drop for Ban, Yul shoots, later contact by ${graze ?? 'nobody'}`, async () => {
+    const { s, tick, context, stepBall, adjudicate } = (await matchFactory(42))()
+    s.tick = 250
+    s.phase = 'restart'
+    s.restart = { kind: 'drop', team: 0, pos: xy(32), takerId: 'CBA-ban' }
+    while (s.restart && s.tick < 280) tick()
+    assert.equal(s.lastRestart?.tick, 278)
+    assert.equal(s.lastRestart?.takerId, 'CBA-ban')
+    assert.equal(s.lastTouch, null)
+
+    // Controlled boot contacts, with the entire flight integrated by B02.
+    while (s.tick < 328 && !s.restart) {
+      const ctx = context()
+      const playerId = s.tick === 279 ? 'CBA-yul' : s.tick === 304 ? graze : null
+      const strike = s.tick === 279
+      /** @type {import('../contracts/index.mjs').Contact[]} */
+      const contacts = playerId ? [{
+        id: 'boot-' + s.tick, playerId, team: 0, kind: strike ? 'shot' : 'deflection',
+        t: 0, pos: { ...s.ball.pos }, radius: 0.1, vel: xyz(), deliberate: strike,
+        impulse: strike ? xyz(29.5 * pitch.ballMass) : xyz(0, 0, 0.01), spin: xyz()
+      }] : []
+      const frame = { ...ctx, tick: s.tick, contacts }
+      stepBall(s, frame)
+      adjudicate(frame)
+    }
+    const twoPlayers = graze === 'CBA-ban'
+    assert.equal(s.tick, 328)
+    assert.equal(s.lastTouch?.playerId, graze ?? 'CBA-yul')
+    assert.equal(s.lastTouch?.tick, graze ? 304 : 279)
+    assert.equal(s.lastRestart?.takerId, 'CBA-ban')
+    assert.equal(s.lastRestart?.otherTouched, twoPlayers)
+    assert.equal(s.restart?.kind, twoPlayers ? 'kickoff' : 'goalKick')
+    assert.equal(s.restart?.team, 1)
+    assert.deepEqual(s.score, [twoPlayers ? 1 : 0, 0])
+    assert.equal(s.events.filter(e => e.type === 'goal').length, twoPlayers ? 1 : 0)
+  })
+}
+
+for (const end of [-1, 1]) {
+  test(`drop at end ${end} counts distinct players from ground contact through the crossing`, async () => {
+    const make = await matchFactory(42)
+    const attacking = end === 1 ? 0 : 1
+    for (const team of [0, 1]) for (const t of [0.4, 0.5, 0.6]) {
+      const { s, context, adjudicate } = make()
+      launch(s, xyz(end * 52.5, 1))
+      const ctx = context()
+      const first = { ...touch(team, 0.1, 'control'), tick: s.tick, playerId: s.selected[team] }
+      const next = { ...touch(1 - team, t, 'block'), tick: s.tick, playerId: s.selected[1 - team] }
+      // Include a nominee touching exactly as the drop becomes live.
+      s.lastRestart = { kind: 'drop', team: 0, takerId: s.selected[0], tick: s.tick,
+        t: first.t, pos: xy(), otherTouched: false }
+      s.lastTouch = next
+      s.ball.pos = xyz(end * 52.72, 1)
+      const result = adjudicate({ ...ctx, touches: [first, { ...first, t: 0.2 }, next] })
+      assert.equal(s.lastRestart.otherTouched, t <= 0.5)
+      if (t <= 0.5) {
+        assert.equal(result?.type, 'goal')
+        assert.equal(result?.team, attacking)
+      } else {
+        assert.equal(s.restart?.kind, team === attacking ? 'goalKick' : 'corner')
+        assert.equal(s.restart?.team, 1 - team)
+        assert.deepEqual(s.score, [0, 0])
+      }
+    }
+  })
+}
+
 function shootout(path = shot) {
   const [s, ctx] = restarted('penalty', 1, path)
   s.phase = 'shootout'

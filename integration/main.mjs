@@ -278,7 +278,7 @@ function openPanel(open) {
 function confirm(state) {
   latest = state
   if (state.phase === 'fulltime') opponentGrace = null
-  if (state.phase === 'fulltime' && noticeCode === 'NOT_PLAYING') notice('')
+  if (state.phase === 'fulltime' && (noticeCode === 'NOT_PLAYING' || noticeCode === 'LOW_HAZE')) notice('')
   const side = state.restart?.team ?? state.possession ?? state.lastTouch?.team
   if (side != null) attacking = side === seat
   input?.confirmContext(attacking)
@@ -486,7 +486,7 @@ function render(force = false) {
     room?.phase === 'live' && latest.phase === 'live' && input && !suspended &&
     probe == null && frameAt != null && now-frameAt <= maxFrameGap
   if (liveLow) {
-    if (lowBudget.sample(now)) notice('Slow frames detected. Stadium haze reduced for this room.')
+    if (lowBudget.sample(now)) notice('Slow frames detected. Stadium haze reduced for this room.','LOW_HAZE')
   } else lowBudget.interrupt()
   if (!force && scene.ready?.() === false) return
   if (!local && latest.phase !== 'fulltime' && room?.phase !== 'paused' &&

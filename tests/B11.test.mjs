@@ -209,6 +209,42 @@ test('touch noise stays in the dead zone and a new match cuts immediately', () =
   assert.deepEqual(project(12, 0), fresh.project(12, 0))
 })
 
+test('a loose-ball interception eases the broadcast lead without steering controls', () => {
+  // Isolate the through ball and immediate return pass from the tactical
+  // buildup. Possession stays null while the last touch changes sides.
+  for (const sign of [-1, 1]) for (const hz of [20, 30, 60, 120]) {
+    const live = view(1280, 720), defending = view(1280, 720)
+    const s = scene(0, 0)
+    s.possession = null
+    s.attack = [sign, -sign]
+    let previous, velocity, peak = 0
+    for (let i = -hz; i <= 2 * hz; i++) {
+      const time = i / hz
+      const vx = sign * (i < 0 ? 6.9 : -3.3), vz = i < 0 ? -4.65 : -3.6
+      s.tick = Math.round((time + 1) * 60)
+      s.ball.pos.x = sign * 25.4 + vx * time
+      s.ball.pos.z = 14.13 + vz * time
+      s.ball.vel.x = vx
+      s.ball.vel.z = vz
+      s.lastTouch = { team: i < 0 ? 0 : 1 }
+      live.update(s, 1 / hz)
+      defending.update({ ...s, lastTouch: { team: 1 } }, 1 / hz)
+      if (i === -1) assert.ok(live.camera.position.distanceTo(defending.camera.position) > 4)
+      band(live.camera.quaternion.angleTo(defending.camera.quaternion), 0, 1e-6)
+      const spot = new THREE.Vector2(...live.project(0, 0))
+      if (previous) {
+        const step = spot.clone().sub(previous)
+        if (velocity && i >= 0) peak = Math.max(peak, step.distanceTo(velocity))
+        velocity = step
+      }
+      previous = spot
+    }
+    // Compare the second difference at the same 60 Hz reference interval.
+    band(peak * (hz / 60) ** 2, 0, 1.5)
+    band(live.camera.position.distanceTo(defending.camera.position), 0, 0.001)
+  }
+})
+
 test('independent seats, read-only snapshots, live settings and disposal', () => {
   const a = view(), b = view()
   const s = scene(0, 0, [player('server', -9, 0), player('keeper', 9, 0, 1, 'GK')])

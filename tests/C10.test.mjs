@@ -2279,3 +2279,113 @@ test('same-tick shot and deflection use only deliberate play before the foul, wi
     assert.equal(s.discipline.flight, undefined)
   }
 })
+
+// C05 pair measurements before collision response, in metres and m/s.
+function keeperContact(fields = {}) {
+  return { type: 'keeperContact', playerId: 'B', team: 1, victimId: 'H',
+    pos: point(-48.868211, -1.382), t: 0.044806, depth: 0.075669,
+    playerIn: 4.619825, keeperIn: 0, speed: 5.540816, drive: 0.833781, ...fields }
+}
+
+function holdingKeeper() {
+  const s = match({ possession: 0 })
+  assert.equal(tick(s, [], [touch('H', 'catch', 0.5, ball(-49))]), null)
+  return s
+}
+
+test('held keeper charge needs actual penetration, inward command and attributable motion', () => {
+  for (const fields of [
+    { depth: 0 }, { depth: -0.01 }, { playerIn: 0, drive: 0 }, // tangent or coincident centres
+    { playerIn: 0, speed: 0, drive: 0, keeperIn: 2 }, // keeper runs into a stationary opponent
+    { playerIn: 1.728314, speed: 1.728314, drive: 0 }, // neutral player pushed by a third player
+    { playerIn: 5.649, speed: 5.705, drive: 0 }, // coasting or recovery-locked
+    { drive: 0.35 }, { playerIn: 0.8, speed: 4 }, // cutting across or turning late
+    { playerIn: -2 }, { keeperIn: 5 }, { keeperIn: -5 }, // retreat, keeper initiative or separating
+    { playerIn: 0.214292, speed: 0.259325, drive: 0.873728 }, // residual pressure
+    { team: 0 }, { victimId: 'A' }, { victimId: 'K' }, { speed: undefined }, { t: NaN }
+  ]) {
+    assert.equal(tick(holdingKeeper(), [keeperContact(fields)]), null, JSON.stringify(fields))
+  }
+  const s = holdingKeeper()
+  s.players[1].recovery = 0.267 // the impact itself caused the stumble
+  const charge = keeperContact({ t: 0, speed: 9.1, playerIn: 9 })
+  const d = tick(s, [charge])
+  assert.deepEqual(d.restart, { kind: 'direct', team: 0, pos: charge.pos })
+  assert.equal(d.t, 0)
+  assert.deepEqual(d.cards, [])
+})
+
+test('a fresh catch, loose save or released ball cannot establish continued keeper control', () => {
+  for (const kind of ['catch', 'parry', 'punch', 'tip']) {
+    assert.equal(tick(match(), [keeperContact()], [touch('H', kind, 0.2, ball(-49))]), null)
+  }
+  for (const t of [0, 0.565436, 0.693108]) {
+    const s = holdingKeeper()
+    const body = { ...touch('B', 'body', t, ball(-49)), deliberate: false }
+    assert.equal(tick(s, [keeperContact()], [touch('H', 'throw', 0, ball(-49)), body]), null)
+    assert.equal(s.lastTouch, body)
+    assert.equal(s.discipline.control, null)
+  }
+})
+
+test('keeper charges compete with the eight-second limit and separate misconduct in time order', () => {
+  for (const t of [0.4, 0.6]) {
+    const s = holdingKeeper()
+    s.tick = 480
+    const d = tick(s, [keeperContact({ t })])
+    assert.equal(d.restart.kind, t < 0.5 ? 'direct' : 'corner')
+    assert.equal(d.team, t < 0.5 ? 0 : 1)
+    assert.ok(Math.abs(d.t - Math.min(t, 0.5)) < 1e-12)
+  }
+  const charge = keeperContact({ t: 0.4 })
+  for (const t of [0.3, 0.4, 0.5]) for (const reverse of [false, true]) {
+    const reports = [charge, challenge({ t, dangerous: true, advantage: false })]
+    const d = tick(holdingKeeper(), reverse ? reports.reverse() : reports)
+    assert.equal(d.t, Math.min(0.4, t))
+    assert.deepEqual(colors(d), t <= 0.4 ? ['red'] : [])
+  }
+  const booked = holdingKeeper()
+  booked.players[1].yellow = 1
+  assert.deepEqual(colors(tick(booked, [keeperContact({ reckless: true })])), ['yellow', 'red'])
+  const s = holdingKeeper()
+  assert.equal(tick(s, [keeperContact({ clearChance: true, reckless: true })]).type, 'advantage')
+  assert.deepEqual(colors(finalizeSanctions(s, { type: 'restart', team: 0, t: 1 }, {})), ['yellow'])
+  assert.equal(settlePeriodSanctions(s, null, {}), null)
+})
+
+test('Ves and Kes held-contact reports at either end produce one defending free kick at the contact',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { place, xyz } = await import('../sim-qa/support.mjs')
+    const make = await matchFactory(42)
+    for (const team of [0, 1]) for (const id of ['VGR-ves', 'VGR-kes']) {
+      const { s, teams, context, adjudicate, tick } = make()
+      const keeper = teams[team][0]
+      const opponent = team ? teams[0][9] : teams[1].find(p => p.id === id)
+      const sign = s.attack[team]
+      const report = keeperContact({ playerId: opponent.id, team: opponent.team, victimId: keeper.id,
+        ...(id === 'VGR-kes' ? { pos: point(-48.369024, 1.76501), t: 0.80421, depth: 0.017123,
+          playerIn: 5.236761, speed: 5.571429, drive: 0.939932 } : {}) })
+      report.pos.x *= sign
+      place(keeper, report.pos.x - 0.56 * sign, report.pos.z)
+      place(opponent, report.pos.x + 0.1 * sign, report.pos.z)
+      s.ball.pos = xyz(keeper.pos.x + 0.36 * sign, 1.1, keeper.pos.z)
+      s.ball.heldBy = keeper.id
+      s.possession = team
+      s.lastTouch = { ...touch(keeper.id, 'catch', 0.5, s.ball.pos), team, tick: 0 }
+      const ctx = context()
+      ctx.evidence.push(report, { ...report })
+      const d = adjudicate(ctx)
+      assert.deepEqual([d.t, d.playerId, d.cards], [report.t, opponent.id, []])
+      assert.deepEqual(s.restart, { kind: 'direct', team, pos: report.pos })
+      for (let i = 0; i < 40 && !s.restart?.preparedTick; i++) tick()
+      assert.ok(s.restart.preparedTick)
+      assert.deepEqual(s.ball.pos, xyz(report.pos.x, 0.11, report.pos.z))
+      assert.equal(s.ball.heldBy, null)
+      assert.equal(s.discipline.control, null)
+      assert.equal(s.events.filter(e => e.type === 'whistle').length, 1)
+      assert.equal(s.stats[opponent.team].fouls, 1)
+      assert.equal(s.stats[opponent.team].yellowCards, 0)
+      assert.deepEqual(s.score, [0, 0])
+    }
+  })

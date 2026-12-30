@@ -70,19 +70,17 @@ export function createPlayback({root,joints}, createSolver) {
     replay = shown = savedLive = undefined
   }
 
-  /** @param {{replay?:boolean, tickFraction?:number, poseTick?:number, ballTick?:number,
-   * splitTouch?:import('./split.mjs').SplitTouch}} [options]
+  /** @param {{replay?:boolean, tickFraction?:number}} [options]
    * tickFraction describes s.ball.pos in [0,1] of s.tick. Use 1 for a
    * confirmed endpoint. Unknown time retains the accepted impact pose.
    * Live sync may supply poseTick, the fractional simulation tick of
-   * this player's displayed movement. Forward ballTick and splitTouch from
-   * the same live sample only. Replay retains its confirmed tick clock. */
+   * this particular player's displayed movement. Replay ignores it. */
   function update(p,s,dt,options) {
     if (disposed) return
     const fraction = options?.tickFraction
     if (!options?.replay) {
       if (replay) leave()
-      live.update(p,s,dt,fraction,options?.poseTick,options?.ballTick,options?.splitTouch)
+      live.update(p,s,dt,fraction,options?.poseTick)
       return
     }
 

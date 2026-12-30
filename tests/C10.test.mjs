@@ -2328,6 +2328,47 @@ test('a fresh catch, loose save or released ball cannot establish continued keep
   }
 })
 
+test('only a settled stoppage ends the keeper countdown, including on immediate restore', () => {
+  const s = holdingKeeper()
+  s.tick = 264
+  assert.equal(finalizeSanctions(s, tick(s), {}), null)
+  const cue = { kind: 'keeper', team: 0, seconds: 4 }
+  assert.deepEqual(s.discipline.countdown, cue)
+  const control = { ...s.discipline.control }
+  const continued = JSON.parse(JSON.stringify(s))
+  const advantage = tick(continued, [keeperContact({ clearChance: true })])
+  assert.equal(finalizeSanctions(continued, advantage, {}).type, 'advantage')
+  assert.deepEqual(continued.discipline.countdown, cue)
+  assert.deepEqual(continued.discipline.control, control)
+  settlePeriodSanctions(continued, null, {})
+  assert.equal(continued.discipline.countdown, null)
+  assert.equal(continued.discipline.control, null)
+
+  for (const earlier of [false, true]) {
+    const live = JSON.parse(JSON.stringify(s))
+    const charge = tick(live, [keeperContact()])
+    assert.equal(charge.restart.kind, 'direct')
+    assert.deepEqual(live.discipline.countdown, cue)
+    const winner = earlier ? { type: 'restart', team: 1, t: 0.01,
+      restart: { kind: 'indirect', team: 1, pos: point(-46) } } : charge
+    assert.deepEqual(finalizeSanctions(live, winner, {}), winner)
+    const restored = JSON.parse(JSON.stringify(live))
+    assert.equal(restored.discipline.countdown, null)
+    assert.equal(restored.discipline.control, null)
+  }
+})
+
+test('settling keeper control leaves throw and goal kick countdowns alone', () => {
+  for (const kind of ['throw', 'goalKick']) {
+    const s = match({ phase: 'restart', restart: { kind, team: 0, pos: point(-49) } })
+    tick(s, [{ type: 'delay' }])
+    const delay = { ...s.discipline.delay }
+    settlePeriodSanctions(s, null, {})
+    assert.deepEqual(s.discipline.countdown, { kind, team: 0, seconds: 5 })
+    assert.deepEqual(s.discipline.delay, delay)
+  }
+})
+
 test('keeper charges compete with the eight-second limit and separate misconduct in time order', () => {
   for (const t of [0.4, 0.6]) {
     const s = holdingKeeper()
@@ -2336,6 +2377,9 @@ test('keeper charges compete with the eight-second limit and separate misconduct
     assert.equal(d.restart.kind, t < 0.5 ? 'direct' : 'corner')
     assert.equal(d.team, t < 0.5 ? 0 : 1)
     assert.ok(Math.abs(d.t - Math.min(t, 0.5)) < 1e-12)
+    assert.equal(finalizeSanctions(s, d, {}), d)
+    assert.equal(s.discipline.control, null)
+    assert.equal(s.discipline.countdown, null)
   }
   const charge = keeperContact({ t: 0.4 })
   for (const t of [0.3, 0.4, 0.5]) for (const reverse of [false, true]) {
@@ -2373,11 +2417,16 @@ test('Ves and Kes held-contact reports at either end produce one defending free 
       s.ball.heldBy = keeper.id
       s.possession = team
       s.lastTouch = { ...touch(keeper.id, 'catch', 0.5, s.ball.pos), team, tick: 0 }
+      assert.equal(adjudicate(context()), null)
+      s.tick += 263
       const ctx = context()
       ctx.evidence.push(report, { ...report })
       const d = adjudicate(ctx)
       assert.deepEqual([d.t, d.playerId, d.cards], [report.t, opponent.id, []])
       assert.deepEqual(s.restart, { kind: 'direct', team, pos: report.pos })
+      const restored = JSON.parse(JSON.stringify(s))
+      assert.equal(restored.discipline.countdown, null)
+      assert.equal(restored.discipline.control, null)
       for (let i = 0; i < 40 && !s.restart?.preparedTick; i++) tick()
       assert.ok(s.restart.preparedTick)
       assert.deepEqual(s.ball.pos, xyz(report.pos.x, 0.11, report.pos.z))

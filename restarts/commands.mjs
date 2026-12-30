@@ -89,9 +89,9 @@ export function intent(s,r,sign,ctx) {
   const cmd = ctx.commands[r.takerId]
   if (!cmd) return keeperFallback(s,r,sign,ctx)
   if (cmd.matchId !== s.matchId || cmd.tick !== s.tick) return null
-  // The host fills gaps with seq 0. After a press, a real neutral always
-  // has a positive sequence because B05 accepts strictly increasing inputs.
-  if (cmd.action === 'none' && cmd.seq === 0) return null
+  // A real first input can also have seq 0. Only an unvalidated neutral
+  // with that sequence represents a sampling gap.
+  if (!ctx.authoritativeHeld && cmd.action === 'none' && cmd.seq === 0) return null
   if (cmd.action === 'cancel' || cmd.action === 'none') {
     delete r.charge
     return null
@@ -110,8 +110,9 @@ export function intent(s,r,sign,ctx) {
   const action = aerial && s.ball.pos.y <= pitch.ballRadius ? 'shot' : cmd.action
   // B04 reports elapsed time even on coalesced holds. A shorter sample
   // can be the first evidence of a new press after rejected edges.
-  // Only an untimed release reuses the last matching charge.
-  const held = cmd.edge === 'release' && cmd.held === 0 && r.charge?.action === action
+  // A host-timed zero is a tap. Only offline untimed releases can borrow
+  // a matching charge from an earlier sample.
+  const held = !ctx.authoritativeHeld && cmd.edge === 'release' && cmd.held === 0 && r.charge?.action === action
     ? r.charge.held : cmd.held
   r.charge = {action,aim,held,power:power(held),
     curl:clamp(cmd.move.z*sign,-1,1)*(cmd.shield ? 55 : 28)}

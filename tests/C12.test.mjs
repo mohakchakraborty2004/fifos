@@ -1025,9 +1025,11 @@ for (const team of [0,1]) for (const kind of ['direct','indirect']) {
       const goal = {x:51*sign,z:0}
       former.pos = {...goal}
       const snapshots = []
+      let ms = 0
+      /** @type {ReturnType<typeof createLoop>|undefined} */
       let loop
       const host = createHostMatch({
-        config:{},simulation:{create:()=>s,step,message},codec:{encodeSnapshot},
+        config:{},simulation:{create:()=>s,step,message},codec:{encodeSnapshot},monotonicNow:()=>ms,
         seats:[{socket:1},{socket:2}],createLoop(options){return loop=createLoop(options)},
         send(socket,packet) {
           if (packet.type==='snapshot') snapshots[socket-1] = structuredClone(packet.state)
@@ -1035,9 +1037,12 @@ for (const team of [0,1]) for (const kind of ['direct','indirect']) {
         changed(){},failed:assert.fail
       })
       t.after(()=>host.stop())
+      if (!loop) throw new Error('host did not create its simulation loop')
       for (let tick=1;tick<=6;tick++) {
-        if (tick===4 || tick===5) host.input(team,command(s,team,{
-          action:'shot',edge:tick===4?'press':'hold',held:tick===4?0.05:4/60,
+        // Press after the taker is assigned. Both clocks earn four ticks by t6.
+        ms += 17
+        if (tick>=2) host.input(team,command(s,team,{
+          action:'shot',edge:tick===2?'press':'hold',held:(tick-2)/60,
           aim:{x:sign,z:0.1},move:{x:0,z:0.1}
         }))
         loop.advance(1/60)
@@ -1062,6 +1067,17 @@ for (const team of [0,1]) for (const kind of ['direct','indirect']) {
         assert.deepEqual(view.players.find(p=>p.id===former.id).pos,slot.pos)
         assert.deepEqual(view.players.find(p=>p.id===inId).pos,goal)
       }
+      // Reading either snapshot leaves the taker's control uninterrupted.
+      const release = command(s,team,{action:'shot',edge:'release',held:5/60,
+        aim:{x:sign,z:0.1},move:{x:0,z:0.1}})
+      const reference = structuredClone(s)
+      step(reference,team ? [null,release] : [release,null])
+      ms += 17
+      host.input(team,release)
+      loop.advance(1/60)
+      assert.equal(s.phase,'live')
+      assert.deepEqual(s.ball,reference.ball)
+      assert.deepEqual(s.events.filter(e=>e.type==='kick').map(e=>e.tick),[7])
     })
   }
 
@@ -2023,9 +2039,9 @@ test('B04 press, missing input, stale or foreign release and cancel cannot commi
 })
 
 // A waiting tick must neither take the restart nor change the award.
-function waitForPass(s,command) {
+function waitForPass(s,command,authoritativeHeld=false) {
   const {kind,team} = s.restart
-  const ctx = frame(s)
+  const ctx = Object.assign(frame(s),{tick:s.tick,authoritativeHeld})
   if (command) input(s,ctx,command.action ?? 'pass',command)
   assert.equal(executeRestart(s,ctx),null)
   assert.deepEqual(ctx.contacts,[])
@@ -2037,9 +2053,9 @@ function waitForPass(s,command) {
   assert.equal(s.lastTouch,null)
 }
 
-function releasePass(s,held,seq=s.tick+1) {
+function releasePass(s,held,seq=s.tick+1,authoritativeHeld=false) {
   const {team}=s.restart
-  const ctx = frame(s)
+  const ctx = Object.assign(frame(s),{tick:s.tick,authoritativeHeld})
   input(s,ctx,'pass',{edge:'release',held,seq})
   executeRestart(s,ctx)
   assert.equal(ctx.contacts.length,1)
@@ -2049,6 +2065,92 @@ function releasePass(s,held,seq=s.tick+1) {
   assert.equal(s.lastRestart.team,team)
   assert.equal(s.events.filter(e=>e.type==='kick').length,1)
   return Math.hypot(s.ball.vel.x,s.ball.vel.z)
+}
+
+for (const team of [0,1]) {
+  test('seat '+team+' loses its goal kick charge across a disconnect even with the same taker',()=>{
+    const s = freeKick(team,'goalKick',false)
+    const seats = [{socket:1},{socket:2}]
+    let ms = 0
+    /** @type {ReturnType<typeof createLoop>|undefined} */
+    let loop
+    const host = createHostMatch({
+      config:{},simulation:{create:()=>s,step,message},codec:{encodeSnapshot},seats,
+      monotonicNow:()=>ms,
+      /** @param {Parameters<typeof createLoop>[0]} options */
+      createLoop(options){return loop=createLoop(options)},
+      send(){},changed(){},failed:assert.fail
+    })
+    try {
+      if (!loop) throw new Error('host did not create its simulation loop')
+      loop.advance(1/60)
+      const taker = s.selected[team]
+      for (let i=0;i<=4;i++) {
+        ms += 17
+        host.input(team,command(s,team,{action:'pass',edge:i?'hold':'press',held:i/60}))
+        loop.advance(1/60)
+      }
+      assert.equal(/** @type {PendingRestart} */ (s.restart).charge?.held,4/60)
+      seats[team].socket = 0
+      host.clear(team)
+      ms += 17
+      loop.advance(1/60)
+      seats[team].socket = team+1
+      host.restore(team)
+      assert.equal(s.selected[team],taker)
+      assert.equal(/** @type {PendingRestart} */ (s.restart).charge,undefined)
+      ms += 17
+      host.input(team,command(s,team,{action:'pass',edge:'release',held:0}))
+      loop.advance(1/60)
+      assert.equal(/** @type {Touch} */ (s.lastTouch).playerId,taker)
+      assert.deepEqual(s.events.filter(e=>e.type==='kick').map(e=>e.tick),[8])
+      assert.equal(Math.hypot(s.ball.vel.x,s.ball.vel.z),releasePass(state('goalKick',team),0))
+    } finally {
+      host.stop()
+    }
+  })
+
+  test('seat '+team+' host release uses the validated duration even after a restored charge',()=>{
+    for (const kind of ['kickoff','direct','indirect','throw','corner','goalKick','penalty']) {
+      const s = state(kind,team)
+      waitForPass(s,{edge:'press',held:0},true)
+      waitForPass(s,{edge:'hold',held:0.6},true)
+      const pending = /** @type {PendingRestart} */ (s.restart)
+      assert.equal(pending.charge?.held,0.6)
+      // The first accepted release after control changes can have sequence zero.
+      const tap = releasePass(state(kind,team),0)
+      const held = releasePass(state(kind,team),0.6)
+      assert.ok(held>tap)
+      assert.equal(releasePass(structuredClone(s),0,0,true),tap)
+      assert.equal(releasePass(structuredClone(s),0,3,true),tap)
+      assert.equal(releasePass(structuredClone(s),0,3),held)
+      for (const seconds of [1/60,4/60,0.85]) {
+        assert.equal(releasePass(structuredClone(s),seconds,3,true),releasePass(state(kind,team),seconds))
+      }
+    }
+  })
+
+  test('seat '+team+' accepted seq zero neutral clears a charge while a missing command preserves it',()=>{
+    const s = state('kickoff',team)
+    const neutral = {action:'none',edge:'hold',held:0,seq:0}
+    waitForPass(s,{edge:'hold',held:0.4},true)
+    const pending = /** @type {PendingRestart} */ (s.restart)
+    waitForPass(s,null)
+    waitForPass(s,neutral)
+    assert.equal(pending.charge?.held,0.4)
+    waitForPass(s,neutral,true)
+    assert.equal(pending.charge,undefined)
+    assert.equal(releasePass(s,0,1,true),releasePass(state('kickoff',team),0))
+  })
+
+  test('seat '+team+' host tap after cancel, changed action or same-clock press stays a tap',()=>{
+    for (const action of ['cancel','shot','pass']) {
+      const s = state('kickoff',team)
+      waitForPass(s,{edge:'hold',held:0.85},true)
+      waitForPass(s,{action,edge:'press',held:0},true)
+      assert.equal(releasePass(s,0,3,true),releasePass(state('kickoff',team),0))
+    }
+  })
 }
 
 // B05 coalesced holds 2–19, then rejected the release, neutral and next

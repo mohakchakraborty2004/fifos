@@ -754,6 +754,156 @@ test('reset and disposal still retire the prior seat during a probe', () => {
 const penaltyView = { x: 0.3, z: -Math.sqrt(1 - 0.3 ** 2) }
 const diagonal = { x: Math.SQRT1_2, z: Math.SQRT1_2 }
 
+test('a keyboard strike uses direction at keyup, including neutral, with live movement and shield', () => {
+  for (const before of [true, false]) for (const moving of [true, false]) {
+    const s = seat()
+    const frame = () => s.frame(true, { forward: penaltyView, penaltyTaker: true })
+    const keys = moving ? ['KeyD', 'KeyS'] : ['ArrowRight', 'ArrowDown']
+    s.key('KeyK')
+    assert.deepEqual(frame().aim, zero)
+    for (const key of keys) s.key(key)
+    assert.deepEqual(frame().aim, diagonal)
+    if (before) s.key('KeyK', false)
+    for (const key of keys) s.key(key, false)
+    if (!before) s.key('KeyK', false)
+    s.key('ArrowLeft')
+    s.key('KeyW')
+    s.key('KeyC')
+    const up = frame()
+    const live = frame()
+    assert.deepEqual([up.action, up.edge, up.aim], ['shot', 'release', before ? diagonal : zero])
+    assert.deepEqual([up.move, up.shield], [live.move, true])
+    assert.ok(live.move.x > 0 && live.aim.x < 0)
+  }
+})
+
+test('queued remapped strikes each keep their own aim through later taps and camera rotation', () => {
+  const s = seat({ shot: 'KeyH', aimLeft: 'KeyP', forward: 'KeyT' })
+  const taps = [
+    { key: 'KeyH', action: 'placed', direction: 'KeyP', aim: { x: 0, z: 1 } },
+    { key: 'KeyJ', action: 'pass', direction: 'KeyT', aim: { x: -1, z: 0 } },
+    { key: 'KeyH', action: 'shot', direction: 'ArrowRight', aim: { x: 0, z: -1 } },
+    { key: 'KeyL', action: 'cross', direction: 'KeyS', aim: { x: 1, z: 0 } },
+    { key: 'KeyI', action: 'through', direction: 'ArrowDown', aim: { x: 1, z: 0 } },
+  ]
+  s.key('KeyR')
+  for (const { key, direction } of taps) {
+    s.key(direction)
+    s.key(key)
+    s.key(key, false)
+    s.key(direction, false)
+    s.key('KeyR', false)
+  }
+  for (const { action, aim } of taps) {
+    assert.equal(s.frame().edge, 'press')
+    const up = s.frame(true, { forward: { x: -1, z: 0 } })
+    assert.deepEqual([up.action, up.edge, up.aim, up.move], [action, 'release', aim, zero])
+  }
+  assert.deepEqual(s.frame().aim, zero)
+})
+
+test('keyboard keyup resolves mixed aim over movement while pad releases use the current poll', () => {
+  const s = seat()
+  s.key('KeyW')
+  s.key('KeyK')
+  s.frame()
+  s.pad.axes = [0, 0, -1, 0]
+  s.key('KeyK', false)
+  s.pad.axes[2] = 1
+  assert.deepEqual(s.frame().aim, { x: 0, z: -1 })
+  s.button(1)
+  assert.deepEqual(s.frame().aim, { x: 0, z: 1 })
+  s.pad.axes[2] = 0
+  s.button(1, false)
+  const up = s.frame()
+  assert.deepEqual([up.edge, up.aim], ['release', { x: 1, z: 0 }])
+})
+
+test('a remapped pad direction at keyboard release does not consume other pad edges', () => {
+  const s = seat({ aimLeft: 14 })
+  s.key('KeyJ')
+  s.frame()
+  s.button(14)
+  s.button(1)
+  s.key('KeyJ', false)
+  s.button(14, false)
+  const up = s.frame()
+  assert.deepEqual([up.action, up.edge, up.aim], ['pass', 'release', { x: 0, z: -1 }])
+  const next = s.frame()
+  assert.deepEqual([next.action, next.edge, next.aim], ['shot', 'press', zero])
+})
+
+test('defensive actions and run calls keep live aim on keyboard release', () => {
+  for (const attacking of [false, true]) {
+    const s = seat()
+    const code = attacking ? 'KeyQ' : 'KeyK'
+    s.key('ArrowRight')
+    s.key(code)
+    s.frame(attacking)
+    s.key(code, false)
+    s.key('ArrowRight', false)
+    const up = s.frame(attacking)
+    assert.deepEqual([up.action, up.edge, up.aim], [attacking ? 'run' : 'tackle', 'release', zero])
+  }
+})
+
+test('a canceled, blurred or stale release cannot supply aim to a fresh strike', () => {
+  for (const cause of ['cancel', 'blur', 'probe', 'turnover']) {
+    const s = seat()
+    s.key('ArrowRight')
+    s.key('KeyK')
+    s.frame()
+    s.key('KeyK', false)
+    s.key('ArrowRight', false)
+    if (cause === 'cancel') s.key('Space')
+    if (cause === 'blur') {
+      s.target.dispatchEvent(new Event('blur'))
+      s.target.dispatchEvent(new Event('focus'))
+    }
+    if (cause === 'probe') {
+      s.input.suspend()
+      s.input.resume({ continuous: true })
+    }
+    if (cause === 'turnover') s.input.confirmContext(false)
+    const c = s.frame(cause !== 'turnover')
+    assert.deepEqual([c.action, c.aim], ['cancel', zero])
+    s.frame()
+    s.key('KeyK')
+    s.frame()
+    s.key('KeyK', false)
+    const fresh = s.frame()
+    assert.deepEqual([fresh.action, fresh.edge, fresh.aim], ['shot', 'release', zero])
+  }
+})
+
+test('seed 42 home penalty has the same shot with or without a poll before arrow keyup', {
+  skip: !existsSync(new URL('../integration/simulation.mjs', import.meta.url)) && 'requires the integrated game',
+}, async () => {
+  const { create, step } = await import('../integration/simulation.mjs')
+  for (const samePoll of [false, true]) {
+    const s = create({ clubs: ['CBA', 'VGR'], matchId: 'penalty-keys', seed: 42,
+      settings: undefined, lineups: undefined, room: undefined })
+    s.phase = 'restart'
+    s.restart = { kind: 'penalty', team: 0, pos: { x: 41.5, z: 0 } }
+    step(s)
+    const kb = seat()
+    const frame = () => kb.frame(true, { forward: { x: 0, z: -1 }, penaltyTaker: true,
+      tick: s.tick + 1, matchId: s.matchId })
+    const arrowsUp = () => { kb.key('ArrowRight', false); kb.key('ArrowDown', false) }
+    for (const key of ['ArrowRight', 'ArrowDown', 'KeyK']) kb.key(key)
+    for (let i = 0; i < 30; i++) step(s, [frame(), null])
+    kb.key('KeyK', false)
+    if (samePoll) arrowsUp()
+    const up = frame()
+    if (!samePoll) arrowsUp()
+    assert.deepEqual([up.tick, up.edge, up.aim], [32, 'release', diagonal])
+    step(s, [up, null])
+    assert.ok(Math.abs(s.ball.vel.z - 6.81436) < 0.00001)
+    while (s.tick < 60) step(s)
+    assert.equal(s.phase, 'goal')
+  }
+})
+
 test('penalty placement affects only a digital diagonal on the chosen aim source', () => {
   function command(keys, axes, penaltyTaker, attacking = true) {
     const s = seat()

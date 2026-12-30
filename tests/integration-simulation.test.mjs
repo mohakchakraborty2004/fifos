@@ -4,7 +4,7 @@ import { clubs } from '../roster/index.mjs'
 import { create, step, lobbyMessage } from '../integration/simulation.mjs'
 import { createPractice } from '../integration/practice.mjs'
 import { createInput } from '../input/index.mjs'
-import {preDuel} from '../sim-qa/pressure.mjs'
+import {openingDuel,preDuel} from '../sim-qa/pressure.mjs'
 
 const options = {clubs:['CBA','VGR'],matchId:'integrated',seed:42,settings:{halfSeconds:15}}
 function command(s,fields) {
@@ -136,6 +136,40 @@ for (const release of [193,200,null,195,197]) {
     assert.equal(s.stats[team].fouls,1)
     assert.ok(s.lastTouch.tick>last)
     assert.equal(s.lastTouch.playerId,offender.id)
+  })
+}
+
+for (const [first,id] of [[828,'VGR-ves'],[636,'VGR-nas'],[480,'VGR-kes'],[744,'CBA-orl']]) {
+  test('offline opening preserves the original exit after '+id+' challenges at '+first,async()=>{
+    const {game,s,offender} = await openingDuel(first)
+    const incidents = []
+    let ball
+    while (s.tick<first+160) {
+      game.step(command(s,{aim:{x:0,z:0},assist:0}))
+      const event = s.events.find(e=>e.tick===s.tick && e.type==='tackle' && e.outcome==='playerFirst')
+      if (event) incidents.push([event.tick,event.playerId])
+      if (s.tick===first) {
+        assert.equal(s.advantage.playerId,id)
+        assert.equal(offender.recovery,.32)
+      }
+      if (first===828) {
+        if (s.tick===848) {
+          assert.deepEqual([s.lastTouch.tick,s.lastTouch.playerId],[834,'CBA-sul'])
+          ball={...s.ball.pos}
+        }
+        if (s.tick===948) assert.deepEqual([s.lastTouch.kind,s.lastTouch.playerId],['tackle',id])
+        if (s.tick===960) {
+          assert.equal(s.phase,'live')
+          assert.ok(Math.hypot(s.ball.pos.x-ball.x,s.ball.pos.z-ball.z)>1)
+        }
+      }
+    }
+    assert.deepEqual(incidents,[[first,id]])
+    assert.equal(s.stats[1].fouls,1)
+    if (first!==828) {
+      assert.ok(s.lastTouch.tick>first && s.lastTouch.tick<=first+120)
+      assert.deepEqual([s.phase,s.restart.kind,s.restart.team],['restart','direct',0])
+    }
   })
 }
 

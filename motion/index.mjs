@@ -102,6 +102,8 @@ function createSolver(THREE, { root, joints }) {
   let shot
   /** @type {ReturnType<typeof createLeg>|undefined} */
   let returning
+  /** @type {ReturnType<typeof createLeg>|undefined} */
+  let weightBearing
   let shotTime = 0, returnStepTime = 0, approachStart = 0, approachEnd = 0
   const before = legs.map(()=>new THREE.Vector3())
   const approach = new THREE.Vector3()
@@ -315,6 +317,7 @@ function createSolver(THREE, { root, joints }) {
     if (reset) contactFloor = placed ? s.tick : -Infinity
     const gap = tick===undefined ? NaN : s.tick-tick
     if (reset || shot || cut) returning=undefined
+    if (reset || cut || switched || !live || (shotClock.retired<0 && !shot)) weightBearing=undefined
     const span = shot && timing ? timing.now-timing.from : elapsed
     const count = live ? Math.max(1,Math.ceil(span-1e-8)) : Math.max(1,gap)
     // A newly confirmed ID can arrive on a held cursor. Acquire it
@@ -517,6 +520,7 @@ function createSolver(THREE, { root, joints }) {
     }
     const event = shot ? shotAt(shot,shotTime) : latestContact(p,s)
     if (event && event.tick > shotClock.retired && event.tick >= contactFloor && s.tick - event.tick < 25 && (!activeContact || event.tick > activeContact.tick)) {
+      weightBearing=undefined
       startContact(event, s, lateral, yaw, reset)
       approachEnd = 0
       if (shot && event===shot.events[0] && kicking) {
@@ -560,7 +564,14 @@ function createSolver(THREE, { root, joints }) {
       // Brace for a slow touch or strike. A running dribble instead
       // carries the support step through its natural toe-off.
       if (!dribble || !contact.running) {
-        const reposition = smooth(standing.target.distanceTo(support)/.10)
+        // A short backward shuffle toward the nominal stance would
+        // lift the only support while the striking boot is still up.
+        const shift = standing.target.distanceTo(support)
+        if (shot?.phase==='recovering' && !dribble && release>0 && standing.loaded && travel<.18 &&
+            standing.target.y<=standing.sole+.005 && shift<standing.toeLength &&
+            (standing.target.x-support.x)*sin(yaw)+(standing.target.z-support.z)*cos(yaw)<0)
+          weightBearing=standing
+        const reposition = weightBearing===standing ? 0 : smooth(shift/.10)
         // Roll the loaded ankle onto its toe before the knee folds under
         // the hips. The ground solve blends the rest of the slide.
         const push = response.slide && contact.slidePlant && contact.tick===p.impact?.tick ? smooth(response.progress/.061) : 0
@@ -642,6 +653,17 @@ function createSolver(THREE, { root, joints }) {
     }
     pivot.sample(p,yaw,spin,dt,reset,moving,gait.room,range,age,contact)
     const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
+    if (weightBearing) {
+      // After a slow strike the bracing foot accepts weight through
+      // the first touchdown. A real toe-off or turn can still release it.
+      const plant=weightBearing, other=plant===legs[0] ? legs[1] : legs[0]
+      const lift=plant.target.y-plant.sole
+      if (!moving || speed>2.6 || lift>.06 || (!plant.loaded && !other.loaded) ||
+          (!shot && s.tick-shotClock.retired>.7*HZ)) weightBearing=undefined
+      else if (!other.loaded) plant.target.y=plant.sole
+      // Limit sideways motion while the toe is just leaving the turf.
+      else if (lift>0) plant.land(plant.target,1.35*lift*HZ*dt)
+    }
     for (const leg of legs) {
       if (moving && dribble && contact.named && contact.cycle>1.8 &&
           leg!==kicking && age<=.045 && leg.loaded) {

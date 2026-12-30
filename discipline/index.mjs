@@ -1,11 +1,12 @@
 import { pitch, restartPosition } from '../pitch/index.mjs'
 import { predictFlight } from '../ball/index.mjs'
 import { updatePossession } from '../dribble/index.mjs'
-import { classify } from './offences.mjs'
+import { classify, forcedApproaches } from './offences.mjs'
 import { handling, restartDelay } from './handling.mjs'
 
 /**
  * @import {Team, Card, Context, Touch, Decision, State, Restart} from '../contracts/index.mjs'
+ * @import {Evidence} from './offences.mjs'
  * @typedef {Decision & {t:number, cards:Card[], offenceReason?:string, offenceTick?:number}} Call
  * @typedef {{decision:Call, delayed?:Card|null, clearChance?:boolean, advantage?:boolean}} Foul
  * @typedef {{team:Team, playerId?:string, tick:number, t:number, decision:Call, delayed:Card|null, shot:boolean}} Pending
@@ -14,6 +15,7 @@ import { handling, restartDelay } from './handling.mjs'
  * @typedef {Context & {prevPossession?:Team|null, ballSampleAt?:number, ballSample?:BallSample,
  *   advantageAtStart?:{pending:Pending, cards:Card[]}}} FoulContext
  * @typedef {object} Memory
+ * @property {{tick:number,ids:string[]}} [shove] Opponents pushed toward the current holder
  * @property {Card[]} cards
  * @property {StrikeTime} [flight] Original strike masked by a deflection or save
  * @property {{t:number,cards:Card[]}} [submitted] Deferred cards carried by a candidate until arbitration
@@ -152,6 +154,7 @@ export function recallForGoal(state, goal, ctx) {
 /** @param {Match} s @param {Context} ctx @param {Memory} m */
 function deadBall(s, ctx, m) {
   delete m.flight
+  delete m.shove
   if (s.advantage) played(s, m, s.advantage)
   m.control = m.released = null
   // A throw can spend several ticks in flight before crossing the touchline.
@@ -198,10 +201,15 @@ function retake(s, e) {
 /** @param {Match} s @param {Context} ctx @param {Memory} m @param {Touch[]} touches */
 function firstOffence(s, ctx, m, touches) {
   const shootout = s.phase === 'shootout'
+  const blocked = forcedApproaches(s, ctx, m)
   const keeper = shootout ? null : handling(s, ctx, m, touches)
   /** @type {Foul|null} */
   let first = keeper ? { decision: keeper, advantage: false } : null
-  for (const e of ctx.evidence) {
+  /** @type {Evidence[]} */
+  const reports = ctx.evidence
+  for (const e of reports) {
+    if (e.type === 'keeperApproach' ||
+        (e.type === 'keeperContact' && e.playerId && blocked?.has(e.playerId))) continue
     const penalty = retake(s, e)
     const foul = penalty ? { decision: penalty, advantage: false } : shootout ? null : classify(s, ctx, e)
     if (!foul) continue
@@ -489,6 +497,7 @@ export function settlePeriodSanctions(state, ruling, ctx) {
   const m = s.discipline
   if (!m) return ruling
   delete m.flight
+  delete m.shove
   // Retire the hold on the whistle tick, after referee arbitration. Restart
   // delays share the countdown field and have their own clock.
   if (m.control) m.control = null

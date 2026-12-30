@@ -2284,7 +2284,7 @@ test('same-tick shot and deflection use only deliberate play before the foul, wi
 function keeperContact(fields = {}) {
   return { type: 'keeperContact', playerId: 'B', team: 1, victimId: 'H',
     pos: point(-48.868211, -1.382), t: 0.044806, depth: 0.075669,
-    playerIn: 4.619825, keeperIn: 0, speed: 5.540816, drive: 0.833781, ...fields }
+    playerIn: 4.619825, keeperIn: 0, speed: 5.540816, drive: 0.833781, moveStrength: 1, ...fields }
 }
 
 function holdingKeeper() {
@@ -2438,3 +2438,148 @@ test('Ves and Kes held-contact reports at either end produce one defending free 
       assert.deepEqual(s.score, [0, 0])
     }
   })
+
+function approachingKeeper() {
+  const s = holdingKeeper()
+  const p = s.players[1]
+  p.pos = point(-48)
+  p.vel = point(-1)
+  return s
+}
+
+function approach(preIn, targetIn, deltaIn = 0, playerId = 'B') {
+  return { type: 'keeperApproach', playerId, team: 1, victimId: 'H', preIn, targetIn, deltaIn }
+}
+
+test('held charges measure analog direction separately from strength and require meaningful drive', () => {
+  for (const moveStrength of [0.70, 0.85, 1]) {
+    const drive = moveStrength * Math.SQRT1_2
+    const contact = keeperContact({ moveStrength, drive })
+    assert.equal(tick(holdingKeeper(), [contact]).restart.kind, 'direct')
+    assert.equal(tick(holdingKeeper(), [{ ...contact, drive: drive - 1e-6 }]), null)
+  }
+  for (const moveStrength of [undefined, NaN, 0, 0.05, 2]) {
+    assert.equal(tick(holdingKeeper(), [keeperContact({ moveStrength })]), null)
+  }
+  const floor = 0.5 / 9.5
+  const contact = keeperContact({ drive: floor, moveStrength: floor, playerIn: 0.5, speed: 0.5 })
+  assert.equal(tick(holdingKeeper(), [contact]).restart.kind, 'direct')
+  assert.equal(tick(holdingKeeper(), [{ ...contact, drive: floor - 1e-6 }]), null)
+})
+
+test('prior inward impulse suppresses only excess speed, even when the approach has no further impacts', () => {
+  for (const [before, gain, speed] of [[0, 0.771586, 0.597526], [0.307687, 0.402979, 0.53175]]) {
+    let s = approachingKeeper()
+    assert.equal(tick(s, [approach(before, 0.29366, gain)]), null)
+    assert.deepEqual(s.discipline.shove, { tick: s.tick, ids: ['B'] })
+    s = JSON.parse(JSON.stringify(s))
+    for (let i = 0; i < 10; i++) assert.equal(tick(s, [approach(0.65, 0.29366)]), null)
+    const contact = keeperContact({ moveStrength: 0.053, drive: 0.053, speed, playerIn: speed })
+    assert.equal(tick(s, [contact, approach(speed, 0.29366)]), null)
+    assert.equal(tick(s, [approach(speed, 0.29366), contact]), null)
+    const d = tick(s, [{ ...contact, drive: 0.15, moveStrength: 0.15 }, approach(speed, speed)])
+    assert.equal(d.restart.kind, 'direct')
+    assert.deepEqual(d.cards, [])
+    assert.equal(s.discipline.shove, undefined)
+  }
+})
+
+test('a later push cannot rewrite a current contact or cancel another player’s charge', () => {
+  for (const reverse of [false, true]) {
+    const s = approachingKeeper()
+    s.players.push({ ...player('C', 1, 'FW', -48), vel: point(-1) })
+    const events = [approach(0, 0, 1.4), approach(0, 0, 1.5, 'C')]
+    tick(s, events)
+    assert.deepEqual(s.discipline.shove.ids, ['B', 'C'])
+    const contact = keeperContact({ playerIn: 1, speed: 1 })
+    const reports = [contact, approach(1, 0.3, -0.8), { ...contact, playerId: 'C', t: 0.8 },
+      approach(1, 1.1, 0, 'C')]
+    const d = tick(s, reverse ? reports.reverse() : reports)
+    assert.equal(d.playerId, 'C')
+    assert.equal(d.t, 0.8)
+    assert.equal(s.discipline.shove, undefined)
+  }
+})
+
+test('keeper shove history needs consecutive evidence for the same live holder and opponent', () => {
+  for (const reset of ['missing', 'gap', 'drop', 'response', 'red', 'removed', 'holder', 'release', 'stop', 'period', 'dead']) {
+    const s = approachingKeeper()
+    tick(s, [approach(0, 0, 1.4)])
+    assert.ok(s.discipline.shove)
+    if (reset === 'gap') s.tick++
+    if (reset === 'response') s.players[1].vel = point(-0.49)
+    if (reset === 'red') s.players[1].red = true
+    if (reset === 'removed') s.players.splice(1, 1)
+    if (reset === 'dead') s.phase = 'stoppage'
+    if (reset === 'holder') {
+      s.players[3].red = true
+      s.players.push(player('H2', 0, 'GK', -49))
+      s.ball.heldBy = 'H2'
+    }
+    if (reset === 'release') s.ball.heldBy = null
+    if (reset === 'stop') finalizeSanctions(s, { type: 'restart', team: 0, t: 0 }, {})
+    else if (reset === 'period') settlePeriodSanctions(s, null, {})
+    else tick(s, reset === 'missing' ? [] : [{ ...approach(reset === 'drop' ? 0.49 : 1, 0.3),
+      victimId: s.ball.heldBy }])
+    assert.equal(s.discipline.shove, undefined, reset)
+  }
+})
+
+test('missing approach evidence or invalid history cannot excuse an active charge', () => {
+  for (const ids of [null, 'B', {}, [null, 'B']]) {
+    const s = approachingKeeper()
+    s.discipline.shove = { tick: s.tick, ids }
+    const contact = keeperContact({ playerIn: 1, speed: 1 })
+    assert.equal(tick(s, [contact, approach(1, 0.3)]).restart.kind, 'direct')
+    assert.equal(s.discipline.shove, undefined)
+  }
+  for (const reports of [[], [approach(1, NaN)], [approach(1, 0.3, NaN)]]) {
+    const s = approachingKeeper()
+    tick(s, [approach(0, 0, 1.4)])
+    const contact = keeperContact({ playerIn: 1, speed: 1 })
+    assert.equal(tick(s, [contact, ...reports]).restart.kind, 'direct')
+    assert.equal(s.discipline.shove, undefined)
+  }
+})
+
+test('prior shove survives continuing advantage, then expires on the eight-second whistle', () => {
+  const s = approachingKeeper()
+  s.tick = 478
+  tick(s, [approach(0, 0, 1.4)])
+  const contact = keeperContact({ playerIn: 1, speed: 1, drive: 0.053, moveStrength: 0.053 })
+  const reports = [contact, approach(1, 0.3)]
+  const advantage = tick(s, [...reports, challenge({ reckless: true, clearChance: true })])
+  assert.equal(finalizeSanctions(s, advantage, {}).type, 'advantage')
+  assert.deepEqual(s.discipline.shove.ids, ['B'])
+  const d = finalizeSanctions(s, tick(s, reports), {})
+  assert.equal(d.restart.kind, 'corner')
+  assert.deepEqual(colors(d), ['yellow'])
+  assert.equal(s.discipline.shove, undefined)
+  assert.equal(s.discipline.countdown, null)
+  assert.equal(settlePeriodSanctions(s, null, {}), null)
+})
+
+test('a concurrent assisting impulse cannot erase an already active charge', () => {
+  // Seed 42 at tick 601. Ves is already charging when Dem makes contact.
+  const s = approachingKeeper()
+  const speed = 1.21343537414966
+  const contact = keeperContact({ playerIn: speed, speed, drive: 0.7, moveStrength: 0.7, t: 0.541205 })
+  const d = tick(s, [approach(speed, 3.878571, 1.283997), contact])
+  assert.equal(d.restart.kind, 'direct')
+  assert.equal(d.t, contact.t)
+  assert.deepEqual(d.cards, [])
+  assert.equal(s.discipline.shove, undefined)
+})
+
+test('repeated assistance carries through a second push and ends on a voluntary approach', () => {
+  const s = approachingKeeper()
+  tick(s, [approach(0, 0, 1.23895)])
+  tick(s, [approach(1.09, 0.29)])
+  tick(s, [approach(0.93705, 0.28473, 1.01682)])
+  const contact = keeperContact({ speed: 1.78189, playerIn: 1.78189, drive: 0.053, moveStrength: 0.053 })
+  assert.equal(tick(s, [contact, approach(contact.speed, 0.28619)]), null)
+  assert.deepEqual(s.discipline.shove.ids, ['B'])
+  tick(s, [approach(1.5, 3)])
+  assert.equal(s.discipline.shove, undefined)
+  assert.equal(tick(s, [contact, approach(contact.speed, 0.28619)]).restart.kind, 'direct')
+})

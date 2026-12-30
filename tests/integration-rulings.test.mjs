@@ -433,6 +433,46 @@ for (const team of [0,1]) for (const change of ['keeper','outfielder','preview']
   })
 }
 
+for (const [release,first,team,offender] of [[195,1452,1,'VGR-mor'],[197,2088,0,'CBA-sar']]) {
+  test('both connected seats restore during AI pressure after a pass on tick '+release,t=>{
+    const s = create({clubs:['CBA','VGR'],matchId:'pressure',seed:42})
+    const {host,views,advance} = paired(t,s)
+    const targets = [new EventTarget(),new EventTarget()]
+    const inputs = targets.map(target=>createInput({target}))
+    t.after(()=>inputs.forEach(input=>input.dispose()))
+    function next() {
+      const tick = s.tick+1
+      if (tick===181 || tick===release) {
+        targets[0].dispatchEvent(Object.assign(new Event(tick===181?'keydown':'keyup'),{code:'KeyJ'}))
+      }
+      const side = s.restart?.team ?? s.possession ?? s.lastTouch?.team ?? 0
+      for (const seat of [0,1]) {
+        host.input(seat,inputs[seat].sample({matchId:s.matchId,tick,attacking:side===seat}))
+      }
+      advance(tick)
+    }
+    function checkViews() {
+      const confirmed = encodeSnapshot(s,null,0,Date.now()).state
+      for (const {state} of views) assert.deepEqual(state,confirmed)
+    }
+    while (s.tick<first) next()
+    assert.equal(s.advantage.playerId,offender)
+    assert.notEqual(s.selected[team],offender)
+    assert.equal(s.stats[team].fouls,1)
+    const touch = s.lastTouch.tick
+    next()
+    for (const seat of [0,1]) host.restore(seat)
+    checkViews()
+    // A restore must not restart the challenge or lose the match's progress.
+    while (s.tick<first+180 && s.lastTouch?.tick===touch && s.phase==='live') next()
+    assert.equal(s.stats[team].fouls,1)
+    assert.ok(s.lastTouch.tick>touch)
+    assert.equal(s.lastTouch.playerId,offender)
+    while (s.tick%3) next()
+    checkViews()
+  })
+}
+
 async function expiringAdvantage(team=0) {
   const match = (await matchFactory(42))()
   const {s,runner,marker,context,adjudicate} = match

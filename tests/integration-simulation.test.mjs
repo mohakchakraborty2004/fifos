@@ -68,6 +68,64 @@ test('offline runs the host pipeline, freezes 180 ticks, confirms one kick and r
   assert.ok(rematch.stats.every(team=>Object.values(team).every(n=>n===0)))
 })
 
+function pressuredGame(release) {
+  const game = release ? createPractice({mode:'offline'}) : createPractice()
+  const s = game.getState()
+  function tick(fields) {
+    game.step(command(s,{aim:{x:0,z:0},assist:0,...fields}))
+  }
+  function pass(end) {
+    const start = s.tick+1
+    for (let t=start;t<=end;t++) tick({action:'pass',held:(t-start)/60,
+      edge:t===start?'press':t===end?'release':'hold'})
+    assert.equal(s.lastTouch.kind,'pass')
+    assert.equal(s.lastTouch.tick,end)
+  }
+  if (release) {
+    while (s.tick<180) tick()
+    pass(release)
+  }
+  return {s,tick,pass}
+}
+
+for (const [release,foul,offender] of [[193,828,'VGR-ves'],[200,636,'VGR-nas'],[null,108,'VGR-obu']]) {
+  test('idle '+(release?'offline pass at '+release:'drill')+' breaks the repeated tackle cycle',()=>{
+    const {s,tick} = pressuredGame(release)
+    while (s.tick<foul) tick()
+    assert.equal(s.advantage.playerId,offender)
+    assert.equal(s.advantage.decision.reason,'careless challenge')
+    assert.equal(s.stats[1].fouls,1)
+    assert.ok(s.events.some(e=>e.tick===foul && e.type==='tackle' && e.outcome==='playerFirst'))
+
+    // Sul takes a final touch six ticks after the initial foul. The original
+    // defender then fouled him every 24 ticks through tick 1716.
+    if (release===193) {
+      while (s.tick<834) tick()
+      assert.equal(s.lastTouch.playerId,'CBA-sul')
+      assert.equal(s.lastTouch.tick,834)
+    }
+    const last = s.lastTouch.tick
+    while (s.tick<foul+120 && s.lastTouch?.tick===last && s.phase==='live') tick()
+    assert.equal(s.stats[1].fouls,1)
+    assert.ok(s.lastTouch.tick>last)
+    assert.equal(s.lastTouch.playerId,offender)
+  })
+}
+
+test('the first foul still allows an immediate pass or dribble in the drill',()=>{
+  for (const action of ['pass','dribble']) {
+    const {s,tick,pass} = pressuredGame()
+    while (s.tick<108) tick()
+    assert.equal(s.advantage.team,0)
+    if (action==='pass') pass(121)
+    else tick({move:{x:1,z:0}})
+    assert.equal(s.lastTouch.kind,action)
+    assert.equal(s.lastTouch.playerId,'CBA-sar')
+    assert.equal(s.lastTouch.tick,s.tick)
+    assert.equal(s.stats[1].fouls,1)
+  }
+})
+
 test('a change to sprint alone changes the actual first touch and subsequent challenge', t => {
   const drill = createPractice({seed:42})
   const initial = structuredClone(drill.getState())

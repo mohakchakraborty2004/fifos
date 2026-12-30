@@ -96,6 +96,67 @@ for (const kind of ['kickoff','throw','goalKick','corner','direct','indirect','p
   })
 }
 
+test('grounded header and volley requests use shot charge, contact and attribution',()=>{
+  for (const team of [0,1]) for (const kind of ['kickoff','direct','indirect','penalty','corner','goalKick']) {
+    function launch(action) {
+      const s = state(kind,team)
+      let ctx = frame(s)
+      input(s,ctx,action,{edge:'press',held:0.4})
+      assert.equal(executeRestart(s,ctx),null)
+      assert.equal(s.restart.charge.action,'shot')
+      ctx = frame(s)
+      input(s,ctx,action,{held:0,move:{x:0,z:0.25}})
+      const contact = executeRestart(s,ctx)
+      assert.equal(contact.kind,'shot')
+      assert.equal(ctx.contacts.length,1)
+      stepBall(s,ctx)
+      assert.equal(confirmRestart(s,ctx),true)
+      assert.equal(s.lastTouch.kind,'shot')
+      assert.equal(s.lastTouch.deliberate,true)
+      assert.deepEqual(s.events.filter(e=>e.type==='kick').map(e=>e.kind),['shot'])
+      assert.equal(s.lastRestart.kind,kind)
+      stepMatch(s,null,ctx)
+      assert.equal(s.stats[team].shots,1)
+      return {contact,touches:ctx.touches,ball:s.ball}
+    }
+    const shot = launch('shot')
+    for (const action of ['header','volley']) assert.deepEqual(launch(action),shot)
+  }
+})
+
+test('a grounded kickoff aimed back to either keeper must be played with the feet',()=>{
+  for (const team of [0,1]) {
+    const s = create({clubs:['CBA','VGR'],matchId:'backpass',seed:42})
+    s.restart.team = team
+    const z = team ? -0.025 : 0.03
+    const aim = {x:-s.attack[team]*Math.sqrt(1-z*z),z}
+    while (s.tick<233) {
+      const inputs = [null,null]
+      if (s.tick>=180) inputs[team] = command(s,team,{action:'header',aim,
+        edge:s.tick===180?'press':s.tick===232?'release':'hold',held:(s.tick-179)/60})
+      step(s,inputs)
+    }
+    const keeper = effectiveKeeper(s,team)
+    while (s.tick<390 && s.lastTouch.tick===233) step(s)
+    assert.equal(s.lastTouch.playerId,keeper.id)
+    assert.equal(s.lastTouch.kind,'dribble')
+    assert.equal(s.ball.heldBy,null)
+  }
+})
+
+test('throw-ins stay throws and other grounded restart controls retain their kinds',()=>{
+  for (const action of ['pass','driven','through','loft','cross','cutback','oneTwo','placed','power','chip','header','volley']) {
+    const throwing = action==='header' || action==='volley'
+    const s = state(throwing?'throw':'direct')
+    const ctx = frame(s)
+    input(s,ctx,action)
+    const kind = throwing ? 'throw' : action
+    assert.equal(executeRestart(s,ctx).kind,kind)
+    stepBall(s,ctx)
+    assert.equal(s.lastTouch.kind,kind)
+  }
+})
+
 test('drop respects the penalty area, four metres, first ground bounce and early interference',()=>{
   const s = state('drop',0,{x:45,z:0})
   s.players.forEach(p => {p.pos = {...s.restart.pos}})

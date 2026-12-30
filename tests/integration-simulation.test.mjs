@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { clubs } from '../roster/index.mjs'
 import { create, step, lobbyMessage } from '../integration/simulation.mjs'
 import { createPractice } from '../integration/practice.mjs'
+import { createInput } from '../input/index.mjs'
 
 const options = {clubs:['CBA','VGR'],matchId:'integrated',seed:42,settings:{halfSeconds:15}}
 function command(s,fields) {
@@ -244,3 +245,35 @@ for (const team of [0,1]) {
     assert.equal(s.events.some(e=>e.reason==='throwOutside'),false)
   })
 }
+
+test('offline kickoff aerial shortcuts cannot turn a back-pass into a legal catch',()=>{
+  function play(action,modifiers) {
+    const game=createPractice({mode:'offline',seed:42})
+    const s=game.getState()
+    const target=new EventTarget()
+    const pad={connected:true,axes:[0,0,-.99955,.03],buttons:[]}
+    target.navigator={getGamepads:()=>[pad]}
+    const input=createInput({target})
+    while (s.tick<180) game.step(null)
+    for (let tick=181;tick<=233;tick++) {
+      if (tick===181 || tick===233) for (const code of [...modifiers,'KeyK']) {
+        target.dispatchEvent(Object.assign(new Event(tick===181?'keydown':'keyup'),{code}))
+      }
+      const c=input.sample({matchId:s.matchId,tick,attacking:true})
+      assert.equal(c.action,action)
+      game.step(c)
+    }
+    input.dispose()
+    const launch=structuredClone(s.ball)
+    while (s.tick<373) game.step(null)
+    assert.equal(s.lastTouch.tick,373)
+    assert.equal(s.lastTouch.playerId,'CBA-nal')
+    assert.equal(s.lastTouch.kind,'dribble')
+    assert.equal(s.ball.heldBy,null)
+    assert.deepEqual(s.events.filter(e=>e.type==='kick').map(e=>[e.tick,e.kind]),[[233,'shot'],[373,'dribble']])
+    return {launch,ball:s.ball,stats:s.stats}
+  }
+  const shot=play('shot',[])
+  assert.deepEqual(play('header',['KeyR','KeyF']),shot)
+  assert.deepEqual(play('volley',['KeyF']),shot)
+})

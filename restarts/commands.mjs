@@ -95,6 +95,9 @@ export function intent(s,r,sign,ctx) {
     delete r.charge
     return null
   }
+  // A penalty has no receiver run. Ignore Q before it can clear a shot
+  // charge or publish the taker's aim through the runner's command.
+  if (r.kind === 'penalty' && cmd.action === 'run') return null
   // A dropped release can leave a charge even when the next press is identical.
   if (cmd.edge === 'press') delete r.charge
   const aim = direction(r,cmd,sign)

@@ -1,4 +1,4 @@
-import { arrange, assign, assignPenaltyKeeper, available, distance, mark, refreshDefenders, refreshFreeKickWall, refreshTakingTeam } from './placement.mjs'
+import { arrange, assign, assignPenaltyKeeper, available, distance, isAreaDrop, mark, refreshDefenders, refreshFreeKickWall, refreshTakingTeam } from './placement.mjs'
 import { contact, intent, keeperInput, receiverRun } from './commands.mjs'
 import { pitch } from '../pitch/index.mjs'
 
@@ -78,7 +78,10 @@ export function refreshPenaltyKeeper(s) {
  */
 export function refreshDefendingRestart(s,previousKeeperId,team) {
   const r = s.restart
-  if (!r || r.released || !['stoppage','goal','kickoff','restart'].includes(s.phase)) return false
+  if (!r || !['stoppage','goal','kickoff','restart'].includes(s.phase)) return false
+  // A dropped ball stays dead until it hits the ground. A substitution
+  // during its descent can change the keeper entitled to receive it.
+  if (r.released && !(s.phase === 'restart' && team === r.team && isAreaDrop(r))) return false
   if (team === r.team) return refreshTakingTeam(s,r,previousKeeperId)
   if (team !== undefined && team !== 1-r.team) return false
   if (r.kind === 'penalty') return refreshPenaltyKeeper(s)
@@ -95,8 +98,8 @@ export function refreshDefendingRestart(s,previousKeeperId,team) {
  * @param {Context} ctx
  */
 export function prepareRestart(s,ctx) {
-  if (!active(s)) return null
   const r = s.restart
+  if (!r || !active(s)) return null
   const sign = end(s,r)
   const first = r.preparedTick == null
   if (first) {
@@ -112,6 +115,7 @@ export function prepareRestart(s,ctx) {
   }
   // Keeper changes must not restart the taker's wind-up or the award clock.
   if (r.kind === 'penalty' && !assignPenaltyKeeper(s,r)) return null
+  if (!first && isAreaDrop(r)) refreshTakingTeam(s,r)
   // An injury or dismissal can also promote a wall member to keeper.
   if (!first && r?.wall?.length) refreshFreeKickWall(s)
   const eligible = id => s.players.some(p => p.id === id && available(s,p))

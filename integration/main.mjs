@@ -28,7 +28,9 @@ let input = null
 /** @type {0|1} */
 let seat = 0
 let attacking = true, power = 0, ping, sequence = 0
-let noticeTimer, noticeCode, lastFrame = 0
+let noticeTimer, lastFrame = 0
+/** @type {string | undefined} */
+let noticeCode
 let sound, audioMatch, endTimer, volume = .7
 function stopSound() {
   clearTimeout(endTimer)
@@ -54,7 +56,14 @@ function notice(text,code) {
   noticeCode = code
   clearTimeout(noticeTimer)
   element('notice').textContent = text
-  noticeTimer = setTimeout(() => element('notice').textContent = '',3500)
+  if (code !== 'WAITING_FOR_FRAME') {
+    noticeTimer = setTimeout(() => element('notice').textContent = '',3500)
+  }
+}
+
+function showFrameWait(waiting = false) {
+  if (waiting && noticeCode !== 'WAITING_FOR_FRAME') notice('Reconnecting…','WAITING_FOR_FRAME')
+  if (!waiting && noticeCode === 'WAITING_FOR_FRAME') notice('')
 }
 
 const lobby = createLobby({root:element('lobby'),clubs,send,onPractice,
@@ -76,6 +85,8 @@ const recovery = createRecovery({send:transmit,connect,storage,onStatus(status) 
     element('tools').hidden = true
     editor?.close()
     for (const dialog of document.querySelectorAll('dialog.panel[open]')) dialog.close()
+    if (document.activeElement === element('field')) element('field')?.blur()
+    showFrameWait(false)
     lobby.update({status:{phase:'reconnecting',until:status.until}})
     lobby.setVisible(true)
   }
@@ -180,7 +191,9 @@ function releaseInput() {
 // frames can arrive in a burst. A pong on this ordered socket separates
 // the backlog from the next authoritative update generated after our ping.
 const maxFrameGap = 1300
-let frameAt, probe, probeDeadline, suspended, sequenceMatch, serverOffset = Infinity
+let frameAt, probe, suspended, sequenceMatch, serverOffset = Infinity
+/** @type {number | null} */
+let probeDeadline = null
 function waitForFrame() {
   lowBudget.interrupt()
   if (probe != null) return
@@ -194,6 +207,7 @@ function waitForFrame() {
   challenge(probe)
 }
 function resetViews() {
+  showFrameWait(false)
   if (local || !room || room.phase === 'lobby') lowBudget = createLowBudget()
   else lowBudget.interrupt()
   scene?.resetHistory?.()
@@ -274,12 +288,16 @@ function confirm(state) {
   if (state.phase === 'countdown' && room) {
     lobby.update({status:{phase:'countdown',countdown:Math.ceil(state.countdown)}})
   }
-  const visible = !!local || !['countdown','fulltime'].includes(state.phase)
-  const entering = visible && element('tools').hidden
+  const offline = !!local
+  const visible = offline || !['countdown','fulltime'].includes(state.phase)
+  // A restore can supply a snapshot before its pong and first fresh frame.
+  const checking = visible && !offline && !input && probeDeadline != null
+  showFrameWait(checking)
+  const entering = visible && !checking && element('tools').hidden
   lobby.setVisible(!visible)
-  element('tools').hidden = !visible
-  element('reset').hidden = !local
-  element('vote').hidden = !!local
+  element('tools').hidden = !visible || checking
+  element('reset').hidden = !offline
+  element('vote').hidden = offline
   if (entering) focusField()
   if (visible) enableInput()
 }
@@ -331,6 +349,7 @@ function receive(msg) {
     // Bind VERSION to this load before the peer’s acknowledgement updates the room.
     lobby.update({room,seat,...(incompatible ? {error:'VERSION'} : result)})
     if (['lobby','loading','countdown','fulltime','forfeit','paused'].includes(room.phase)) {
+      showFrameWait(false)
       lobby.setVisible(true)
       element('tools').hidden = true
     }

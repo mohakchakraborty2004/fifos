@@ -706,6 +706,11 @@ async function heartbeatPair(t,phase,endpoint=url) {
               }
               this.expected = msg
             }
+            if (window.holdProbe && (window.held || (msg.type==='pong' && msg.time===window.probeTime))) {
+              e.stopImmediatePropagation()
+              ;(window.held??=[]).push(()=>this.onmessage(e))
+              return
+            }
             if (msg.type==='pong' && msg.time===window.probeTime) {
               window.probed = true
               if (window.delayOnce) {
@@ -759,6 +764,7 @@ async function heartbeatPair(t,phase,endpoint=url) {
             window.pendingProbe = true
           }
           if (msg.command) {
+            if (window.commands && msg.command.action!=='none') window.commands.push(msg.command)
             if (window.pendingProbe) window.leaked = true
             window.lastSent = msg.command.seq
             if (window.batch) {
@@ -882,6 +888,58 @@ for (const skew of [-60000,60000]) test('waiting lobby separates local and serve
   await home.waitForFunction(()=>window.room.seats[0]?.connected && !JSON.parse(sessionStorage.getItem('fifos.recovery.v1')).until)
   const restored=await seconds(/Opponent disconnected/)
   assert.ok(restored>0 && restored<=remaining)
+})
+
+test('a restoring seat waits for a verified frame before offering controls',options,async t=>{
+  const {home,away}=await heartbeatPair(t,'live')
+  const waiting=away.locator('#notice')
+  const field=away.locator('#field:focus')
+  await field.waitFor()
+  for (const repeat of [false,true]) {
+    const last=await away.evaluate(()=>{
+      window.holdProbe=true
+      window.restoreSeat=null
+      window.commands=[]
+      window.dials.at(-1).close()
+      return window.lastSent
+    })
+    await away.waitForFunction(()=>!!window.restoreSeat)
+    await away.evaluate(()=>window.restoreSeat())
+    await away.waitForFunction(()=>window.held?.length>=2)
+    assert.equal(await waiting.textContent(),'Reconnecting…')
+    assert.ok(await waiting.isVisible())
+    assert.equal(await field.count(),0)
+    assert.ok(await away.locator('#tools').isHidden())
+    await away.keyboard.press('KeyJ',{delay:16})
+    // The matching pong alone does not establish a fresh match frame.
+    await away.evaluate(()=>window.held.shift()())
+    assert.equal(await waiting.textContent(),'Reconnecting…')
+    assert.equal(await away.evaluate(()=>window.lastSent),last)
+    if (repeat) {
+      // A settings dialog already open on return retains keyboard focus.
+      await away.evaluate(()=>document.querySelector('#settings').showModal())
+    }
+    await away.evaluate(()=>{
+      window.holdProbe=false
+      const pending=window.held
+      window.held=null
+      for (const deliver of pending) deliver()
+    })
+    assert.equal(await waiting.textContent(),'')
+    if (repeat) {
+      assert.equal(await field.count(),0)
+      assert.ok(await away.locator('#settings[open]').isVisible())
+      await away.keyboard.press('Escape')
+    }
+    await field.waitFor()
+    assert.ok(await away.locator('#tools').isVisible())
+    await away.waitForFunction(n=>window.ack>n,last)
+    assert.deepEqual(await away.evaluate(()=>window.commands),[])
+    await away.keyboard.press('KeyJ',{delay:65})
+    await away.waitForFunction(()=>window.commands.some(c=>c.edge==='release' && c.seq<=window.ack))
+    assert.deepEqual(await away.evaluate(()=>window.commands.filter(c=>c.edge!=='hold').map(c=>c.edge)),['press','release'])
+    assert.ok(await button(home,'Lineup').isVisible())
+  }
 })
 
 test('lost welcomes and a failed receipt recover one live seat within its original grace',options,async t=>{

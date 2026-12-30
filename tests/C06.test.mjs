@@ -1139,6 +1139,177 @@ function bootDistance(mesh,side,point) {
   return gap
 }
 
+// Short, post-step extract of a roll from the flank in offline 11v11.
+// Position, velocity, facing, stride, then ball position and velocity (XZ).
+// Keep the input independent of subsequent changes to AI decisions.
+const lateralTrack = [
+  [2343,-4.22453,-12.624175,0.365336,-0.34236,0.730933,-0.682449,0.480784,-4.993575,-14.925521,4.560016,5.707963],
+  [2344,-4.217677,-12.63059,0.457104,-0.427484,0.732843,-0.680398,0.487531,-4.917771,-14.830635,4.536433,5.678444],
+  [2345,-4.209291,-12.638421,0.549229,-0.512222,0.73538,-0.677655,0.495532,-4.84236,-14.736239,4.512942,5.649039],
+  [2346,-4.199365,-12.64766,0.641811,-0.596461,0.738556,-0.674193,0.504715,-4.767339,-14.642333,4.489543,5.619749],
+  [2347,-4.187892,-12.658298,0.73496,-0.680072,0.742393,-0.669965,0.515014,-4.692708,-14.548913,4.466234,5.590572],
+  [2348,-4.174861,-12.670323,0.828795,-0.762912,0.746925,-0.664908,0.526368,-4.618464,-14.45598,4.443015,5.561508],
+  [2349,-4.160259,-12.68372,0.923448,-0.844816,0.752199,-0.658936,0.53872,-4.544607,-14.363529,4.419885,5.532555],
+  [2350,-4.144071,-12.698474,1.01907,-0.925588,0.75828,-0.65193,0.55202,-4.471134,-14.271561,4.396844,5.503714],
+  [2351,-4.12628,-12.714562,1.115828,-1.004994,0.765248,-0.643735,0.566219,-4.398045,-14.180072,4.373891,5.474983],
+  [2352,-4.106866,-12.73196,1.213917,-1.08275,0.773213,-0.634146,0.581272,-4.325337,-14.08906,4.351026,5.446362],
+  [2353,-4.085804,-12.750637,1.313563,-1.158502,0.782313,-0.622885,0.597138,-4.25301,-13.998525,4.328249,5.41785],
+  [2354,-4.063065,-12.770556,1.415027,-1.2318,0.792727,-0.609577,0.613778,-4.181062,-13.908465,4.305557,5.389447],
+  [2355,-4.038618,-12.791672,1.518616,-1.302063,0.804684,-0.593704,0.631155,-4.109491,-13.818877,4.282952,5.361151],
+  [2356,-4.012424,-12.813926,1.624688,-1.368518,0.818482,-0.574532,0.649234,-4.038296,-13.729759,4.260432,5.332962],
+  [2357,-3.986518,-12.837585,1.483995,-1.470573,0.743439,-0.668803,0.667548,-3.967476,-13.641111,4.237997,5.304879],
+  [2358,-3.963045,-12.862809,1.332803,-1.556309,0.657186,-0.753728,0.685655,-3.897029,-13.552929,4.215646,5.276901],
+  [2359,-3.941774,-12.887648,1.219747,-1.424294,0.560774,-0.827969,0.703169,-3.906526,-13.534929,-0.716337,0.904038],
+  [2360,-3.922387,-12.910286,1.106691,-1.292278,0.453522,-0.891245,0.719654,-3.918088,-13.520335,-0.677005,0.854654],
+  [2361,-3.904884,-12.930724,0.993634,-1.160263,0.336428,-0.941709,0.73504,-3.929267,-13.506222,-0.664462,0.83882],
+  [2362,-3.889266,-12.948961,0.880578,-1.028248,0.210806,-0.977528,0.749249,-3.940237,-13.492374,-0.65194,0.823011],
+  [2363,-3.875531,-12.964999,0.767522,-0.896232,0.078308,-0.996929,0.762197,-3.950998,-13.478788,-0.639438,0.807228],
+  [2364,-3.863682,-12.978836,0.654466,-0.764217,-0.059046,-0.998255,0.773788,-3.961551,-13.465466,-0.626955,0.791471],
+  [2365,-3.853716,-12.990473,0.541409,-0.632202,-0.198857,-0.980029,0.783918,-3.971897,-13.452406,-0.614493,0.775739],
+  [2366,-3.845635,-12.999909,0.428353,-0.500186,-0.338329,-0.941028,0.792466,-3.982035,-13.439608,-0.602051,0.760032],
+  [2367,-3.839438,-13.007145,0.315297,-0.368171,-0.474279,-0.880374,0.799298,-3.991965,-13.427071,-0.589629,0.74435],
+  [2368,-3.835125,-13.012182,0.202241,-0.236156,-0.603144,-0.797632,0.804264,-4.202499,-13.536233,-15.130299,-8.064209],
+  [2369,-3.832696,-13.015017,0.089185,-0.104141,-0.721018,-0.692916,0.80719,-4.45414,-13.670354,-15.066531,-8.030221],
+  [2370,-3.831967,-13.01747,-0.001672,-0.190238,-0.688094,-0.725622,0.809233,-4.70481,-13.803948,-15.019754,-8.003635],
+  [2371,-3.833383,-13.020228,-0.168262,-0.140665,-0.795606,-0.605814,0.811687,-4.954537,-13.937021,-14.947521,-7.965144],
+  [2372,-3.837193,-13.022295,-0.288933,-0.107409,-0.88212,-0.471025,0.815052,-5.203063,-14.069454,-14.875658,-7.92685],
+]
+
+/** @param {boolean} mirror @param {'receive'|'intercept'|'wide'} route */
+function lateralFrames(mirror,route) {
+  const sign = mirror ? -1 : 1
+  const scene = samples().live
+  const actor = scene.players.find(p=>p.id==='VGR-nas')
+  if (!actor) throw Error('missing receiver')
+  scene.players = [actor]
+  scene.events = []
+  scene.lastTouch = null
+  scene.possession = null
+  const abort = lateralTrack.find(row=>row[0]===2355)
+  if (!abort) throw Error('missing approach')
+  return lateralTrack.map(([tick,x,z,vx,vz,fx,fz,stride,bx,bz,dx,dz])=>{
+    scene.tick = tick
+    actor.pos = {x,z:sign*z}
+    actor.vel = {x:vx,z:sign*vz}
+    actor.facing = {x:fx,z:sign*fz}
+    actor.stride = (stride+(mirror ? .5 : 0))%1
+    actor.balance = 1
+    // Identical history up to the visible deflection. Never send a future
+    // foot or pass request to the motion graph.
+    if (route==='intercept' && tick>2355) {
+      dx = -abort[10]
+      dz = -abort[11]
+      bx = abort[8]+dx*(tick-2355)*DT
+      bz = abort[9]+dz*(tick-2355)*DT
+      scene.possession = 0
+    } else if (route==='wide') {
+      dx = abort[10]
+      dz = abort[11]
+      bx = abort[8]+dx*(tick-2355)*DT+.42
+      bz = abort[9]+dz*(tick-2355)*DT-.35
+    }
+    scene.ball.pos = {x:bx,y:.11,z:sign*bz}
+    scene.ball.vel = {x:dx,y:0,z:sign*dz}
+    if (route==='receive' && (tick===2359 || tick===2368)) {
+      const first = tick===2359
+      scene.possession = first ? 1 : null
+      scene.lastTouch = {
+        tick,playerId:actor.id,team:1,kind:first?'dribble':'through',deliberate:true,save:false,
+        foot:first!==mirror?'L':'R',t:first ? .03409679 : .17328224,
+        pos:first ? {x:-3.894635,y:.11,z:sign*-13.549933} : {x:-3.993664,y:.11,z:sign*-13.424927},
+        contactPoint:first ? {x:-3.905303,y:.11,z:sign*-13.440451} : {x:-3.896596,y:.108080,z:sign*-13.373215}
+      }
+    }
+    return structuredClone(scene)
+  })
+}
+
+test('lateral reception plants before the roll and transfers support for the pass', () => {
+  for (const mirror of [false,true]) {
+    const frames = lateralFrames(mirror,'receive')
+    const original = JSON.stringify(frames)
+    for (const replay of [false,true]) for (const hz of [60,120,30]) for (const phase of hz===30?[0,1]:[0]) {
+      const m = modelFor(frames[0].players[0])
+      const [near,far] = mirror ? ['right','left'] : ['left','right']
+      const foot = (side='left')=>m.joints[side+'Foot'].getWorldPosition(vector())
+      const draws = frames.filter(s=>hz!==30 || s.tick%2===phase)
+      let contacts = 0, previous = 0
+      const poses = new Map()
+      for (const s of draws) {
+        const before = [foot(near),foot(far)]
+        const hit = s.lastTouch?.tick===s.tick ? s.lastTouch : null
+        m.draw(s,hz,{replay,tickFraction:hit?.t},s.players[0])
+        const steps = [foot(near).distanceTo(before[0]),foot(far).distanceTo(before[1])]
+        if (previous>=2353 && s.tick<=2363) assert.ok(steps[1]<1e-6,'opposite plant '+s.tick)
+        if (previous>=2366 && s.tick<=2372) assert.ok(steps[0]<1e-6,'transfer '+s.tick)
+        if (hit) {
+          contacts++
+          const side = hit.foot==='L'?'left':'right'
+          if (s.tick===2359) assert.ok(steps[0]<.010,'ankle already in range')
+          for (const mesh of surfaces(m.root)) {
+            close(bootDistance(mesh,side,hit.pos),.11,.010)
+            assert.ok(bootDistance(mesh,side,hit.contactPoint)<.010)
+          }
+          m.draw(s,hz,{replay,tickFraction:1},s.players[0])
+        }
+        if (s.tick===2359 || s.tick===2360) for (const mesh of surfaces(m.root))
+          close(bootDistance(mesh,near,s.ball.pos),.11,s.tick===2359 ? .01 : .025)
+        poses.set(s.tick,[foot(near),foot(far)])
+        previous = s.tick
+      }
+      assert.equal(contacts,hz===30?1:2)
+      if (replay) for (const s of draws.reverse()) {
+        m.draw(s,hz,{replay,tickFraction:s.lastTouch?.tick===s.tick?1:undefined},s.players[0])
+        assert.deepEqual([foot(near),foot(far)],poses.get(s.tick))
+      }
+      m.dispose()
+    }
+    assert.equal(JSON.stringify(frames),original)
+  }
+})
+
+test('lateral reception releases an aborted load and leaves wide rolls and online poses alone', () => {
+  for (const mirror of [false,true]) {
+    const live = lateralFrames(mirror,'receive')
+    const aborted = lateralFrames(mirror,'intercept')
+    const wide = lateralFrames(mirror,'wide')
+    /** @param {import('../contracts/index.mjs').State} frame */
+    const rising = frame=>({...frame,ball:{...frame.ball,vel:{...frame.ball.vel,y:2}}})
+    const models = Array.from({length:6},()=>modelFor(live[0].players[0]))
+    const [normal,miss,far,farControl,online,onlineControl] = models
+    for (const [i,s] of live.entries()) {
+      if (s.tick>2365) break
+      const b = aborted[i], w = wide[i]
+      normal.draw(s,60,{},s.players[0])
+      const feet = [miss.joints.leftFoot,miss.joints.rightFoot]
+      const prev = feet.map(j=>j.getWorldPosition(vector()))
+      miss.draw(b,60,{},b.players[0])
+      if (s.tick<=2355) assert.deepEqual(anglesOf(normal.joints),anglesOf(miss.joints))
+      if (s.tick===2355) {
+        const near = feet[mirror ? 1 : 0]
+        const support = feet[mirror ? 0 : 1]
+        assert.ok(near.getWorldPosition(vector()).distanceTo(b.ball.pos)<.75,'approach before contact')
+        assert.ok(support.getWorldPosition(vector()).y<.09,'brace before learning of the interception')
+      }
+      if (s.tick>=2356) {
+        for (const [k,j] of feet.entries()) assert.ok(j.getWorldPosition(vector()).distanceTo(prev[k])<.17)
+        for (const mesh of surfaces(miss.root)) for (const side of ['left','right'])
+          assert.ok(bootDistance(mesh,side,b.ball.pos)>.11)
+      }
+      // A rising ball with the same XZ cannot initiate a ground trap.
+      far.draw(w,60,{},w.players[0])
+      farControl.draw(rising(w),60,{},w.players[0])
+      assert.deepEqual(anglesOf(far.joints),anglesOf(farControl.joints))
+      if (s.tick<2359) {
+        online.draw(s,60,{poseTick:s.tick},s.players[0])
+        onlineControl.draw(rising(s),60,{poseTick:s.tick},s.players[0])
+        assert.deepEqual(anglesOf(online.joints),anglesOf(onlineControl.joints))
+      }
+    }
+    for (const m of models) m.dispose()
+  }
+})
+
 test('rear reception clears both boots and transfers to the named through-pass foot', async t => {
   const {createPractice} = await import('../integration/practice.mjs')
   const {playOpening} = await import('../sim-qa/opening.mjs')

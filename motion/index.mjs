@@ -9,6 +9,7 @@ import { createDuel, createRelease } from './duel.mjs'
 import { createDynamics } from './dynamics.mjs'
 import { createGround } from './ground.mjs'
 import { createTurn } from './turn.mjs'
+import { createLateralReception } from './lateral.mjs'
 import { createStride } from './stride.mjs'
 import { createGloves } from './gloves.mjs'
 import { createLanding } from './landing.mjs'
@@ -202,6 +203,7 @@ function createSolver(THREE, { root, joints }) {
 
   const carry = createCarry(THREE,legs)
   const reception = createReception(THREE,legs)
+  const lateralRoll = createLateralReception(THREE,root,legs)
   // Only a completed update supplies the start point for interpolation.
   /** @type {{phase?:State['phase'], onLine?:boolean, held?:boolean, impact?:import('./dynamics.mjs').Impact,
    *   x:number, z:number, vx:number, vz:number, balance:number, recovery:number, ball:V3}} */
@@ -580,6 +582,10 @@ function createSolver(THREE, { root, joints }) {
       if (s.ball.pos.y<.2) carry.brake(p,yaw,front,across,lateral,age,contact)
     }
     pivot.sample(p,yaw,spin,dt,reset,moving,gait.room,range,age,contact)
+    // A predicted or interpolated online runner can be on a different
+    // clock from the displayed ball. Only use a shared confirmed timeline.
+    lateralRoll.sample(s,p.pos,yaw,spin,speed,front,across,forward,lateral,lag,dt,
+      moving && cursor===undefined,reset,!!strike,dribble ? legs[Number(kickSide<0)] : null,age)
     const shortStep = moving && (gait.stepping || (Math.abs(turn)>2 && speed<2)) && !strike && range>1.3
     for (const leg of legs) {
       if (moving && dribble && contact.named && contact.cycle>1.8 &&
@@ -655,8 +661,8 @@ function createSolver(THREE, { root, joints }) {
       const releasingPlant=moving && dribble && contact.named && contact.cycle>1.8 && leg!==kicking && age<.10 && leg.loaded
       const limit = releasingPlant ? 8 : regain>.22 && regain<.48 && age>.32 ? 4.5 : recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact?.exchange)) ||
         (contact?.running && age<.57) ? 15 : firstStep ? 3.4 :
-        pivot.stance>.018 && speed<5.4 && !strike ? (speed<3.6 ? 5.7 : 9.6) : 0
-      const replant = moving && dribble && ((contact.heel && age>.07 && leg.target.y<leg.sole+.006) ||
+        pivot.stance>.018 && speed<5.4 && !strike ? (speed<3.6 ? 5.7 : 9.6) : lateralRoll.limit
+      const replant = lateralRoll.plant===leg || moving && dribble && ((contact.heel && age>.07 && leg.target.y<leg.sole+.006) ||
         (gait.marking>.85 && age>.065) ||
         (contact.named && (carry.planted===leg || (speed>3 && age>.04 &&
           (age<.11 || leg.target.y-leg.sole<.009)))))

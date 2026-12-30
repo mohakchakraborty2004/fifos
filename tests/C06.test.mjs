@@ -526,6 +526,125 @@ function modelFor(p) {
   }
 }
 
+// Short offline traces, independent of subsequent changes to tactical choices.
+// Each row holds tick, player XZ, velocity, facing, stride, ball XYZ and velocity.
+const loftApproach = [
+    [5225,6.86519,6.118929,-1.797779,0.402134,-0.975972,0.217894,0.025376,6.220898,0.11,6.354642,-0.944237,0,0.290485],
+    [5226,6.834675,6.124757,-1.864076,0.297168,-0.995539,0.094352,0.042317,6.205321,0.11,6.359434,-0.925088,0,0.284594],
+    [5227,6.803056,6.128834,-1.930172,0.192075,-0.999553,-0.029902,0.059547,6.171873,0.11,6.333772,-1.976835,0,-1.516678],
+    [5228,6.770339,6.131157,-1.995907,0.086756,-0.988251,-0.15284,0.077095,6.139426,0.11,6.308878,-1.916854,0,-1.470659],
+    [5229,6.736529,6.131724,-2.061282,-0.018786,-0.962146,-0.272534,0.094988,6.107977,0.11,6.28475,-1.856971,0,-1.424715],
+    [5230,6.701632,6.130529,-2.126299,-0.12455,-0.921998,-0.387195,0.113247,6.077465,0.11,6.26134,-1.814006,0,-1.391751],
+    [5231,6.665655,6.12757,-2.190959,-0.230532,-0.868779,-0.4952,0.131889,6.04738,0.11,6.238258,-1.796203,0,-1.378093],
+    [5232,6.628603,6.122843,-2.255262,-0.336731,-0.803642,-0.595113,0.150927,6.017591,0.11,6.215403,-1.778438,0,-1.364463],
+    [5233,6.590483,6.116344,-2.319213,-0.443143,-0.759443,-0.650574,0.17037,5.988098,0.11,6.192775,-1.760711,0,-1.350862],
+    [5234,6.551299,6.10807,-2.382812,-0.549765,-0.757933,-0.652332,0.190226,5.9589,0.11,6.170374,-1.74302,0,-1.337289],
+    [5235,6.511058,6.098017,-2.446061,-0.656595,-0.75648,-0.654017,0.210497,5.929997,0.11,6.148199,-1.725366,0,-1.323744],
+    [5236,6.469767,6.086182,-2.508964,-0.76363,-0.755083,-0.65563,0.231185,5.901388,0.11,6.126249,-1.707749,0,-1.310228],
+    [5237,6.427429,6.072561,-2.571522,-0.870866,-0.753741,-0.657172,0.25229,5.873072,0.11,6.104525,-1.690168,0,-1.296739],
+    [5238,6.383541,6.058149,-2.695064,-0.858599,-0.822442,-0.568849,0.273852,5.726896,0.203202,6.024813,-12.422415,8.431148,-6.581303],
+    [5239,6.337594,6.043941,-2.818602,-0.846292,-0.880127,-0.474739,0.295903,5.520364,0.342211,5.915371,-12.361533,8.250046,-6.55173],
+    [5240,6.291702,6.030813,-2.688436,-0.72907,-0.92653,-0.376222,0.317861,5.314841,0.478208,5.80642,-12.301378,8.069724,-6.52251],
+    [5241,6.245996,6.01815,-2.796282,-0.790471,-0.924066,-0.382234,0.339742,5.110314,0.611206,5.697952,-12.241937,7.890171,-6.493639],
+    [5242,6.198471,6.004502,-2.906647,-0.847327,-0.917167,-0.398503,0.362129,4.906772,0.741218,5.589963,-12.183201,7.711375,-6.46511]
+]
+const exchangeApproach = [
+    [5149,-1.378643,9.753757,0,0,-0.887975,-0.459891,0.915986,-1.890753,0.11,9.514569,0,0,0],
+    [5150,-1.378643,9.753757,0,0,-0.887975,-0.459891,0.915986,-1.890753,0.11,9.514569,0,0,0],
+    [5151,-1.378643,9.753757,0,0,-0.887975,-0.459891,0.915986,-1.890753,0.11,9.514569,0,0,0],
+    [5152,-1.378643,9.753757,0,0,-0.887975,-0.459891,0.915986,-1.890753,0.11,9.514569,0,0,0],
+    [5153,-1.378643,9.753757,0,0,-0.887975,-0.459891,0.915986,-1.906805,0.11,9.507072,-0.92964,0,-0.4342],
+    [5154,-1.379564,9.753579,-0.110462,-0.021284,-0.944755,-0.327778,0.916755,-1.782928,0.11,9.456899,9.187522,0,-3.546938]
+]
+
+/** @param {boolean} exchange */
+function landingFrames(exchange) {
+  const s = samples().live
+  const p = s.players.find(q=>q.id===(exchange ? 'VGR-mor' : 'VGR-kes'))
+  if (!p) throw Error('missing passer')
+  s.players = [p]
+  s.events = []
+  s.lastTouch = null
+  const touches = exchange ? [
+    [5153,0,-1.890753,9.514569,-1.791088,.11,9.561119],
+    [5154,.17361909,-1.909471,9.505826,-2.012175,.11,9.545221]
+  ] : [
+    [5227,0,6.205321,6.359434,6.308446,.11,6.321157],
+    [5238,.34140548,5.863474,6.097161,5.951442,.064996,6.145496]
+  ]
+  return (exchange ? exchangeApproach : loftApproach).map(row=>{
+    const [tick,x,z,vx,vz,fx,fz,stride,bx,by,bz,dx,dy,dz] = row
+    Object.assign(p,{pos:{x,z},vel:{x:vx,z:vz},facing:{x:fx,z:fz},stride,balance:1})
+    s.tick = tick
+    s.ball.pos = {x:bx,y:by,z:bz}
+    s.ball.vel = {x:dx,y:dy,z:dz}
+    s.possession = tick<touches[1][0] ? 1 : null
+    for (const [at,t,hx,hz,cx,cy,cz] of touches) if (tick===at) {
+      const first = tick===touches[0][0]
+      s.lastTouch = {tick,t,playerId:p.id,team:p.team,deliberate:true,save:false,
+        kind:first?'dribble':exchange?'pass':'loft',foot:first && exchange?'R':'L',
+        pos:{x:hx,y:.11,z:hz},contactPoint:{x:cx,y:cy,z:cz}}
+      s.events.push({...s.lastTouch,id:'kick'+tick,type:'kick'})
+    }
+    return structuredClone(s)
+  })
+}
+
+test('same-foot loft lands the airborne support within one step and keeps the instep tangent', async () => {
+  const {bootGeometry} = await import('../sim-qa/boot-contacts.mjs')
+  const {soleProbe} = await import('../sim-qa/stance.mjs')
+  const frames = landingFrames(false)
+  for (const hz of [60,120,30]) for (const phase of hz===30?[0,1]:[0]) {
+    const m = modelFor(frames[0].players[0])
+    const support = surfaces(m.root).map(/** @param {THREE.SkinnedMesh} mesh */ mesh=>{
+      const boot = bootGeometry(mesh,'right')
+      return {boot,probe:soleProbe(mesh,boot)}
+    })
+    let previous = 0
+    for (const s of frames) {
+      if (hz===30 && s.tick%2!==phase) continue
+      const prior = m.joints.rightFoot.getWorldPosition(vector())
+      const h = s.lastTouch?.tick===s.tick ? s.lastTouch : null
+      m.draw(s,hz,{tickFraction:h?.t},s.players[0])
+      if (h?.kind==='loft') for (const mesh of surfaces(m.root)) {
+        close(bootDistance(mesh,'left',h.pos),.11,.01)
+        assert.ok(h.contactPoint && bootDistance(mesh,'left',h.contactPoint)<.01)
+      }
+      if (h) m.draw(s,hz,{tickFraction:1},s.players[0])
+      if (s.tick>=5238) {
+        const foot = m.joints.rightFoot.getWorldPosition(vector())
+        const step = foot.distanceTo(prior)
+        assert.ok(step<(previous>=5238 ? 1e-6 : .16*(s.tick-previous)),
+          JSON.stringify({hz,phase,tick:s.tick,step}))
+        for (const {boot,probe} of support) {
+          boot.draw()
+          const {heel,fore} = probe()
+          assert.ok(Math.max(heel.minMm,fore.minMm)<1)
+          assert.ok(boot.distanceTo(s.ball.pos)>.11)
+        }
+      }
+      previous = s.tick
+    }
+    m.dispose()
+  }
+})
+
+test('an opposite-foot exchange retains its own landing across a skipped dribble', () => {
+  const frames = landingFrames(true)
+  const m = modelFor(frames[0].players[0])
+  for (const s of frames) if (s.tick%2===0) {
+    const before = m.joints.rightFoot.getWorldPosition(vector())
+    m.draw(s,30,{tickFraction:1},s.players[0])
+    if (s.tick===5154) {
+      const after = m.joints.rightFoot.getWorldPosition(vector())
+      // A new anchor behind the dribbling foot reverses the landing.
+      // Compare with the original exchange across these two samples.
+      assert.ok(after.x>before.x && after.distanceTo(before)<.06)
+    }
+  }
+  m.dispose()
+})
+
 function skinGap(mesh, part, point) {
   const v = vector()
   const { position, skinIndex } = mesh.geometry.attributes

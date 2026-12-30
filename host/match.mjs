@@ -220,9 +220,15 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
     },
     message(side, msg) {
       check(!paused && !stopped, 'NOT_PLAYING', 'Wait for play to resume.')
-      const { phase, period } = state
+      const { phase, period, restart } = state
       const score = state.score.slice()
+      // Substitution can remove or reassign the taker in place. Check the
+      // outgoing identity first, then discard only unconsumed controls on success.
+      const replacingTaker = msg.type === 'tactics' && msg.inId && msg.outId &&
+        (phase === 'restart' || phase === 'kickoff') && restart?.team === side &&
+        restart.preparedTick != null && !restart.released && restart.takerId === msg.outId
       const result = simulation.message(state, side, msg)
+      if (replacingTaker && result?.ok === true) clear(side)
       publish(phase, period, score, false)
       return result
     },

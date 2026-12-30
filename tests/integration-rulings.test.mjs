@@ -35,6 +35,8 @@ function paired(t,s) {
         if (accepted) replay.recordEvent(msg.event)
       } else {
         assert.ok(accepted)
+        view.ack = msg.ack
+        if (msg.type==='snapshot') view.inputSeq = msg.inputSeq
         view.state = msg.type==='snapshot' ? msg.state : {...view.state,...msg.patch,tick:msg.tick}
         replay.record(view.state)
       }
@@ -1275,4 +1277,61 @@ for (const team of [0,1]) for (const kind of ['corner','throw','direct']) {
       }
     })
   }
+}
+
+for (const team of [0,1]) for (const change of ['departed','same tick','rejected','unrelated']) {
+  test('seat '+team+' queued corner release after substitution — '+change,t=>{
+    const s=create({clubs:['CBA','VGR'],matchId:'queued-corner',seed:42})
+    const sign=s.attack[team],other=1-team
+    const taker=team?'VGR-ves':'CBA-ban'
+    const reserve=team?'VGR-cor':'CBA-nor'
+    const replaced=change==='departed'||change==='same tick'
+    effectiveKeeper(s,team).red=true
+    effectiveKeeper(s,team).pos=xy(-51*sign)
+    s.phase='restart'
+    s.lifecycle.started=true
+    s.restart={kind:'corner',team,pos:xy(52*sign,34),takerId:taker}
+    const {host,views,advance}=paired(t,s)
+    const pass=(seq,edge)=>host.input(team,command(s,team,{
+      action:'pass',edge,seq,aim:xy(-sign*.5,-1),held:edge==='release'?.25:.05}))
+    advance(3)
+    pass(4,'press')
+    advance(6)
+    assert.equal(s.restart.charge.action,'pass')
+    pass(7,'release')
+    host.input(other,command(s,other,{move:xy(0,.5)}))
+    const outId=change==='unrelated'?(team?'VGR-ven':'CBA-orl'):taker
+    const result=host.message(team,{type:'tactics',v:1,matchId:s.matchId,seq:1,
+      outId,inId:change==='rejected'?outId:reserve})
+    assert.equal(result.ok,change!=='rejected')
+    const current=s.restart.takerId
+    assert.equal(current!==taker,replaced)
+    assert.equal(!!s.restart.charge,!replaced)
+    host.restore(team)
+    assert.equal(views[team].ack,4)
+    assert.equal(views[team].inputSeq,7)
+    if (replaced) {
+      if (change==='departed') {
+        advance(9)
+        assert.equal(s.phase,'restart')
+        assert.ok(!s.restart.charge)
+        assert.equal(views[team].ack,4)
+      }
+      pass(10,'press')
+      advance(s.tick+1)
+      assert.equal(s.phase,'restart')
+      assert.equal(s.restart.charge.action,'pass')
+      pass(11,'release')
+    }
+    const delivery=s.tick+1
+    advance(delivery)
+    assert.equal(s.phase,'live')
+    for (const seat of [0,1]) host.restore(seat)
+    assert.equal(views[team].ack,replaced?11:7)
+    assert.equal(views[other].ack,7)
+    for (const {events} of views) {
+      assert.deepEqual(events.filter(e=>e.type==='restart' && e.reason==='taken')
+        .map(e=>[e.tick,e.playerId]),[[delivery,current]])
+    }
+  })
 }

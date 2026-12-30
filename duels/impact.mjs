@@ -65,7 +65,7 @@ function apply(s, ctx, { p, hit }) {
 
 // Exchange opposing normal momentum once. A boot can trip a runner without
 // coupling both bodies as rigidly as shoulder-to-shoulder contact.
-function collide({ a, b, normal, kind, mutualShoulder, bodies, t }) {
+function collide({ a, b, normal, kind, bodies, t }) {
   const v = a.p.vel, w = b.p.vel
   const vn = dot(v, normal), wn = dot(w, normal)
   const closing = Math.max(0, vn - wn)
@@ -91,12 +91,8 @@ function collide({ a, b, normal, kind, mutualShoulder, bodies, t }) {
   // The trip load affects footing only. It adds no translational energy.
   const trip = leg ? (kind === 'slide' ? 0.22 : 0.08) + 0.05*closing : 0
   if (closing < pressureSpeed && !leg) return
-  // When both players commit a shoulder into this pair, both are braced.
-  // The order of their reports must not decide who takes the unbraced load.
-  const initiatingLoad = kind ? 0.11 : 0.12
-  const receivingLoad = kind && !mutualShoulder ? 0.22 : initiatingLoad
-  reaction(a, { x: -normal.x, z: -normal.z }, recoil * initiatingLoad, t)
-  reaction(b, normal, push * receivingLoad + trip, t)
+  reaction(a, { x: -normal.x, z: -normal.z }, recoil * (kind ? 0.11 : 0.12), t)
+  reaction(b, normal, push * (kind ? 0.22 : 0.12) + trip, t)
 }
 
 // Resolve penetration independently of impact. Extra passes in a crowd
@@ -160,9 +156,7 @@ export function resolveImpacts(s, ctx, players, challenges) {
         (c.p === a && c.victim === b) || (c.p === b && c.victim === a))
       if (contact) {
         const { p, victim, normal, evidence } = contact
-        const mutualShoulder = evidence.kind === 'shoulder' && challenges.some(c =>
-          c.p === victim && c.victim === p && c.evidence.kind === 'shoulder')
-        pairs.push({ a: side(p), b: side(victim), normal, kind: evidence.kind, mutualShoulder, bodies, t: evidence.t })
+        pairs.push({ a: side(p), b: side(victim), normal, kind: evidence.kind, bodies, t: evidence.t })
       } else if (bodies) {
         const dx = (b.vel.x - a.vel.x)*ctx.dt, dz = (b.vel.z - a.vel.z)*ctx.dt
         const t = Math.min(1, entry(x-dx, 0, z-dz, dx, 0, dz, diameter))

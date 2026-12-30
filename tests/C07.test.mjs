@@ -1403,3 +1403,14 @@ for (const [home, away, seed, forward] of /** @type {const} */ ([
     assert.ok(attacks >= 2 && combination)
     assert.ok(s.stats[1].shotsOnTarget > 0)
   })
+
+test('offline kickoff still accepts a second human pass at tick 1112', matchIntegration, async () => {
+  const { createPractice } = await import('../integration/practice.mjs')
+  const drill = createPractice({ mode: 'offline' })
+  const s = drill.getState()
+  for (let tick = 1; tick <= 1112; tick++) {
+    drill.step(tick <= 193 ? shortPass(tick, s.matchId) : shortPass(tick, s.matchId, 1100, 1112))
+    if (tick === 193) assert.equal(s.lastTouch.kind, 'pass')
+  }
+  assert.deepEqual([s.lastTouch.kind, s.lastTouch.tick], ['pass', 1112])
+})

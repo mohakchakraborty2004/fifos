@@ -609,31 +609,34 @@ for (const kind of ['direct', 'indirect']) for (const team of [0, 1]) {
 
 // Model the two placements in a single C12 substitution snapshot. Include
 // a 1.5 m swap that cannot be detected by the per-player distance cut.
-function restartSwap(kind, team, { short = false, pending = false } = {}) {
+function restartSwap(kind, team, { short = false, pending = false, own = false } = {}) {
   const { live } = samples()
   const sign = live.attack[team]
-  const defence = 1 - team
+  const side = own ? team : 1 - team
+  const end = -live.attack[side]
   const mark = { corner: [52.5, 34], throw: [38, 34], goalKick: [-47, 0], kickoff: [0, 0],
     drop: [20, 0], direct: [35, 0], indirect: [35, 0], penalty: [41.5, 0] }
   const [x, z] = mark[kind]
   const before = { ...live, tick: 1, phase: kind === 'kickoff' ? 'kickoff' : 'restart',
     restart: { kind, team, pos: { x: x * sign, z } } }
-  const [dismissed, standIn] = before.players.filter(p => p.team === defence)
+  const [dismissed, standIn] = before.players.filter(p => p.team === side)
   dismissed.red = true
-  standIn.pos = { x: 51 * sign, z: short ? 3 * sign : 0 }
-  const outgoing = local(before, defence)
-  outgoing.pos = short ? { x: 51 * sign, z: 4.5 * sign } : { x: 4 * sign, z: -9 * sign }
+  standIn.pos = { x: 51 * end, z: short ? 3 * end : 0 }
+  const outgoing = own ? before.players.find(p => p.id === before.nextSelected[side]) : local(before, side)
+  outgoing.pos = short ? { x: 51 * end, z: 4.5 * end } :
+    own ? { x: 39 * sign, z: 7 } : { x: 4 * sign, z: -9 * sign }
+  if (own && !pending) before.restart.takerId = before.selected[side]
   if (pending) before.phase = 'stoppage'
   else prepareRestart(before, { dt: 1 / 60, commands: {}, emit() {} })
   before.tick = 6
   const after = advance(before)
-  const reserve = local(after, defence)
-  reserve.id = team ? 'CBA-nor' : 'VGR-cor'
+  const reserve = after.players.find(p => p.id === outgoing.id)
+  reserve.id = side ? 'VGR-cor' : 'CBA-nor'
   reserve.position = 'GK'
   reserve.pos = { ...standIn.pos }
   after.players.find(p => p.id === standIn.id).pos = { ...outgoing.pos }
-  after.selected[defence] = after.nextSelected[defence]
-  after.nextSelected[defence] = standIn.id
+  if (!own) after.selected[side] = after.nextSelected[side]
+  after.nextSelected[side] = standIn.id
   return { before, after, standIn, reserve }
 }
 
@@ -788,6 +791,126 @@ for (const phase of ['goal', 'kickoff']) {
     }
   })
 }
+
+function checkReassignment(before, after, ids) {
+  const find = (s, id) => s.players.find(p => p.id === id)
+  const runner = after.players.find(p => p.team === after.restart.team && p.position === 'MF' &&
+    !ids.includes(p.id) && !after.selected.includes(p.id))
+  runner.pos.x += 0.4
+  const swap = published(encodeSnapshot(after, before, 4, epoch + 150), 2)
+  for (const seat of [0, 1]) {
+    let now = 100
+    const client = createSync({ seat, send: assert.fail, now: () => now })
+    assert.ok(client.receive(published(encodeSnapshot(before, null, 3, epoch + now), 1)))
+    now = 150
+    assert.ok(client.receive(swap))
+    assert.equal(client.receive(swap), false)
+    for (const ms of [150, 175, 199]) {
+      const timing = {}
+      const shown = client.sample(ms, timing)
+      assert.deepEqual(shown.restart, after.restart)
+      assert.deepEqual(shown.selected, after.selected)
+      assert.deepEqual(shown.nextSelected, after.nextSelected)
+      const taker = after.restart.takerId
+      if (taker && taker !== before.restart.takerId) {
+        const { x, z } = find(after, taker).pos
+        const atBall = shown.players.filter(p => !p.red && p.pos.x === x && p.pos.z === z)
+        assert.deepEqual(atBall.map(p => p.id), [taker])
+        assert.equal(find(shown, before.restart.takerId), undefined)
+      }
+      for (const id of ids) {
+        assert.deepEqual(find(shown, id), find(after, id))
+        assert.equal(timing.playerTicks[id], after.tick)
+      }
+      if (ms === 175) {
+        assert.equal(timing.ballTick, 7.5)
+        assert.equal(timing.playerTicks[runner.id], 7.5)
+        assert.ok(Math.abs(find(shown, runner.id).pos.x - runner.pos.x + 0.2) < 1e-8)
+      }
+    }
+    assert.ok(client.receive({ v: 1, type: 'welcome', seat, room: { matchId: after.matchId } }))
+    assert.equal(client.sample(), null)
+    assert.ok(client.receive(published(encodeSnapshot(after, null, 4, epoch + now), 3)))
+    assert.equal(client.receive(swap), false)
+    assert.deepEqual(client.sample().players, JSON.parse(JSON.stringify(after.players)))
+    client.dispose()
+  }
+}
+
+for (const kind of ['corner', 'throw', 'goalKick', 'drop', 'direct', 'indirect', 'penalty']) {
+  test(`own ${kind} keeper placement leaves the taker, wall and unrelated tracks intact`, () => {
+    for (const team of [0, 1]) for (const pending of [true, false]) for (const short of [true, false]) {
+      const { before, after, standIn, reserve } = restartSwap(kind, team, { own: true, pending, short })
+      if (pending && short) {
+        // Waiting reserve enters between publications, before first preparation.
+        const index = before.players.findIndex(p => p.id === before.nextSelected[team])
+        const [out] = before.players.splice(index, 1)
+        before.nextSelected[team] = standIn.id
+        before.personnel = [{ waiting: [], injuries: [] }, { waiting: [], injuries: [] }]
+        after.personnel = structuredClone(before.personnel)
+        before.personnel[team].waiting.push({ index, player: { ...reserve, pos: out.pos },
+          outId: out.id, attack: before.attack[team], elapsed: 60 })
+      } else if (!pending && kind !== 'drop') {
+        before.restart.charge = after.restart.charge = { action: 'pass', held: 0.25 }
+      }
+      checkReassignment(before, after, [standIn.id, reserve.id])
+    }
+  })
+}
+
+test('a departed charged taker hands off a prepared corner to a nearby or distant teammate', () => {
+  for (const team of [0, 1]) for (const distance of [1, 12]) {
+    const { live } = samples()
+    const sign = live.attack[team]
+    const before = { ...live, tick: 6, phase: 'restart', restart: { kind: 'corner', team,
+      takerId: live.selected[team], pos: { x: 52.5 * sign, z: 34 } } }
+    const ctx = { dt: 1 / 60, commands: {}, emit() {} }
+    prepareRestart(before, ctx)
+    before.restart.charge = { action: 'pass', held: 0.25 }
+    const next = before.players.find(p => p.id === before.nextSelected[team])
+    next.pos = { x: (52 - distance) * sign, z: 33 }
+    const after = advance(before)
+    after.players = after.players.filter(p => p.id !== before.restart.takerId)
+    delete after.restart.takerId
+    prepareRestart(after, ctx)
+    after.nextSelected[team] = after.players.find(p => p.team === team && p.position === 'MF').id
+    assert.equal(after.restart.takerId, next.id)
+    assert.equal(after.restart.preparedTick, before.restart.preparedTick)
+    assert.equal(after.restart.charge, undefined)
+    checkReassignment(before, after, [next.id])
+  }
+})
+
+test('a quick release between publications shows the new lineup and one confirmed delivery', () => {
+  for (const team of [0, 1]) for (const seat of [0, 1]) {
+    const { before, after, standIn, reserve } = restartSwap('corner', team, { own: true, short: true })
+    const playerId = before.restart.takerId
+    const kick = { id: before.matchId + ':kick', type: 'kick', tick: 7, playerId, team }
+    after.phase = 'live'
+    after.restart = null
+    after.ball.pos.z -= 0.6
+    after.ball.vel.z = -12
+    after.events.push(kick)
+    after.lastTouch = { playerId, team, tick: 7, kind: 'pass', t: 0.5,
+      pos: { ...before.ball.pos }, deliberate: true, save: false }
+    let now = 100
+    const client = createSync({ seat, send: assert.fail, now: () => now })
+    assert.ok(client.receive(encodeSnapshot(before, null, 3, epoch + now)))
+    assert.ok(client.receive(event(kick)))
+    now = 150
+    assert.ok(client.receive(encodeSnapshot(after, before, 4, epoch + now)))
+    assert.equal(client.receive(event(kick)), false)
+    const timing = {}
+    const shown = client.sample(now, timing)
+    assert.deepEqual(shown.ball, after.ball)
+    assert.deepEqual(shown.events, [kick])
+    assert.equal(timing.ballTick, after.tick)
+    for (const id of [standIn.id, reserve.id]) {
+      assert.deepEqual(shown.players.find(p => p.id === id).pos, after.players.find(p => p.id === id).pos)
+    }
+    client.dispose()
+  }
+})
 
 test('a released throw, drop or live ball stays in flight through a keeper change', () => {
   for (const kind of ['throw', 'drop', 'live']) {

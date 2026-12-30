@@ -180,6 +180,154 @@ for (const team of [0,1]) for (const [action,when,x] of [
   }
 })
 
+async function deflectedShot(t,team,{x=51.5,z=.3,keeperX,offside=false,soft=false}={}) {
+  const {s,teams} = (await matchFactory(42))()
+  const sign=s.attack[team], other=1-team
+  const shooter=teams[team].find(p=>p.position==='FW')
+  const marker=teams[other].find(p=>p.position==='DF')
+  s.selected[team]=shooter.id
+  s.selected[other]=marker.id
+  s.nextSelected=[...s.selected]
+  place(shooter,35*sign,0)
+  place(marker,x*sign,z)
+  if (keeperX) place(teams[other][0],keeperX*sign,0)
+  if (offside) place(teams[team][6],52.25*sign,-1.3)
+  launch(s,xyz(35.62*sign,.11))
+  const {host,views,advance}=paired(t,s,(_,msg)=>{
+    assert.equal(Object.hasOwn((msg.state ?? msg.patch)?.discipline ?? {},'flight'),false)
+  })
+  host.input(team,command(s,team,{action:soft ? 'shot' : 'power',edge:'release',held:soft ? .1 : .7,aim:xy(sign)}))
+  advance(1)
+  const strike={tick:s.lastTouch.tick,t:s.lastTouch.t}
+  function challenge(gap) {
+    assert.equal(s.selected[other],marker.id)
+    marker.facing=xy(0,1)
+    place(teams[team][7],marker.pos.x,marker.pos.z+gap).facing=xy(0,1)
+    return command(s,other,{action:'slide',edge:'press',aim:xy(0,1)})
+  }
+  return {s,other,marker,host,views,advance,strike,challenge}
+}
+
+for (const team of [0,1]) for (const [scenario,gap] of [
+  ['block',.65], ['parry then block',.65], ['next tick',.65],
+  ['before crossing',1.38], ['after crossing',1.42]
+]) test('seat '+team+' resolves a slide after a deflection — '+scenario,async t=>{
+  const parry=scenario==='parry then block', late=scenario==='after crossing'
+  const setup=parry ? {keeperX:52,x:team ? 50.7 : 51,z:team ? -.5 : -.35} : {}
+  const {s,other,marker,host,views,advance,strike,challenge}=await deflectedShot(t,team,setup)
+  const blockTick=parry ? 35+2*team : 33
+  const end=parry ? 85+team : 42-3*team
+  const foulTick=scenario==='next tick' ? blockTick+1 : end
+  if (parry) {
+    advance(34-team)
+    assert.equal(s.lastTouch.kind,'parry')
+    assert.equal(s.lifecycle.shotTeam,null)
+    assert.deepEqual(s.discipline.flight,strike)
+    for (const seat of [0,1]) host.restore(seat)
+  }
+  advance(blockTick)
+  assert.deepEqual([s.lastTouch.tick,s.lastTouch.kind,s.lastTouch.playerId,s.lastTouch.deliberate],
+    [blockTick,'block',marker.id,false])
+  const block=JSON.parse(JSON.stringify(s.lastTouch))
+  for (const seat of [0,1]) {
+    host.restore(seat)
+    assert.deepEqual(views[seat].client.sample().lastTouch,block)
+  }
+  advance(foulTick-1)
+  assert.equal(s.possession,null)
+  const slide=challenge(gap)
+
+  // The host's JSON checkpoint retains the shot time behind the last touch.
+  // Neither client's snapshots or deltas should include it.
+  const resumed=JSON.parse(JSON.stringify(s)), clean=structuredClone(s)
+  const flight=resumed.discipline.flight
+  host.input(other,slide)
+  while (s.tick<end) {
+    const input=s.tick+1===foulTick ? slide : null
+    step(resumed,team ? [input,null] : [null,input],[true,true])
+    step(clean,[null,null],[true,true])
+    advance(s.tick+1)
+    assert.deepEqual(s.ball,clean.ball)
+  }
+  assert.equal(clean.phase,'goal')
+  assert.equal(s.phase,'goal')
+  assert.deepEqual(flight,strike)
+  assert.equal(s.discipline.flight,undefined)
+  assert.deepEqual(resumed.ball,s.ball)
+  const hit=s.events.find(e=>e.type==='tackle')
+  assert.deepEqual([hit.tick,hit.playerId,hit.outcome],[foulTick,marker.id,'playerFirst'])
+  if (gap>1) assert.equal(hit.t>.5,late)
+  for (const seat of [0,1]) host.restore(seat)
+  const states=[s,resumed]
+  for (const {client,replay,events} of views) {
+    states.push(client.sample())
+    assert.deepEqual(events.filter(e=>e.type==='card').map(e=>[e.playerId,e.color]),late ? [] : [[marker.id,'yellow']])
+    assert.equal(events.filter(e=>e.type==='whistle').length,0)
+    const goals=events.filter(e=>e.type==='goal')
+    assert.deepEqual(goals.map(e=>e.tick),[end])
+    assert.ok(!Object.hasOwn(goals[0],'playerId'))
+    const frames=[replay.sample(0)]
+    const result=replay.sample(1000,frame=>frames.push(frame))
+    assert.deepEqual(frames.find(frame=>frame.tick===blockTick).lastTouch,block)
+    assert.ok(frames.every(frame=>!Object.hasOwn(frame.discipline ?? {},'flight')))
+    states.push(result)
+  }
+  for (const state of states) {
+    const attack=state.stats[team], defense=state.stats[other]
+    assert.deepEqual([state.restart.kind,state.restart.team],['kickoff',other])
+    assert.deepEqual(state.score,clean.score)
+    assert.deepEqual([attack.goals,attack.shots,attack.shotsOnTarget],[1,1,1])
+    assert.deepEqual([defense.saves,defense.fouls,defense.yellowCards],[Number(parry),Number(!late),Number(!late)])
+    assert.deepEqual(state.personnel[other].cautions.map(c=>c.playerId),late ? [] : [marker.id])
+    assert.deepEqual(JSON.parse(JSON.stringify(state.lastTouch)),block)
+  }
+})
+
+for (const team of [0,1]) for (const [scenario,setup,tick,kind] of [
+  ['deliberate play',{z:.37},49-4*team,'dribble'],
+  ['caught',{keeperX:51.5,x:38,z:5,soft:true},52-team,'catch'],
+  ['parried away',{keeperX:51.5,x:38,z:5},34,'parry'],
+  ['wide',{z:team ? .23 : .26},40,'block'],
+  ['offside first',{offside:true},38-team,'block'],
+  ['foul first',{offside:true},38-team,'block']
+]) test('seat '+team+' keeps the correct ruling after a shot — '+scenario,async t=>{
+  const {s,other,host,views,advance,challenge}=await deflectedShot(t,team,setup)
+  const caught=kind==='catch', earlyOffside=scenario==='offside first'
+  advance(caught ? tick : tick-1)
+  assert.equal(s.lastTouch.kind,kind)
+  if (caught) {
+    assert.equal(s.ball.heldBy,s.lastTouch.playerId)
+    assert.equal(s.discipline.flight,undefined)
+    advance(tick+1)
+  } else {
+    assert.equal(s.possession,null)
+    if (kind==='dribble') {
+      assert.equal(s.lastTouch.deliberate,true)
+      assert.equal(s.discipline.flight,undefined)
+    }
+    const clean=scenario==='wide' ? structuredClone(s) : null
+    host.input(other,challenge(earlyOffside ? 1.45 : .65))
+    advance(tick)
+    if (setup.offside) {
+      const slide=s.events.find(e=>e.type==='tackle')
+      assert.equal(s.lastTouch.tick,tick)
+      assert.equal(s.lastTouch.t<slide.t,earlyOffside)
+    }
+    if (clean) {
+      while (clean.phase==='live' && clean.tick<65) step(clean,[null,null],[true,true])
+      assert.deepEqual([clean.restart.kind,clean.tick],['corner',59+2*team])
+    }
+  }
+  assert.equal(s.discipline.flight,undefined)
+  for (const seat of [0,1]) host.restore(seat)
+  for (const state of [s,...views.map(v=>v.client.sample())]) {
+    assert.deepEqual(state.score,[0,0])
+    assert.equal(state.restart?.kind,caught ? undefined : earlyOffside ? 'indirect' : 'penalty')
+    const count=Number(!caught && !earlyOffside)
+    assert.deepEqual([state.stats[other].fouls,state.stats[other].yellowCards],[count,count])
+  }
+})
+
 for (const team of [0,1]) for (const x of [32,38]) for (const [challenge,glance,late,extra] of [
   [19,false,false], [19,false,false,true], [19,true,false], [21,true,false], [21,true,true]
 ]) test('seat '+team+' offside on '+(glance?'glance':'block')+' with slide at x='+x+

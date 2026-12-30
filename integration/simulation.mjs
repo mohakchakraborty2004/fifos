@@ -15,7 +15,7 @@ import { planDuels } from '../duels/index.mjs'
 import { planTouches, updatePossession } from '../dribble/index.mjs'
 import { stepBall } from '../ball/index.mjs'
 import { evaluateOffside } from '../offside/index.mjs'
-import { evaluateFouls, finalizeSanctions } from '../discipline/index.mjs'
+import { advantageExpiry, evaluateFouls, finalizeSanctions } from '../discipline/index.mjs'
 import { decide } from '../referee/index.mjs'
 
 const sides = /** @type {const} */ ([0,1])
@@ -26,6 +26,7 @@ function context(s) {
   return {
     tick:s.tick, dt: DT, clubs, substitute, disciplineEnabled:true, commands: Object.create(null),
     contacts: [], touches: [], evidence: [], path: [], prevBall: {...s.ball.pos},
+    prevPossession: s.possession,
     prevLastTouch: structuredClone(s.lastTouch ?? null),
     rng() {
       n = (Math.imul(n, 1664525) + 1013904223) >>> 0
@@ -121,6 +122,8 @@ function play(s, inputs, connected, carry, ctx) {
     planDuels(s,ctx)
     planTouches(s,ctx)
   }
+  const expiry = advantageExpiry(s,ctx)
+  if (expiry !== undefined) ctx.ballSampleAt = expiry
   stepBall(s,ctx)
   confirmRestart(s,ctx)
   trackPenalty(s,ctx)

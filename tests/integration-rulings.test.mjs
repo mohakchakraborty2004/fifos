@@ -433,6 +433,194 @@ for (const team of [0,1]) for (const change of ['keeper','outfielder','preview']
   })
 }
 
+async function expiringAdvantage() {
+  const match = (await matchFactory(42))()
+  const {s,runner,marker,context,adjudicate} = match
+  s.possession = 0
+  const initial = context()
+  initial.evidence.push({type:'challenge',kind:'slide',playerId:marker.id,victimId:runner.id,
+    pos:xy(-20),t:.4,force:.35,reckless:true,speed:3,ballFirst:false})
+  adjudicate(initial)
+  s.possession = null
+  while (s.tick<119) adjudicate(context())
+  return match
+}
+
+test('simulation QA requests the expiry sample only on the last tick, including 0 and 1',async()=>{
+  for (const fraction of [0,.4,1]) {
+    const {s,context,adjudicate,stepBall} = await expiringAdvantage()
+    const before = context()
+    assert.equal(before.ballSampleAt,undefined)
+    adjudicate(before)
+    // Inject the endpoint after tick 120 so zero is still pending at tick 121.
+    s.advantage.t = fraction
+    launch(s,xyz(0,.11),xyz(3))
+    const ctx = context()
+    assert.equal(ctx.prevPossession,null)
+    assert.equal(ctx.ballSampleAt,fraction)
+    stepBall(s,ctx)
+    assert.equal(ctx.ballSample.t,fraction)
+    assert.equal(ctx.ballSample.heldBy,null)
+    if (fraction===0) {
+      assert.deepEqual(ctx.ballSample.pos,ctx.prevBall)
+      assert.deepEqual(ctx.ballSample.vel,xyz(3))
+    } else if (fraction===1) {
+      assert.deepEqual(ctx.ballSample.pos,s.ball.pos)
+      assert.deepEqual(ctx.ballSample.vel,s.ball.vel)
+    } else {
+      assert.ok(ctx.ballSample.pos.x>0 && ctx.ballSample.pos.x<s.ball.pos.x)
+      assert.ok(ctx.ballSample.vel.x<3 && ctx.ballSample.vel.x>s.ball.vel.x)
+    }
+    adjudicate(ctx)
+    assert.equal(s.restart.kind,'direct')
+    assert.equal(context().ballSampleAt,undefined)
+  }
+})
+
+test('an impact pre-empting a bounce after expiry cannot change the earlier sample',async()=>{
+  let reference
+  for (const at of [null,.41,.44,.45]) {
+    const {s,marker,context,adjudicate,stepBall} = await expiringAdvantage()
+    adjudicate(context())
+    launch(s,xyz(0,.118),xyz(3,-1))
+    const ctx = context()
+    if (at!=null) ctx.contacts.push({id:'late',playerId:marker.id,team:1,kind:'dribble',
+      pos:xyz(0,.11),vel:xyz(),radius:.1,t:at,impulse:xyz(-1,2)})
+    stepBall(s,ctx)
+    if (at==null) {
+      const bounce = ctx.path.find(p=>p.pos.y===.11)
+      assert.ok(bounce.t>.45 && bounce.t<.5)
+      assert.equal(ctx.ballSample.t,.4)
+      assert.ok(ctx.ballSample.pos.y>.11 && ctx.ballSample.vel.y<0)
+      reference = ctx.ballSample
+    } else {
+      assert.equal(ctx.touches[0].t,at)
+      assert.deepEqual(ctx.ballSample,reference)
+    }
+    adjudicate(ctx)
+    assert.equal(s.restart.kind,'direct')
+  }
+})
+
+for (const retained of [false,true]) for (const [x,contact,by=1] of [
+  [.7695,.39],[.77,.4],[.7705,.41],[.78,.6],[.81,null],[.7695,.39,0],[.78,.6,0]
+]) test('advantage expires with '+(retained?'home control':'a loose ball')+
+    (contact==null?' without a trap':' and seat '+by+' trap at '+contact),async t=>{
+  const {s,runner,marker,teams,tick} = await expiringAdvantage()
+  const original = structuredClone(s.advantage.decision.restart)
+  // Let the simulation determine who controls the ball going into tick 121.
+  place(runner,retained?-.9:-20,0)
+  launch(s,xyz(0,.11),xyz(3))
+  s.lastTouch = {team:0,playerId:runner.id,tick:119,t:0,kind:'block',
+    pos:{...s.ball.pos},save:false,deliberate:false}
+  tick()
+  assert.equal(s.possession,retained?0:null)
+  assert.equal(s.advantage.t,.4)
+  const trap = teams[by][1]
+  trap.stride = 0 // same stationary reach on both teams
+  place(trap,x,0).facing = xy(-1)
+  s.selected[by] = trap.id
+  launch(s,xyz(0,.11),xyz(3))
+  const {host,views,advance} = paired(t,s)
+  advance(121)
+  if (contact==null) assert.ok(s.lastTouch.tick<121)
+  else {
+    assert.equal(s.lastTouch.playerId,trap.id)
+    assert.equal(s.lastTouch.kind,'dribble')
+    assert.ok(Math.abs(s.lastTouch.t-contact)<1e-12)
+  }
+  const recall = contact!=null && contact<=.4 ? by===1 : !retained
+  assert.equal(s.phase,recall?'stoppage':'live')
+  assert.equal(s.advantage,null)
+  for (const seat of [0,1]) {
+    host.restore(seat)
+    const {state} = views[seat]
+    assert.deepEqual(state.restart,recall?original:null)
+    assert.equal(state.stats[1].yellowCards,Number(recall))
+    for (const key of ['prevPossession','ballSampleAt','ballSample']) assert.ok(!Object.hasOwn(state,key))
+  }
+
+  // A realised advantage defers the booking until the next stoppage.
+  if (!recall) launch(s,xyz(0,.11,33.99),xyz(0,0,20))
+  advance(123)
+  for (const {state,events} of views) {
+    assert.equal(state.stats[1].fouls,1)
+    assert.equal(state.stats[1].yellowCards,1)
+    assert.deepEqual(events.filter(e=>e.type==='card').map(e=>[e.playerId,e.tick]),
+      [[marker.id,recall?121:122]])
+    assert.deepEqual(events.filter(e=>e.type==='whistle').map(e=>e.restart.kind),
+      [recall?'direct':'throw'])
+  }
+})
+
+// Confirm both collision orders through physics. At the .4 deadline the
+// last two blocks leave relative speeds of ~3.502 and ~3.499 m/s.
+// Using the slope between path endpoints would reverse both decisions.
+for (const trapping of [0,1]) for (const [first,x,z,controls] of [
+  ['dribble',0,.43,true],['block',-.2,.29,false],['block',-.08,.36,true],
+  ['block',-.09,.338,true],['block',-.084,.36,false],['block',-.08,.37,true]
+]) test('advantage at .4 after '+first+' with blocker at '+x+','+z+' and trap by seat '+trapping,async t=>{
+  const dribbleFirst = first==='dribble'
+  const firstTeam = dribbleFirst?trapping:1-trapping
+  const recall = !controls || firstTeam!==0
+  for (const late of [false,true]) await t.test(late?'second touch after expiry':'first touch only',async t=>{
+    const {s,teams,context,adjudicate} = await expiringAdvantage()
+    // A confirmed turnover before expiry must also end retained advantage.
+    if (dribbleFirst && firstTeam===1) s.possession = 0
+    adjudicate(context())
+    const trap = teams[trapping][1], blocker = teams[1-trapping][1]
+    s.selected = teams.map(players=>players[1].id)
+    if (dribbleFirst || late) place(trap,dribbleFirst ? .76 : .78,0).facing = xy(-1)
+    if (!dribbleFirst || late) {
+      place(blocker,x,z).facing = xy(0,-1)
+      blocker.vel = xy(0,-8)
+    }
+    launch(s,xyz(0,.11),xyz(3))
+    const {host,views,advance} = paired(t,s)
+    advance(121)
+    for (const seat of [0,1]) {
+      host.restore(seat)
+      const {state,events} = views[seat]
+      const hits = events.filter(e=>e.tick===121 && ['block','dribble'].includes(e.kind))
+      assert.deepEqual(hits.map(e=>e.kind),late?[first,dribbleFirst?'block':'dribble']:[first])
+      assert.ok(hits[0].t<.4)
+      if (late) assert.ok(hits[1].t>.4)
+      assert.equal(state.phase,recall?'stoppage':'live')
+      assert.equal(state.restart?.kind,recall?'direct':undefined)
+      assert.equal(state.stats[1].fouls,1)
+      assert.equal(state.stats[1].yellowCards,Number(recall))
+    }
+  })
+})
+
+// Sweep two real contacts across the 1e-12 tie tolerance. The trap lands
+// on the deadline and the moving ankle reaches the ball just afterwards.
+for (const [team,z] of [[0,.4069583333890461],[1,.4069565401547455]]) {
+  for (const tied of [true,false]) test('seat '+team+' traps at expiry, block is '+
+    (tied?'simultaneous':'late'),async t=>{
+    const {s,teams,context,adjudicate} = await expiringAdvantage()
+    adjudicate(context())
+    s.selected = teams.map(players=>players[1].id)
+    place(teams[team][1],.77,0).facing = xy(-1)
+    const blocker = place(teams[1-team][1],0,tied?z-2.2e-13:z)
+    blocker.facing = xy(0,-1)
+    blocker.vel = xy(0,-8)
+    launch(s,xyz(0,.11),xyz(3))
+    const {views,advance} = paired(t,s)
+    advance(123)
+    const owner = tied ? 1-team : team
+    for (const {state,events} of views) {
+      const hits = events.filter(e=>e.tick===121 && ['block','dribble'].includes(e.kind))
+      assert.deepEqual(hits.map(e=>e.kind),['dribble','block'])
+      assert.ok(Math.abs(hits[0].t-.4)<1e-12)
+      assert.ok(hits[1].t>hits[0].t)
+      assert.equal(hits[1].t<=.4+1e-12,tied)
+      assert.equal(state.restart?.kind,owner===1?'direct':undefined)
+      assert.equal(state.stats[1].fouls,1)
+    }
+  })
+}
+
 test('a live strike on the last tick of advantage counts only through the foul fraction',async()=>{
   const make = await matchFactory(42)
   // Vary boot phase alone to release before, at and after the same cutoff.

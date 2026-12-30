@@ -2,7 +2,7 @@ import test from 'node:test'
 import { existsSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { restartPosition } from '../pitch/index.mjs'
-import { evaluateFouls, finalizeSanctions, recallForBoundary, recallForGoal, settlePeriodSanctions } from '../discipline/index.mjs'
+import { advantageExpiry, evaluateFouls, finalizeSanctions, recallForBoundary, recallForGoal, settlePeriodSanctions } from '../discipline/index.mjs'
 
 const point = (x, z = 0) => ({ x, z })
 const ball = (x, z = 0) => ({ x, y: 0.11, z })
@@ -1248,6 +1248,237 @@ test('beneficiary goals and an earlier confirmed header preserve the goal and on
   }
 })
 
+test('the sample request is confined to live expiry and includes both tick endpoints', () => {
+  const ctx = { dt: 1 / 60 }
+  for (const t of [0, 0.4, 1]) {
+    const s = match({ possession: 0 })
+    assert.equal(advantageExpiry(s, ctx), undefined)
+    tick(s, [challenge({ t })])
+    assert.equal(advantageExpiry(s, ctx), undefined)
+    s.tick = 121
+    assert.equal(advantageExpiry(s, ctx), t)
+    assert.equal(advantageExpiry({ ...s, phase: 'stoppage' }, ctx), undefined)
+    assert.equal(advantageExpiry({ ...s, restart: s.advantage.decision.restart }, ctx), undefined)
+    s.tick += 2
+    assert.equal(advantageExpiry(s, ctx), undefined)
+  }
+})
+
+test('expiry distinguishes loose, controlled and legacy possession before a late contact', () => {
+  for (const team of [0, 1]) for (const by of [0, 1]) {
+    for (const [snapshot, recall] of [
+      [{}, false], [{ prevPossession: undefined }, false],
+      [{ prevPossession: null }, true], [{ prevPossession: team }, false]
+    ]) {
+      const s = match({ possession: team })
+      tick(s, [challenge({ playerId: team ? 'A' : 'B', victimId: team ? 'B' : 'A', team: 1 - team })])
+      s.tick = 121
+      s.possession = by
+      const ctx = { ...snapshot, dt: 1 / 60, touches: [touch(by ? 'B' : 'A', 'dribble', 0.6)], evidence: [] }
+      const d = evaluateFouls(s, ctx)
+      assert.equal(d?.t, recall ? 0.4 : undefined)
+      assert.equal(s.advantage, null)
+    }
+  }
+})
+
+test('expiry uses only the matching ball sample and the last confirmed touch through the cutoff', () => {
+  for (const team of [0, 1]) for (const by of [team, 1 - team]) {
+    for (const [speed, controlled] of [[3.49994, true], [3.501583, false]]) {
+      const s = match({ possession: team })
+      tick(s, [challenge({ playerId: team ? 'A' : 'B', victimId: team ? 'B' : 'A', team: 1 - team })])
+      s.tick = 121
+      s.possession = 1 - by
+      Object.assign(s.players[by], { stride: 0, balance: 1, recovery: 0 })
+      const first = touch(by ? 'A' : 'B', 'dribble', 0.1, ball(0))
+      const early = { ...touch(by ? 'B' : 'A', 'block', 0.2, ball(0)), deliberate: false }
+      const late = touch(by ? 'H' : 'K', 'catch', 0.6, ball(by ? -49 : 49))
+      s.ball.heldBy = late.playerId
+      s.ball.pos = late.pos
+      s.lastTouch = late
+      const ctx = { dt: 1 / 60, touches: [first, early, late], evidence: [], prevPossession: null,
+        ballSampleAt: 0.4, ballSample: { t: 0.4, pos: ball(0), vel: { x: speed, y: 0, z: 0 }, heldBy: null } }
+      const before = structuredClone([s.players, s.ball, s.lastTouch, ctx.touches, ctx.ballSample])
+      const d = evaluateFouls(s, ctx)
+      assert.equal(d?.t, !controlled ? 0.4 : by === team ? undefined : 0.2)
+      assert.deepEqual([s.players, s.ball, s.lastTouch, ctx.touches, ctx.ballSample], before)
+    }
+  }
+})
+
+test('expiry at tick end uses final possession even when the last touch precedes the deadline', () => {
+  for (const possession of [null, 0, 1]) {
+    const s = match({ possession: 0 })
+    tick(s, [challenge({ t: 1 })])
+    s.tick = 121
+    s.possession = possession
+    const hit = touch(possession === 0 ? 'A' : 'B', 'block', 0.8, ball(0))
+    const ctx = { dt: 1 / 60, prevPossession: 0, evidence: [], touches: [hit],
+      ballSampleAt: 1, ballSample: { t: 1, pos: ball(0), vel: ball(0), heldBy: null } }
+    assert.equal(evaluateFouls(s, ctx)?.t, possession === null ? 1 : possession === 1 ? 0.8 : undefined)
+  }
+})
+
+test('expiry at zero uses the contact at zero and ignores stale or missing samples', () => {
+  for (const t of [0, 0.1, undefined]) {
+    const s = match({ possession: 0 })
+    tick(s, [challenge({ t: 0 })])
+    s.tick = 121
+    Object.assign(s.players[0], { stride: 0, balance: 1, recovery: 0 })
+    const ctx = { dt: 1 / 60, prevPossession: null, evidence: [], touches: [touch('A', 'dribble', 0)],
+      ballSampleAt: 0, ballSample: t === undefined ? undefined : { t, pos: ball(0), vel: ball(0), heldBy: null } }
+    assert.equal(evaluateFouls(s, ctx)?.t, t === 0 ? undefined : 0)
+  }
+})
+
+test('confirmed dribbles before, at and after expiry respect loose and retained possession',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { launch, place, xy, xyz } = await import('../sim-qa/support.mjs')
+    const { planTouches, updatePossession } = await import('../dribble/index.mjs')
+    const make = await matchFactory(42)
+    for (const team of [0, 1]) for (const entering of [null, team]) {
+      for (const by of [team, 1 - team]) for (const [x, time] of [
+        [0.7695, 0.39], [0.77, 0.4], [0.7705, 0.41], [0.78, 0.6], [0.81, null]
+      ]) {
+        const { s, runner, marker, context, adjudicate, stepBall } = make()
+        const players = [runner, marker]
+        const offender = players[1 - team]
+        s.possession = team
+        const first = context()
+        first.evidence.push(challenge({ playerId: offender.id, team: offender.team,
+          victimId: players[team].id, t: 0.4, pos: point(11, 3), reckless: true }))
+        assert.equal(adjudicate(first).type, 'advantage')
+        s.possession = entering
+        while (s.tick < 120) assert.equal(adjudicate(context()), null)
+
+        place(players[by], x, 0).facing = xy(-1)
+        launch(s, xyz(0, 0.11), xyz(3))
+        const ctx = context()
+        ctx.prevPossession = s.possession
+        ctx.ballSampleAt = advantageExpiry(s, ctx)
+        planTouches(s, ctx)
+        stepBall(s, ctx)
+        updatePossession(s, ctx)
+        if (time === null) assert.equal(ctx.touches.length, 0)
+        else {
+          assert.equal(ctx.touches[0].kind, 'dribble')
+          assert.ok(Math.abs(ctx.touches[0].t - time) < 1e-12)
+          assert.equal(s.possession, by)
+        }
+        const d = adjudicate(ctx)
+        const recall = time !== null && time <= 0.4 ? by !== team : entering === null
+        if (recall) {
+          assert.equal(d?.reason, 'advantage recalled', JSON.stringify({ team, entering, by, time }))
+          assert.ok(Math.abs(d.t - (time === 0.39 ? time : 0.4)) < 1e-12)
+          assert.equal(d.offenceTick, 1)
+          assert.deepEqual(s.restart, { kind: 'direct', team, pos: point(11, 3) })
+        } else {
+          assert.equal(d, null)
+          assert.equal(s.phase, 'live')
+        }
+        assert.equal(s.advantage, null)
+        assert.equal(s.stats[offender.team].fouls, 1)
+        assert.equal(offender.yellow, Number(recall))
+        assert.equal(s.events.filter(e => e.type === 'whistle').length, Number(recall))
+        assert.deepEqual(s.score, [0, 0])
+      }
+    }
+  })
+
+test('confirmed control at expiry survives adding or removing a later opposing contact',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { command, launch, place, xy, xyz } = await import('../sim-qa/support.mjs')
+    const { movePlayer } = await import('../movement/index.mjs')
+    const { planTouches, updatePossession } = await import('../dribble/index.mjs')
+    const make = await matchFactory(42)
+    // Both kinds of early contact can leave the ball loose. The second row
+    // separates a dribble at the cutoff from a block just outside tolerance.
+    for (const [x, bx, bz, kind, controlled, speed = 3, vz = -8] of [
+      [0.76, 0, 0.43, 'dribble', true],
+      [0.77, 0, 0.4069583333890461, 'dribble', true],
+      [0.78, -0.20, 0.29, 'block', false],
+      [0.78, -0.08, 0.36, 'block', true],
+      // Instantaneous speeds straddle 3.5 m/s. Segment averages reverse these calls.
+      [0.78, -0.090, 0.338, 'block', true],
+      [0.78, -0.084, 0.360, 'block', false],
+      [0.78, -0.080, 0.370, 'block', true],
+      [0.75 + 25 / 300, 0.22, 0.411, 'dribble', false, 25, -6]
+    ]) for (const by of [0, 1]) for (const entering of [null, 0]) for (const late of [false, true]) {
+      const { s, teams, runner, marker, context, adjudicate, planDuels, stepBall } = make()
+      s.possession = 0
+      const first = context()
+      first.evidence.push(challenge({ playerId: marker.id, victimId: runner.id, pos: point(11, 3), reckless: true }))
+      assert.equal(adjudicate(first).type, 'advantage')
+      s.tick = 120
+      s.possession = entering
+      const players = [teams[0][1], marker]
+      const trap = place(players[by], x, 0)
+      const blocker = place(players[1 - by], bx, bz)
+      trap.facing = xy(-1)
+      blocker.facing = xy(0, -1)
+      blocker.vel = xy(0, vz)
+      launch(s, xyz(0, 0.11), xyz(speed))
+      const ctx = context()
+      ctx.prevPossession = s.possession
+      ctx.ballSampleAt = advantageExpiry(s, ctx)
+      for (const p of [trap, blocker]) {
+        ctx.commands[p.id] = command(s, p.team)
+        movePlayer(p, ctx.commands[p.id], ctx)
+      }
+      planDuels(s, ctx)
+      planTouches(s, ctx)
+      const early = kind === 'dribble' ? trap : blocker
+      if (!late) ctx.contacts = ctx.contacts.filter(c => c.playerId === early.id)
+      stepBall(s, ctx)
+      updatePossession(s, ctx)
+      assert.equal(ctx.ballSample?.t, 0.4)
+      assert.equal(ctx.touches.length, late ? 2 : 1)
+      const [hit, after] = ctx.touches
+      assert.equal(hit.kind, kind)
+      assert.equal(hit.playerId, early.id)
+      assert.ok(hit.t <= 0.4 + 1e-12)
+      if (late) assert.ok(after.t > 0.4 + 1e-12 && after.team !== hit.team)
+      const result = evaluateFouls(s, ctx)
+      const expected = controlled ? (early.team ? Math.min(hit.t, 0.4) : undefined) : 0.4
+      assert.equal(result?.t, expected, JSON.stringify({ x, bx, bz, by, entering, late }))
+      if (expected !== undefined) {
+        assert.deepEqual(result.restart, { kind: 'direct', team: 0, pos: point(11, 3) })
+        assert.deepEqual(colors(result), ['yellow'])
+      }
+    }
+  })
+
+test('a late takeover cannot move the expiry whistle past a crossing or another foul',
+  requires('referee/index.mjs'), async () => {
+    const { decide } = await import('../referee/index.mjs')
+    for (const z of [0, 6]) for (const deadline of [0.4, 0.55]) {
+      const s = match({ possession: 0 })
+      tick(s, [challenge({ reckless: true, t: deadline, pos: point(11, 3) })])
+      s.tick += 120
+      s.possession = 1
+      s.lastTouch = { ...touch('B', 'dribble', 0.6), tick: s.tick }
+      const ctx = { dt: 1 / 60, prevPossession: null, touches: [s.lastTouch],
+        prevLastTouch: touch('B', 'block'), prevBall: ball(52.5, z),
+        path: [{ t: 0, pos: ball(52.5, z) }, { t: 1, pos: ball(52.72, z) }],
+        evidence: [challenge({ t: 0.8, dangerous: true })] }
+      const foul = evaluateFouls(s, ctx)
+      const d = finalizeSanctions(s, decide(s, ctx, null, foul), ctx)
+      if (deadline < 0.5) {
+        assert.equal(d.reason, 'advantage recalled')
+        assert.equal(d.t, deadline)
+        assert.deepEqual(d.restart, { kind: 'direct', team: 0, pos: point(11, 3) })
+      } else {
+        assert.equal(d.t, 0.5)
+        assert.equal(d.team, 0)
+        assert.equal(d.restart.kind, z ? 'corner' : 'kickoff')
+      }
+      assert.deepEqual(d.cards, [{ playerId: 'B', color: 'yellow', reason: 'reckless challenge' }])
+      assert.equal(settlePeriodSanctions(s, null, ctx), null)
+    }
+  })
+
 test('only a shot at or before loose-ball expiry can prevent recall on tick 121',
   requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
     const { matchFactory } = await import('../sim-qa/match.mjs')
@@ -1267,6 +1498,8 @@ test('only a shot at or before loose-ball expiry can prevent recall on tick 121'
       // Each confirmed shot would cross the line after the 0.4 deadline.
       s.ball.pos = ball(52.59)
       const ctx = context()
+      ctx.prevPossession = s.possession
+      ctx.ballSampleAt = advantageExpiry(s, ctx)
       if (t !== null) ctx.contacts.push({ id: 'shot', playerId: runner.id, team: 0, kind: 'shot',
         t, pos: ball(52.4), radius: 0.1, vel: xyz(), impulse: xyz(10) })
       stepBall(s, ctx)

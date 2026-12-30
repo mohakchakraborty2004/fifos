@@ -124,18 +124,13 @@ function play(s, inputs, connected, carry, ctx) {
   updatePossession(s,ctx)
 }
 
-/** A late substitution is completed by stepMatch at the next eligible
- * stoppage. A goal can admit players on both sides before the kickoff.
+/** An interval can admit a late substitute without a ruling or a restart.
  * @param {Parameters<typeof effectiveKeeper>[0]} s
- * @param {ReturnType<typeof decide>} decision
  */
-function waitingKeepers(s,decision) {
-  if (s.phase !== 'live' || !decision) return
-  const restart = decision.type === 'restart' || decision.type === 'card' ? decision.restart : null
-  if (!restart && decision.type !== 'goal') return
+function waitingKeepers(s) {
+  if (s.phase !== 'live') return
   let pending
   for (const team of sides) {
-    if (team === restart?.team) continue
     const waiting = s.personnel?.[team]?.waiting
     if (waiting?.length) {
       pending ??= []
@@ -143,6 +138,22 @@ function waitingKeepers(s,decision) {
     }
   }
   return pending
+}
+
+/** Hand over the role before the next snapshot, even during a goal hold.
+ * @param {Parameters<typeof effectiveKeeper>[0]} s
+ * @param {import('../contracts/index.mjs').Team} team
+ * @param {string|undefined} previous
+ */
+function refreshAfterEntry(s,team,previous) {
+  if (s.restart) {
+    refreshDefendingRestart(s,previous,team)
+  } else if (previous && previous !== effectiveKeeper(s,team)?.id) {
+    // No placement at period end. The next keeper planning pass can be
+    // several seconds away, so retire the former keeper's pose now.
+    const former = s.players.find(p=>p.id===previous)
+    if (former) delete former.keeper
+  }
 }
 
 /** Advance one 60 Hz tick in place. A connected null input defaults to idle.
@@ -180,11 +191,11 @@ export function step(s, inputs = [null,null], connected = [true,true], carry) {
   const foul = evaluateFouls(s,ctx)
   const ruling = decide(s,ctx,offside,foul)
   const decision = finalizeSanctions(s,ruling,ctx)
-  const pending = waitingKeepers(s,decision)
+  const pending = waitingKeepers(s)
   stepMatch(s,decision,ctx)
-  if (pending && s.restart && (s.phase === 'stoppage' || s.phase === 'goal')) {
+  if (pending) {
     for (const {team,waiting,count,keeperId} of pending) {
-      if (waiting.length < count) refreshDefendingRestart(s,keeperId,team)
+      if (waiting.length < count) refreshAfterEntry(s,team,keeperId)
     }
   }
   if (s.period !== period) {
@@ -217,11 +228,10 @@ export function lobbyMessage(room,seat,msg) {
 
 export function message(s,seat,msg) {
   if (msg.type === 'tactics') {
-    const defendingSub = msg.inId && (s.restart?.team === 1-seat || s.restart?.kind === 'kickoff')
-    const previousKeeper = defendingSub ? effectiveKeeper(s,seat)?.id : undefined
+    const previousKeeper = msg.inId ? effectiveKeeper(s,seat)?.id : undefined
     const result = applyTactics(s,seat,msg,context(s))
     // A reconnect can publish the changed squad before the next simulation tick.
-    if (result.ok && defendingSub) refreshDefendingRestart(s,previousKeeper,seat)
+    if (result.ok && msg.inId) refreshAfterEntry(s,seat,previousKeeper)
     return result
   }
   if (msg.type === 'skip' && voteSkip(s,seat)) return endGoalHold(s)

@@ -36,41 +36,40 @@ function continuous(a, b) {
     a.restart?.kind === b.restart?.kind && a.restart?.team === b.restart?.team
 }
 
-// Both teams can move a stand-in when a reserve enters before kickoff.
-/** @param {State} previous @param {State} next */
-function kickoffChanges(previous, next) {
-  const moved = []
-  for (const team of /** @type {const} */ ([0, 1])) {
-    const before = effectiveKeeper(previous, team)?.id
-    const after = effectiveKeeper(next, team)?.id
-    if (before === after) continue
-    if (before) moved.push(before)
-    if (after) moved.push(after)
-  }
-  return moved
-}
-
-// C12 places the ball, taker and wall after the award. The first frame
-// carrying that placement may be several ticks later, including on resync.
-/** @param {State} previous @param {State} next */
-function newlyPlaced(previous, next) {
+// C12 can reassign a keeper or taker without changing the award clock.
+// Keep unrelated motion on its cursor unless the whole setup changed.
+/** @param {State} previous @param {State} next
+ * @returns {{reset?:boolean, players?:string[]}|undefined}
+ */
+function restartPlacements(previous, next) {
   /** @type {Restart|null} */
   const before = previous.restart
   /** @type {Restart|null} */
   const after = next.restart
-  if (!after) return false
-  if (after.preparedTick != null) {
-    if (after.preparedTick !== before?.preparedTick) return true
-    if (after.kind === 'penalty') return after.keeperId !== before.keeperId
-    // A released throw or drop can still be in flight under this restart.
-    if (after.released || (next.phase !== 'restart' && next.phase !== 'kickoff')) return false
-  } else if (next.phase !== 'stoppage') return false
+  if (!after || !before) return
+  if (after.preparedTick != null && after.preparedTick !== before.preparedTick) return { reset: true }
+  if (after.kind === 'penalty' && after.keeperId !== before.keeperId) return { reset: true }
+  if (before.released) return
+  const goal = next.phase === 'goal' && after.kind === 'kickoff'
+  if (!goal && next.phase !== 'stoppage' && next.phase !== 'restart' && next.phase !== 'kickoff') return
 
-  // A reserve can displace the stand-in either at the whistle or after
-  // preparation, without a new restart or a change to the taker's charge.
-  if (after.kind === 'kickoff') return kickoffChanges(previous, next).length > 0
-  const defending = after.team === 0 ? 1 : 0
-  return effectiveKeeper(previous, defending)?.id !== effectiveKeeper(next, defending)?.id
+  // Preserve the full placement cut for the defence and both kickoff sides.
+  // A goal or quick throw can still have a moving ball at the lineup change.
+  const setPiece = !goal && !after.released && (after.preparedTick != null || next.phase === 'stoppage')
+  const players = []
+  for (const team of /** @type {const} */ ([0, 1])) {
+    const old = effectiveKeeper(previous, team)?.id
+    const current = effectiveKeeper(next, team)?.id
+    if (old === current) continue
+    if (setPiece && (team !== after.team || after.kind === 'kickoff')) return { reset: true }
+    if (old) players.push(old)
+    if (current) players.push(current)
+  }
+  if (after.preparedTick != null && after.takerId !== before.takerId) {
+    if (before.takerId) players.push(before.takerId)
+    if (after.takerId) players.push(after.takerId)
+  }
+  if (players.length) return { players }
 }
 
 /**
@@ -243,14 +242,10 @@ export function createSync({
     const time = now()
     const samePlay = continuous(latest, state)
     if (!samePlay) clearPrediction()
-    let placements
+    const placements = latest && samePlay ? restartPlacements(latest, state) : undefined
     // Equal timestamps cannot form an interpolation interval.
     if (!latest || !samePlay || sameTick || tick - latest.tick > 15 ||
-        newlyPlaced(latest, state)) buffer = createBuffer()
-    else if (state.phase === 'goal' && state.restart?.kind === 'kickoff') {
-      // The scoring ball is still moving. Cut only the reassigned players.
-      placements = kickoffChanges(latest, state)
-    }
+        placements?.reset) buffer = createBuffer()
     matchId = id
     missingBase = false
     tickFloor = tick
@@ -259,7 +254,7 @@ export function createSync({
     lastSeq = Math.max(lastSeq, ack)
     events.confirm(tick, state.events !== latest?.events ? state.events : undefined)
     latest = state
-    buffer.push(state, msg.serverTime, time, seat, placements)
+    buffer.push(state, msg.serverTime, time, seat, placements?.players)
     reconcile(state, time)
     return true
   }

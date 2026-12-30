@@ -1039,6 +1039,55 @@ function flightTick(s, extended, ruling = null) {
 
 const caught = { type: 'play', team: 0, reason: 'caught', penaltyComplete: true }
 
+for (const [mode, remaining] of /** @type {const} */ ([
+  ['the period is already extended', 1], ['the period expires this tick', 2], ['play continues', 3]
+])) {
+  test(`penalty rebound attempt cutoff when ${mode}`, () => {
+    const ends = remaining <= 2
+    const cutoff = 0.75
+    for (const team of /** @type {const} */ ([0, 1])) for (const kind of ['tackle', 'slide']) {
+      // An event-only miss, then player-first contact before, at or after completion.
+      for (const playerT of [null, 0.7, cutoff, 0.8]) {
+        const s = penaltyFlight(1, remaining)
+        s.possession = null
+        const defending = team === 0 ? 1 : 0
+        if (!s.lastRestart) throw new Error('Missing penalty')
+        Object.assign(s.lastRestart, { team, takerId: ids[team] + 1, pos: { x: 41.5 * s.attack[team], z: 0 } })
+        flightTick(s, remaining === 1)
+        s.lastRestart.otherTouched = true
+        const tick = ++s.tick
+        const rebound = { tick, team, playerId: ids[team] + 2, kind: 'dribble', t: cutoff,
+          pos: s.ball.pos, deliberate: true, save: false }
+        /** @type {import('../contracts/index.mjs').Context} */
+        const ctx = { ...context(s), tick, clubs: [], rng: () => 0, commands: {}, contacts: [],
+          touches: [rebound], evidence: [], prevBall: s.ball.pos, path: [] }
+        trackPenalty(s, ctx)
+        assert.equal(ctx.penaltyExtended, ends)
+        if (s.penaltyExtended) delete ctx.penaltyExtended // also exercise the state flag alone
+        const attempt = /** @type {const} */ ({ team: defending, playerId: ids[defending] + 1, kind, t: 1 })
+        if (playerT == null) {
+          ctx.emit('tackle', { ...attempt, outcome: 'miss' })
+        } else {
+          ctx.evidence.push({ ...attempt, type: 'challenge', outcome: 'playerFirst', ballFirst: false,
+            victimId: rebound.playerId, t: playerT, playerT, ballT: 1 })
+          ctx.touches.push({ ...rebound, ...attempt })
+          ctx.emit('tackle', attempt)
+        }
+        const decision = decide(s, ctx)
+        assert.deepEqual(decision, { type: 'play', team, reason: 'penaltyPlayed', t: cutoff, penaltyComplete: true })
+        const expected = structuredClone(s.stats[defending])
+        stepMatch(s, decision, ctx)
+        stepMatch(s, decision, ctx)
+        const tackles = Number(!ends || (playerT != null && playerT <= cutoff))
+        assert.deepEqual(s.stats[defending], { ...expected, tackles })
+        assert.equal(s.phase, ends ? 'halftime' : 'live')
+        assert.equal(s.lifecycle.pendingPenalty, null)
+        assert.equal(s.events[0].t, 1)
+      }
+    }
+  })
+}
+
 test('expiry promotes an unresolved penalty advantage once before every period transition', () => {
   for (const period of [1, 2, 3, 4]) for (const prior of [false, true]) {
     const s = nearWhistle(period, prior ? 2 : 1)

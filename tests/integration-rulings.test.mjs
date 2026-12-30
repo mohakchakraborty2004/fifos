@@ -1612,3 +1612,61 @@ for (const team of [0,1]) for (const shootout of [false,true]) {
     })
   })
 }
+
+for (const team of [0,1]) for (const standIn of [false,true]) {
+  test('seat '+team+(standIn?' stand-in':' keeper')+' plays out a ground back-pass with both humans idle',t=>{
+    const s=create({clubs:['CBA','VGR'],matchId:'ground-return',seed:42})
+    Object.assign(s,{phase:'live',tick:301,countdown:0,restart:null,possession:team})
+    s.lifecycle.started=true
+    const sign=s.attack[team]
+    if (standIn) {
+      const dismissed=effectiveKeeper(s,team)
+      dismissed.red=true
+      s.personnel[team].dismissed.push(dismissed.id)
+      effectiveKeeper(s,team).pos={...dismissed.pos}
+    }
+    const keeper=effectiveKeeper(s,team)
+    const z=(standIn ? .4 : .2)*sign
+    const trap=standIn?350:339
+    const passer=s.players.find(p=>p.id===(team?'VGR-rak':'CBA-sul'))
+    s.selected[team]=passer.id
+    passer.pos=xy(-39.5*sign,z)
+    passer.facing=xy(-sign)
+    launch(s,xyz(-40*sign,.11,z))
+    const {host,views,advance}=paired(t,s)
+    host.input(team,command(s,team,{action:'pass',edge:'release',held:standIn ? .2 : .5,assist:.5,aim:xy(-sign)}))
+    advance(trap)
+    assert.equal(s.lastTouch.tick,trap)
+    assert.equal(s.lastTouch.kind,'dribble')
+    assert.equal(s.lastTouch.playerId,keeper.id)
+    assert.equal(s.possession,team)
+    assert.equal(s.stats[team].passes,1)
+    for (const seat of [0,1]) {
+      host.restore(seat)
+      assert.deepEqual(views[seat].state.lastTouch,s.lastTouch)
+    }
+
+    const release=keeper.nextDribbleTick
+    advance(release)
+    assert.equal(s.lastTouch.tick,release)
+    assert.equal(s.lastTouch.playerId,keeper.id)
+    assert.equal(s.lastTouch.kind,'pass')
+    assert.ok(s.ball.vel.x*sign>0)
+    // Continue past the original own goals at ticks 439 (Nal), 491 and 512 (stand-ins).
+    advance(516)
+    for (const {state,events} of views) {
+      assert.equal(state.phase,'live')
+      assert.deepEqual(state.score,[0,0])
+      assert.equal(state.stats[team].passes,2)
+      assert.equal(state.stats[team].saves,0)
+      assert.equal(state.ball.heldBy,null)
+      assert.deepEqual(state.ball,JSON.parse(JSON.stringify(s.ball)))
+      assert.equal(state.lastTouch.team,team)
+      assert.equal(state.lastTouch.kind,'dribble')
+      assert.equal(state.lastTouch.playerId,state.selected[team])
+      assert.notEqual(state.selected[team],keeper.id)
+      assert.deepEqual(events.filter(e=>e.type==='kick' && e.kind==='pass').map(e=>[e.tick,e.playerId]),
+        [[302,passer.id],[release,keeper.id]])
+    }
+  })
+}

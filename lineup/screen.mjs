@@ -125,15 +125,17 @@ export function screen(root) {
       ?.focus({ preventScroll: true })
     const off = starters.find(p => p.id === outId)
     const on = reserves.find(p => p.id === inId)
-    const wrongKeeper = off && on && keeperMismatch(starters, off, on)
+    const wrongKeeper = off && on && keeperMismatch(starters, off, on, model.keeper)
     confirm.disabled = !own || !!reason || !off || !on || wrongKeeper
     confirm.textContent = pre ? 'Swap players' : 'Substitute'
     get('#pair').textContent = off || on
       ? (off?.shortName ?? 'Choose starter') + ' → ' + (on?.shortName ?? 'Choose reserve')
       : 'Select a starter and a reserve'
     const p = on ?? off
+    const keeperHint = model.keeper && model.keeper.position !== 'GK' && on?.position !== 'GK'
+      ? 'This swap would change the stand-in goalkeeper.' : 'Keep one goalkeeper on the pitch.'
     get('#hint').textContent = !own ? 'Opponent squad · View only' : reason ||
-      (wrongKeeper ? 'Keep one goalkeeper on the pitch.' :
+      (wrongKeeper ? keeperHint :
         p ? [p.name, p.role, p.foot + ' foot', 'Pace ' + p.attributes.pace,
           'Pass ' + p.attributes.passing, 'Tackle ' + p.attributes.tackling].join(' · ')
         : pre ? 'Changes before kick-off do not use substitutions.' : 'The bar beneath each player shows stamina.')

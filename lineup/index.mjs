@@ -1,3 +1,4 @@
+import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { canManage, planFor } from './management.mjs'
 import { screen } from './screen.mjs'
 export { applyLineups, applyTactics } from './management.mjs'
@@ -44,6 +45,7 @@ function squad(s, clubs, seat, side) {
 
   return {
     ...planFor(club, saved), starters, reserves, locked, reason, club, teams, seat, side, pre,
+    keeper: pre ? starters[0] : effectiveKeeper(s, side),
     captain: personnel?.captain ?? club.captain, own: side === seat,
     phase: pre ? 'Before kick-off' : phaseLabels[s.phase],
     waiting: waiting.length, counts: pre ? 'Edits reset both ready checks' :
@@ -81,7 +83,7 @@ export function createLineup({ root, send, clubs, seat }) {
     if (!model.reserves.some(p => p.id === inId)) inId = undefined
     // Keep native controls and scrolling stable at 20 Hz.
     const key = JSON.stringify([model.teams, side, model.phase, model.counts, model.reason,
-      model.formation, model.width, model.captain, draft, outId, inId,
+      model.formation, model.width, model.captain, model.keeper?.id, draft, outId, inId,
       model.starters.map(p => [p.id, p.red, p.yellow, p.waiting, Math.round(p.stamina * 100)]),
       model.reserves.map(p => p.id)])
     if (lastDraw !== key) ui.draw(model, draft, outId, inId)

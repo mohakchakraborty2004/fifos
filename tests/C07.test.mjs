@@ -932,3 +932,131 @@ test('either seat can call a forward run in both halves while carrying through i
       t.diagnostic(JSON.stringify({ team, period, seed, runner: forward.id, gain }))
     }
   })
+
+test('one-two needs a confirmed live touch and ends on cancellation, loss or expiry', () => {
+  for (const reset of ['cancel', 'control', 'turnover', 'loose', 'restart', 'sub', 'pass', 'expiry']) {
+    const { s, caller, option, input, support } = runDrill()
+    const neutral = { ...input('hold'), action: 'none' }
+    const tick = s.tick - 1
+    const touch = { tick, kind: 'oneTwo', team: 0, playerId: option.id, deliberate: true }
+    Object.assign(s, { possession: null, lastTouch: touch })
+    const ordinary = support(neutral, { ...s, lastTouch: null })
+    const accidental = { ...s, lastTouch: { ...touch, deliberate: false } }
+    const restart = { ...s, lastRestart: { tick } }
+    assert.deepEqual(plan(accidental, { [caller.id]: neutral }), plan(restart, { [caller.id]: neutral }))
+    assert.deepEqual(support(neutral, restart), ordinary)
+    const run = support(neutral)[option.id]
+    assert.ok(run.sprint && run.move.x > 0.8)
+    assert.notDeepEqual(run, ordinary[option.id])
+    s.tick++
+    Object.assign(s, { possession: 0,
+      lastTouch: { ...touch, kind: 'dribble', playerId: caller.id, tick: s.tick - 1 } })
+    assert.deepEqual(support(neutral)[option.id], run)
+    const received = structuredClone(s)
+    s.tick++
+    if (reset === 'turnover') s.possession = 1
+    if (reset === 'loose') Object.assign(s, { possession: null })
+    if (reset === 'restart') s.phase = 'restart'
+    if (reset === 'sub') option.id += '-sub'
+    if (reset === 'pass') Object.assign(s, { lastTouch: { ...touch, playerId: caller.id, kind: 'pass', tick: s.tick - 1 } })
+    if (reset === 'expiry') {
+      s.tick = tick + 119
+      assert.deepEqual(support(neutral)[option.id], run)
+      s.tick++
+    }
+    const manual = reset === 'control' ? { [option.id]: neutral } : {}
+    const command = reset === 'cancel' ? { ...neutral, action: 'cancel' } : neutral
+    assert.deepEqual(support(command, s, manual), support(command, structuredClone(s), manual), reset)
+    // Returning to the original situation must not revive the run.
+    Object.assign(s, received, { tick: s.tick + 1 })
+    assert.deepEqual(support(neutral), support(neutral, structuredClone(s)), reset)
+  }
+})
+
+test('seed 42 one-two releases Sarlo into an onside return lane only after selection changes',
+  matchIntegration, async () => {
+    const { createPractice } = await import('../integration/practice.mjs')
+    const { createInput } = await import('../input/index.mjs')
+    const { step } = await import('../integration/simulation.mjs')
+    function play({ combo = true, team = 0, period = 1, right = false, giveBack = false }) {
+      const drill = createPractice()
+      const s = drill.getState()
+      // Rotate the drill as a unit so the two seats see the same passing lanes.
+      if (team === 1) {
+        for (const p of s.players) p.team = p.team === 0 ? 1 : 0
+        for (const pair of [s.selected, s.nextSelected, s.clubs, s.lineup, s.personnel]) pair.reverse()
+        s.lastTouch.team = 1
+      }
+      if (period === 2) Object.assign(s, { period, attack: [-1, 1] })
+      const sign = s.attack[team]
+      if (sign === -1) {
+        for (const p of s.players) {
+          for (const v of [p.home, p.pos, p.vel, p.facing]) { v.x *= -1; v.z *= -1 }
+        }
+        for (const v of [s.ball.pos, s.ball.vel, s.ball.spin, s.lastTouch.pos]) { v.x *= -1; v.z *= -1 }
+      }
+      const pad = { connected: true, axes: [0, 0, 0, 0], buttons: [] }
+      const target = new EventTarget()
+      if (giveBack) Object.assign(target, { navigator: { getGamepads: () => [pad] } })
+      const input = createInput({ target: /** @type {Window} */ (target) })
+      function key(code = 'KeyJ', down = false) {
+        target.dispatchEvent(Object.assign(new Event(down ? 'keydown' : 'keyup'), { code }))
+      }
+      /** @type {import('../contracts/index.mjs').Player[]} */
+      const players = s.players
+      const sar = players.find(p => p.id === 'CBA-sar')
+      if (!sar) throw new Error('Missing practice passer')
+      const touches = []
+      let handoff = 0
+      for (let tick = 1; tick <= (giveBack ? 210 : 123); tick++) {
+        if (tick === 32) {
+          if (right) key('ArrowRight', true)
+          if (combo) key('KeyE', true)
+          key('KeyJ', true)
+        }
+        if (tick === 33) {
+          key('KeyJ')
+          if (combo) key('KeyE')
+        }
+        if (tick === 34 && right) key('ArrowRight')
+        if (giveBack && tick === 88) {
+          key('KeyJ', true)
+          pad.axes = [0, 0, 0.957, -0.29]
+        }
+        if (giveBack && tick === 112) key('KeyJ')
+        if (giveBack && tick === 113) pad.axes = [0, 0, 0, 0]
+        const c = input.sample({ tick, matchId: s.matchId, attacking: true, dt, forward: { x: 0, z: -1 } })
+        const prev = { ...sar.vel }
+        if (team === 0) drill.step(c)
+        else step(s, [null, c], [false, true])
+        if (tick < 33) continue
+        if (s.lastTouch.tick === tick) touches.push([tick, s.lastTouch.kind, s.lastTouch.playerId])
+        if (!handoff && s.selected[team] !== sar.id) handoff = tick
+        if (!handoff) assert.deepEqual(sar.pos, { x: 18 * sign, z: sign })
+        if (!right && (!giveBack || tick <= 112)) {
+          assert.ok(distance(prev, sar.vel) <= 11 * dt + 1e-8)
+          const line = players.filter(p => p.team !== team).map(p => sign * p.pos.x).sort((a, b) => b - a)[1]
+          assert.ok(sign * sar.pos.x < line)
+        }
+      }
+      input.dispose()
+      return { x: sign * sar.pos.x, z: sign * sar.pos.z, handoff, touches, selected: s.selected[team] }
+    }
+
+    for (const team of [0, 1]) for (const period of [1, 2]) {
+      const pass = play({ combo: false, team, period })
+      const combo = play({ team, period })
+      assert.deepEqual(pass.touches, [[33, 'pass', 'CBA-sar'], [93, 'dribble', 'CBA-osk']])
+      assert.deepEqual(combo.touches, [[33, 'oneTwo', 'CBA-sar'], [100, 'dribble', 'CBA-osk']])
+      assert.equal(pass.handoff, 57)
+      assert.equal(combo.handoff, 58)
+      assert.equal(combo.selected, 'CBA-osk')
+      assert.ok(Math.abs(pass.x - 14.63) < 0.1)
+      assert.ok(combo.x > 21 && combo.x - pass.x > 5 && Math.abs(combo.z - 1) > 1)
+    }
+    const turnover = play({ right: true })
+    assert.deepEqual(turnover.touches[1], [53, 'pass', 'VGR-obu'])
+    assert.ok(turnover.handoff > 53 && turnover.x < 18)
+    const returned = play({ giveBack: true })
+    assert.deepEqual(returned.touches.slice(2, 4), [[112, 'pass', 'CBA-osk'], [200, 'dribble', 'CBA-sar']])
+  })

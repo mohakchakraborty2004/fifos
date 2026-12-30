@@ -299,6 +299,85 @@ function onBall(s, c, p, mates, rivals, line) {
   }
 }
 
+/** @param {State} s @param {number} sign @param {Player[]} rivals */
+function offsideLine(s, sign, rivals) {
+  const defenders = rivals.map(p => sign * p.pos.x).sort((a, b) => b - a)
+  return Math.max(0, sign * s.ball.pos.x, defenders[1] ?? goal)
+}
+
+/**
+ * Reserve v²/(2a) for braking at a conservative 7 m/s² under B03 movement.
+ * @param {State} s @param {Player} p @param {Command} c
+ * @param {Player[]} mates @param {number} line @param {number} z
+ */
+function runOnside(s, p, c, mates, line, z) {
+  const sign = s.attack[p.team]
+  const speed = Math.max(0, sign * p.vel.x)
+  const limit = Math.min(50, line - 1.3) - speed * speed / 14
+  steer(c, p, field(sign * limit, z), true)
+  spaceSupport(s, p, c, mates, true, line)
+}
+
+/** @type {WeakMap<State, {matchId:string, period:number, team:Player['team'],
+ *   playerId:string, tick:number, receiver?:string, z?:number}>} */
+const oneTwos = new WeakMap()
+
+/**
+ * Start from a confirmed live kick. Selection can keep the passer under
+ * manual control for several ticks while the ball is travelling.
+ * @param {State} s @param {Context['commands']} commands @param {Player[]} active
+ */
+function planReturnRun(s, commands, active) {
+  const last = s.lastTouch
+  let run = oneTwos.get(s)
+  if (last?.kind === 'oneTwo' && last.deliberate && last.tick === s.tick - 1 &&
+      last.tick !== s.lastRestart?.tick) {
+    run = { matchId: s.matchId, period: s.period, team: last.team, playerId: last.playerId, tick: last.tick }
+    oneTwos.set(s, run)
+  }
+  if (!run) return
+  const { team, playerId, tick } = run
+  const p = active.find(q => q.team === team && q.id === playerId)
+  // Null possession is normal on the outbound pass. After reception only
+  // the same teammate's dribble continues the move. A new kick ends it.
+  const outbound = last?.tick === tick && last.kind === 'oneTwo' && last.playerId === playerId
+  const receiving = s.possession === team && last?.kind === 'dribble' && last.playerId !== playerId &&
+    (!run.receiver || last.playerId === run.receiver)
+  if (s.phase !== 'live' || s.restart || s.ball.heldBy || s.matchId !== run.matchId ||
+      s.period !== run.period || s.tick <= tick || s.tick - tick >= 120 ||
+      last?.team !== team || (s.possession != null && s.possession !== team) ||
+      (!outbound && !receiving) || commands[s.selected[team]]?.action === 'cancel' ||
+      !p || p.position === 'GK' || p.recovery > 0 || 'pendingStrike' in p ||
+      effectiveKeeper(s, team)?.id === playerId) {
+    oneTwos.delete(s)
+    return
+  }
+  if (receiving) run.receiver = last.playerId
+  if (Object.hasOwn(commands, playerId)) {
+    if (run.z != null) oneTwos.delete(s) // control returned to the runner
+    return
+  }
+
+  const sign = s.attack[team]
+  const rivals = active.filter(q => q.team !== team)
+  const line = offsideLine(s, sign, rivals)
+  if (run.z == null) {
+    // Commit once to the less obstructed diagonal, away from the pass.
+    const x = sign * Math.min(line - 1.3, sign * p.pos.x + 10)
+    const a = field(x, p.pos.z - sign * 7)
+    const b = field(x, p.pos.z + sign * 7)
+    /** @param {V2} target */
+    const space = target => clearance(p.pos, target, rivals) + clearance(s.ball.pos, target, rivals)
+      + Math.min(7, Math.abs(target.z - s.ball.pos.z)) * 0.4 - Math.max(0, Math.abs(target.z) - 30)
+    run.z = (space(a) >= space(b) ? a : b).z
+  }
+  // Reserve only the passer. The receiver still chooses whether to return it.
+  const mates = active.filter(q => q.team === team && q.position !== 'GK')
+  const c = idle(s, p)
+  runOnside(s, p, c, mates, line, run.z)
+  commands[p.id] = c
+}
+
 // One short call per live match. Like selection locks, this belongs to the
 // authoritative simulation instance and cannot leak into a replay or rematch.
 /** @type {WeakMap<State, {matchId:string, period:number, team:number, caller:string,
@@ -356,8 +435,7 @@ function attack(s, commands, { team, bots, mates, rivals, style }) {
   const sign = s.attack[team]
   const ball = s.ball.pos
   const depth = sign * ball.x
-  const defenders = rivals.map(p => sign * p.pos.x).sort((a, b) => b - a)
-  const line = Math.max(0, depth, defenders[1] ?? goal)
+  const line = offsideLine(s, sign, rivals)
   const carrier = best(mates, p => grounded(p) ? Infinity : chaseCost(p, s.ball))
   if (carrier && !s.ball.heldBy && bots.includes(carrier)) {
     const c = commands[carrier.id]
@@ -384,13 +462,7 @@ function attack(s, commands, { team, bots, mates, rivals, style }) {
   const width = s.lineup?.[team] ? 1 : style.width === 'wide' ? 1.15 : style.width === 'narrow' ? 0.72 : 0.94
   for (const p of free) {
     if (p.id === called?.id) {
-      // Stop short of the current offside line, reserving v²/(2a)
-      // for braking at a conservative 7 m/s² under B03 movement.
-      const speed = Math.max(0, sign * p.vel.x)
-      const limit = Math.min(50, line - 1.3) - speed * speed / 14
-      const c = commands[p.id]
-      steer(c, p, field(sign * limit, called.z), true)
-      spaceSupport(s, p, c, mates, true, line)
+      runOnside(s, p, commands[p.id], mates, line, called.z)
       continue
     }
     const wing = Math.sign(p.home.z)
@@ -515,7 +587,7 @@ function restart(s, ctx, team, bots, mates, r) {
 
 /**
  * Fill unassigned outfield commands and any nominated AI penalty taker.
- * Only a submitted run press can request a change to attacking support.
+ * A run press or a confirmed one-two can reserve an off-ball runner.
  * @param {State} s
  * @param {Context} ctx
  * @returns {void}
@@ -530,6 +602,7 @@ export function planAI(s, ctx) {
   }
   // Canonical summation order for steering and equal-depth marking ties.
   const active = s.players.filter(p => !p.red).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  planReturnRun(s, commands, active)
   const setPiece = s.phase === 'kickoff' || s.phase === 'restart' ||
     (s.phase === 'shootout' && s.restart?.kind === 'penalty')
   /** @type {false | NonNullable<State['restart']>} */

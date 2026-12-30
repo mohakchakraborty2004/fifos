@@ -146,6 +146,8 @@ export function trackPenalty(s, ctx) {
  *   pos?:object,penaltyComplete?:boolean,shootout?:boolean,attempt?:number}) |
  *   {type:'miss',team:0|1,shootout:true,attempt:number,reason:string} | null} decision
  * @param {import('../contracts/index.mjs').Context} ctx
+ * @returns {import('../contracts/index.mjs').Decision|undefined} Only a penalty
+ * recalled at period expiry supersedes the caller's ruling.
  */
 export function stepMatch(s, decision, ctx) {
   const m = s.lifecycle
@@ -167,12 +169,20 @@ export function stepMatch(s, decision, ctx) {
   // transition clears advantage, freezes stats or picks shoot-out participants.
   const { length, delta, nextClock, expired } = projectClock(s, ctx.dt)
   // Advantage may carry a provisional restart for a later recall.
-  const restart = decision?.type === 'restart' || decision?.type === 'card' ? decision.restart : null
+  let restart = decision?.type === 'restart' || decision?.type === 'card' ? decision.restart : null
   const unresolved = (m.pendingPenalty != null || s.penaltyExtended) &&
     !restart && !decision?.penaltyComplete && decision?.type !== 'goal'
-  const endsPeriod = live && expired && restart?.kind !== 'penalty' && !unresolved
+  let endsPeriod = live && expired && restart?.kind !== 'penalty' && !unresolved
   const activeDecision = live || preparing || s.shootout ? decision : null
   const settled = endsPeriod ? settlePeriodSanctions(s, activeDecision, ctx) : activeDecision
+  // An unfulfilled advantage can turn into a penalty at the whistle. Use the
+  // same ruling for personnel, stats and the restart, including its original cards.
+  const recalled = endsPeriod && settled?.type === 'restart' && settled.restart?.kind === 'penalty'
+  if (recalled) {
+    decision = settled
+    restart = settled.restart
+    endsPeriod = false
+  }
   const enough = updatePersonnel(s, settled, ctx)
   if (s.shootout) {
     if (stepShootout(s, decision, ctx)) finish(s, 'shootout', ctx)
@@ -236,5 +246,6 @@ export function stepMatch(s, decision, ctx) {
       ...(decision.playerId != null && { playerId: decision.playerId }),
       pos: { ...(decision.pos ?? restart.pos) }, restart: structuredClone(restart)
     })
+    if (recalled) return settled
   }
 }

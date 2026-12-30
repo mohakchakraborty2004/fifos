@@ -970,6 +970,53 @@ function flightTick(s, extended, ruling = null) {
 
 const caught = { type: 'play', team: 0, reason: 'caught', penaltyComplete: true }
 
+test('expiry promotes an unresolved penalty advantage once before every period transition', () => {
+  for (const period of [1, 2, 3, 4]) for (const prior of [false, true]) {
+    const s = nearWhistle(period, prior ? 2 : 1)
+    const penalty = { kind: 'penalty', team: 0, pos: { x: 41.5 * s.attack[0], z: 0 } }
+    const card = { playerId: 'VGR1', color: 'yellow', reason: 'reckless challenge' }
+    const queued = { ...card, playerId: 'VGR2' }
+    const advantage = /** @type {const} */ ({ type: 'advantage', team: 0,
+      playerId: card.playerId, reason: card.reason, t: 0.1 })
+    const original = { ...advantage, type: 'restart', restart: penalty, cards: [card] }
+    s.discipline = { cards: [queued] }
+    s.advantage = { ...advantage, tick: 1, decision: original, delayed: card, shot: false }
+    const expected = { ...s.stats[1], fouls: 1, yellowCards: 2 }
+    const frame = () => ({ ...context(s), tick: ++s.tick, clubs: [], rng: () => 0, commands: {}, contacts: [],
+      touches: [], evidence: [], prevBall: s.ball.pos, path: [] })
+    if (prior) {
+      assert.equal(stepMatch(s, advantage, frame()), undefined)
+      assert.equal(s.phase, 'live')
+    }
+    const ctx = frame()
+    const promoted = stepMatch(s, prior ? null : advantage, ctx)
+    if (!promoted) throw new Error('Expected the recalled penalty at expiry')
+    assert.equal(promoted.type, 'restart')
+    assert.equal(promoted.reason, 'advantage recalled')
+    assert.deepEqual(promoted.restart, penalty)
+    assert.deepEqual(promoted.cards, [queued, card])
+    assert.equal('offenceTick' in promoted ? promoted.offenceTick : undefined, prior ? 1 : undefined)
+    assert.equal(s.phase, 'stoppage')
+    assert.deepEqual(s.restart, penalty)
+    assert.equal(s.penaltyExtended, true)
+    assert.equal(s.clock, s.added + (period > 2 ? 900 : 2700))
+    assert.equal(s.advantage, null)
+    assert.deepEqual(s.discipline.cards, [])
+    assert.deepEqual(s.stats[1], expected)
+    assert.equal(stepMatch(s, promoted, ctx), undefined)
+    assert.deepEqual(s.events.map(e => e.type), ['card', 'card', 'whistle'])
+    wait(s, 30)
+    assert.equal(s.phase, 'restart')
+    take(s)
+    flightTick(s, true)
+    assert.equal(stepMatch(s, { type: 'play', team: 1, reason: 'caught', penaltyComplete: true }, frame()), undefined)
+    assert.equal(s.phase, ['halftime', 'fulltime', 'halftime', 'shootout'][period - 1])
+    assert.equal(s.penaltyExtended, false)
+    assert.deepEqual(s.stats[1], expected)
+    assert.equal(s.events.filter(e => e.type === 'whistle').length, 1)
+  }
+})
+
 test('a penalty in flight at expiry reaches its ruling in all four periods', () => {
   for (const period of [1, 2, 3, 4]) {
     const s = penaltyFlight(period, 2)

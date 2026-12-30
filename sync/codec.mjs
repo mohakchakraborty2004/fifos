@@ -13,8 +13,8 @@ function publicValue(key, value) {
 /** @param {State & {lifecycle?:Record<string,unknown>,discipline?:Record<string,unknown>}} state */
 function publicState(state) {
   let view = state
-  if (state.discipline && Object.hasOwn(state.discipline, 'flight')) {
-    const { flight, ...discipline } = state.discipline
+  if (state.discipline && (Object.hasOwn(state.discipline, 'flight') || Object.hasOwn(state.discipline, 'shove'))) {
+    const { flight, shove, ...discipline } = state.discipline
     view = { ...view, discipline }
   }
   if (state.lifecycle && Object.hasOwn(state.lifecycle, 'pendingPenalty')) {

@@ -277,7 +277,7 @@ test('editor.isOpen follows native dismissal, submission and teardown without mo
   await page.route('http://localhost/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<button id="open">Team</button>' })
-    if (!/^\/(lineup|match|discipline|dribble|contracts|pitch)\/\w+\.mjs$/.test(path)) return route.abort()
+    if (path !== '/ball/index.mjs' && !/^\/(lineup|match|discipline|dribble|contracts|pitch)\/\w+\.mjs$/.test(path)) return route.abort()
     return route.fulfill({ contentType: 'text/javascript', path: fileURLToPath(new URL('..' + path, import.meta.url)) })
   })
   await page.goto('http://localhost/')

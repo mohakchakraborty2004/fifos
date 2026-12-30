@@ -341,3 +341,33 @@ for (const shootout of [false, true]) for (const team of /** @type {const} */ ([
     assert.equal(previews.size, 1)
   })
 }
+
+test('VGR-blu shootout preview stays neutral while moving and aiming through a shot hold', () => {
+  for (const side of [-1, 1]) {
+    const { live: s, command: base } = samples()
+    // Seed 42, VGR kicking first. Keep the two competing centre-circle
+    // candidates at their rounded positions after three idle ticks.
+    const positions = new Map([
+      ['VGR-blu', v(40.98)], ['VGR-yel', v(-6.716, 1.972)], ['VGR-mor', v(2.908, -6.367)]
+    ])
+    s.players = s.players.filter(p => p.team === 0 || positions.has(p.id))
+    for (const p of s.players) p.pos = positions.get(p.id) ?? p.pos
+    s.phase = 'shootout'
+    s.shootout = { team: 1, score: [0, 0], attempt: 1, kicks: [], takerId: 'VGR-blu' }
+    s.restart = { kind: 'penalty', team: 1, pos: v(41.5), takerId: 'VGR-blu' }
+    for (let tick = 1; tick <= 6; tick++) {
+      s.tick = tick
+      /** @type {import('../contracts/index.mjs').Command|null} */
+      const shot = tick <= 3 ? null : {
+        ...base, tick, seq: tick, action: 'shot', edge: tick === 4 ? 'press' : 'hold',
+        held: (tick - 3) / 60, aim: v(-0.6, 0.8 * side), move: v(0, side)
+      }
+      selectPlayers(s, [null, shot], {
+        ...ctx, tick, contacts: [], touches: [], evidence: [], path: [], prevBall: s.ball.pos,
+        clubs: [], rng: () => 0, emit() { throw new Error('Unexpected selection event') }
+      })
+      assert.equal(s.selected[1], 'VGR-blu')
+      assert.equal(s.nextSelected[1], 'VGR-mor', `side ${side}, tick ${tick}`)
+    }
+  }
+})

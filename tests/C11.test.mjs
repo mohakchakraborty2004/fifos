@@ -85,6 +85,74 @@ test('advantage allows a goal, carrying delayed sanctions into the single decisi
   assert.deepEqual(decide(...frame([point(0, 10), point(1, 11)]), null, advantage), advantage)
 })
 
+for (const team of /** @type {const} */ ([0, 1])) {
+  for (const [scenario, t, expected, booked] of [
+    ['defender', 0.25, 'goal', true],
+    ['defender', 0.5, 'goal', true],
+    ['defender', 0.75, 'goal', false],
+    ['attacker', 0.25, 'reckless challenge', true],
+    ['attacker', 0.5, 'reckless challenge', true],
+    ['attacker', 0.75, 'goal', false],
+    ['offside', 0.25, 'offside', false],
+    ['secondTouch', 0.25, 'secondTouch', false]
+  ]) {
+    test(`team ${team} shot in flight, ${scenario} case, challenge at ${t} gives ${expected}`, async () => {
+      const earlier = scenario === 'offside' || scenario === 'secondTouch'
+      const { s, teams, tick, context, adjudicate } = (await matchFactory(42))()
+      const sign = s.attack[team]
+      const shooter = teams[team].find(p => p.position === 'FW')
+      const marker = teams[1 - team].find(p => p.position === 'DF')
+      if (!shooter || !marker) throw new Error('Missing fixture players')
+      const runner = teams[team][6]
+      const teammate = teams[team][7]
+      s.selected[team] = shooter.id
+      s.selected[1 - team] = marker.id
+      s.nextSelected = [...s.selected]
+      place(shooter, 35 * sign, 0).facing = xy(sign)
+      if (scenario === 'offside') place(runner, 48 * sign, 7)
+      launch(s, xyz(35.62 * sign, radius))
+      const inputs = []
+      inputs[team] = { action: 'power', edge: 'release', held: 0.7, aim: xy(sign) }
+      tick(...inputs)
+      while (s.tick < (team ? 35 : 36)) tick()
+      const shot = s.lastTouch
+      if (!shot || shot.kind !== 'power' || shot.tick !== 1) throw new Error('Expected the untouched shot')
+      assert.equal(s.possession, null)
+
+      // Fix tangency at t=0.5 so both sides of the cutoff and a tie are exact.
+      launch(s, xyz(52.5 * sign, 1), xyz(13.2 * sign))
+      const ctx = context()
+      const touches = []
+      if (earlier) {
+        if (scenario === 'secondTouch') {
+          s.lastRestart = { kind: 'direct', team, takerId: shooter.id, tick: shot.tick,
+            t: shot.t, pos: xy(35 * sign), otherTouched: false }
+        }
+        s.lastTouch = { playerId: scenario === 'offside' ? runner.id : shooter.id, team,
+          tick: s.tick, t: 0.125, kind: 'deflection', pos: xyz(52.5275 * sign, 1), save: false, deliberate: false }
+        touches.push(s.lastTouch)
+      }
+      const attacking = scenario === 'attacker'
+      const [offender, victim] = attacking ? [teammate, marker] : [marker, teammate]
+      const evidence = [{ type: 'challenge', kind: 'slide', playerId: offender.id, victimId: victim.id,
+        pos: xy(32 * sign, 5), t, force: 0.35, reckless: true, speed: 3, ballFirst: false }]
+      s.ball.pos.x = 52.72 * sign
+      const result = adjudicate({ ...ctx, touches, evidence })
+      const goal = expected === 'goal'
+      assert.equal(result?.reason, expected)
+      assert.equal(s.restart?.kind, earlier ? 'indirect' : goal ? 'kickoff' : 'direct')
+      assert.equal(s.restart?.team, 1 - team)
+      assert.equal(s.score[team], Number(goal))
+      assert.equal(s.advantage, null)
+      tick()
+      assert.equal(offender.yellow, Number(booked))
+      assert.deepEqual(s.events.filter(e => e.type === 'card').map(e => e.playerId), booked ? [offender.id] : [])
+      assert.equal(s.events.filter(e => e.type === 'goal').length, Number(goal))
+      assert.equal(s.events.filter(e => e.type === 'whistle').length, Number(!goal))
+    })
+  }
+}
+
 for (const end of [-1, 1]) for (const outcome of ['own goal', 'corner', 'throw']) {
   test(`an untouched exit (${outcome}, direction ${end}) recalls the slide once`, async () => {
     const { s, runner, marker, tick } = (await matchFactory(42))()

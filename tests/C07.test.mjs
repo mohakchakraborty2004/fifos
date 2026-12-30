@@ -1414,3 +1414,110 @@ test('offline kickoff still accepts a second human pass at tick 1112', matchInte
   }
   assert.deepEqual([s.lastTouch.kind, s.lastTouch.tick], ['pass', 1112])
 })
+
+test('outfielders peel away from held catches at both ends, including stand-ins',
+  matchIntegration, async () => {
+    const { create, step } = await import('../integration/simulation.mjs')
+    for (const team of /** @type {const} */ ([0, 1])) for (const emergency of [false, true]) {
+      const initial = create({ clubs: ['CBA', 'VGR'], seed: 42, matchId: 'caught',
+        settings: { halfSeconds: 360 }, room: undefined, lineups: undefined })
+      initial.phase = 'live'
+      initial.tick = 600
+      const sign = initial.attack[team]
+      const [natural, reserve, left, right] = initial.players.filter(p => p.team === team)
+      const keeper = emergency ? reserve : natural
+      if (emergency) {
+        natural.red = true
+        initial.personnel[team].used = initial.competition.subs
+        initial.personnel[team].dismissed.push(natural.id)
+      }
+      keeper.pos = { x: -48 * sign, z: 0 }
+      keeper.facing = { x: sign, z: 0 }
+      left.pos = { x: -35 * sign, z: 6 }
+      right.pos = { x: -36 * sign, z: -8 }
+      initial.ball.heldBy = keeper.id
+      initial.ball.pos = { x: -47.64 * sign, y: 1.1, z: 0 }
+      initial.possession = team
+      initial.lastTouch = { kind: 'catch', tick: initial.tick, playerId: keeper.id, team,
+        t: 0, save: true, deliberate: false, pos: { ...initial.ball.pos } }
+      initial.selected[team] = keeper.id
+
+      // Immediate contact, short manual distribution, C08, connected
+      // opponent with an idle selected player, and automatic timeout.
+      for (const age of [1, 30, 84, 240, 301]) {
+        const s = structuredClone(initial)
+        const opponents = s.players.filter(p => p.team !== team)
+        const [bot, selected] = opponents.slice(-2)
+        const paired = age === 240
+        bot.pos = { x: (paired ? -43 : -47.45) * sign, z: 0.3 }
+        selected.pos = { x: (paired ? -46.5 : -45) * sign, z: -1.5 }
+        s.selected[1 - team] = selected.id
+        const connected = [paired, paired]
+        connected[team] = age !== 84
+        for (let frame = 1; frame <= age; frame++) {
+          assert.equal(s.ball.heldBy, keeper.id)
+          if (paired) assert.equal(s.selected[1 - team], selected.id)
+          const c = shortPass(s.tick + 1, s.matchId, 0, initial.tick + age)
+          c.aim.x = sign
+          const release = frame === age && age !== 301 ? c : null
+          step(s, team === 0 ? [release, null] : [null, release], connected)
+        }
+        assert.equal(s.ball.heldBy, null)
+        assert.equal(s.lastTouch?.tick, s.tick)
+        if (age === 1) {
+          // A throw directly into a player cannot erase that player's body.
+          assert.deepEqual([s.lastTouch?.kind, s.lastTouch?.playerId], ['body', bot.id])
+          continue
+        }
+        assert.deepEqual([s.lastTouch?.kind, s.lastTouch?.playerId], ['throw', keeper.id])
+        assert.ok(distance(bot.pos, s.ball.pos) > (age === 30 ? 0.9 : 2))
+        if (paired) {
+          assert.equal(s.selected[1 - team], selected.id)
+          assert.deepEqual(selected.pos, { x: -46.5 * sign, z: -1.5 })
+          assert.ok(distance(bot.pos, s.ball.pos) > 6)
+        }
+      }
+    }
+  })
+
+test('a quick AI throw remains contestable after it leaves the keeper', matchIntegration, async () => {
+  const { create, step } = await import('../integration/simulation.mjs')
+  const s = create({ clubs: ['CBA', 'VGR'], seed: 42, matchId: 'quick',
+    settings: { halfSeconds: 360 }, room: undefined, lineups: undefined })
+  for (let t = 1; t <= 9815; t++) step(s, [null, null], [false, false])
+  assert.equal(s.ball.heldBy, 'VGR-ave')
+  for (let t = 9816; t <= 9899; t++) step(s, [null, null], [false, false])
+  assert.deepEqual([s.lastTouch?.kind, s.lastTouch?.tick], ['throw', 9899])
+  for (let t = 9900; t <= 9906; t++) step(s, [null, null], [false, false])
+  assert.deepEqual([s.lastTouch?.kind, s.lastTouch?.tick, s.lastTouch?.playerId], ['body', 9906, 'CBA-yul'])
+  assert.ok(s.lastTouch && s.lastTouch.t > 0 && s.lastTouch.t < 1)
+})
+
+test('the unselected presser leaves a delayed keeper throw clear during a manual chase',
+  matchIntegration, async () => {
+    const { createPractice } = await import('../integration/practice.mjs')
+    const { step } = await import('../integration/simulation.mjs')
+    const drill = createPractice({ mode: 'offline', seed: 42 })
+    const s = drill.getState()
+    for (let t = 1; t <= 7598; t++) {
+      const c = shortPass(t, s.matchId, t - 6, s.restart?.team === 0 ? t : t - 1, 0.1)
+      c.assist = 0.5
+      drill.step(c)
+    }
+    assert.equal(s.ball.heldBy, 'CBA-nal')
+    /** @type {import('../contracts/index.mjs').Player[]} */
+    const players = s.players
+    const mor = players.find(p => p.id === 'VGR-mor')
+    const kes = players.find(p => p.id === 'VGR-kes')
+    if (!mor || !kes) throw new Error('Missing chase participants')
+    for (let t = 7599; t <= 7899; t++) {
+      assert.equal(s.selected[1], mor.id)
+      const gap = distance(mor.pos, s.ball.pos)
+      const move = { x: (s.ball.pos.x - mor.pos.x) / gap, z: (s.ball.pos.z - mor.pos.z) / gap }
+      const c = { ...shortPass(t, s.matchId), aim: move, move, sprint: gap > 3, assist: 0.5 }
+      step(s, [null, c], [true, true])
+      assert.ok(distance(kes.pos, s.ball.pos) > 1)
+    }
+    assert.ok(distance(mor.pos, s.ball.pos) < 1, 'manual approach was preserved')
+    assert.deepEqual([s.lastTouch.kind, s.lastTouch.tick, s.lastTouch.playerId], ['throw', 7899, 'CBA-nal'])
+  })

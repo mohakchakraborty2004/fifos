@@ -191,6 +191,62 @@ function jockeyAfterContact(s, p, c, rivals, gap) {
   return gap > 0.9 || p.facing.x * x + p.facing.z * z < 0.95
 }
 
+/**
+ * Keep a live press on a quick throw until it is time to brake. Once
+ * the keeper settles, abandon the chase even if no one has closed yet.
+ * @param {State} s @param {Player[]} bots
+ */
+function settlingCatch(s, bots) {
+  const last = s.lastTouch
+  if (last?.kind !== 'catch' || last.playerId !== s.ball.heldBy || s.tick - last.tick > 90) return false
+  return bots.every(p => {
+    const gap = distance(p.pos, s.ball.pos)
+    if (gap < 2) return false
+    const dx = s.ball.pos.x - p.pos.x, dz = s.ball.pos.z - p.pos.z
+    const closing = Math.max(0, (dx * p.vel.x + dz * p.vel.z) / gap)
+    return gap > 1.5 + closing * closing / 18
+  })
+}
+
+/**
+ * A catch ends the chase. Screen two short outlets from the midfield
+ * side and let the rest of the block recover behind the first line.
+ * @param {State} s @param {Context['commands']} commands @param {Side} side
+ */
+function screenDistribution(s, commands, { team, bots, mates, rivals, style }) {
+  const sign = s.attack[team]
+  const ball = s.ball.pos
+  const depth = sign * ball.x
+  const shift = style.press === 'high' ? 6 : style.press === 'low' ? -4 : 0
+  /** @type {Map<Player, V2>} */
+  const screens = new Map()
+  const outlets = rivals.filter(p => p.id !== s.ball.heldBy && !grounded(p) &&
+    sign * (ball.x - p.pos.x) > 3 && distance(p.pos, ball) < 26)
+  outlets.sort((a, b) => distance(a.pos, ball) - distance(b.pos, ball))
+  for (const q of outlets) {
+    const next = ahead(q.pos, q.vel, 0.35)
+    const target = field(sign * Math.min(depth - 7, sign * next.x - 2), next.z * 0.85)
+    if ([...screens.values()].some(t => distance(t, target) < 6)) continue
+    const marker = best(bots, p => screens.has(p) ? Infinity :
+      distance(p.pos, target) + (p.position === 'DF' ? 8 : 0))
+    if (!marker) break
+    screens.set(marker, target)
+    if (screens.size === 2) break
+  }
+  for (const p of bots) {
+    const x = 0.68 * sign * p.home.x + 0.57 * depth + shift
+    let target = screens.get(p) ?? field(sign * Math.min(depth - 11, x), p.home.z * 0.8 + ball.z * 0.32)
+    // An attacker caught behind the keeper peels off to the nearer side.
+    if (sign * (ball.x - p.pos.x) < 1 && Math.abs(p.pos.z - ball.z) < 3) {
+      const side = Math.sign(p.pos.z - ball.z) || Math.sign(p.home.z) || sign
+      target = field(ball.x - sign, ball.z + side * 4)
+    }
+    const c = commands[p.id]
+    steer(c, p, target)
+    spaceSupport(s, p, c, mates, screens.has(p))
+  }
+}
+
 /** @param {State} s @param {Context['commands']} commands @param {Side} side */
 function defend(s, commands, { team, bots, mates, rivals, style }) {
   const sign = s.attack[team]
@@ -798,7 +854,9 @@ export function planAI(s, ctx) {
       const side = { team, bots, mates, rivals, style }
       const sign = s.attack[team]
       const depth = sign * s.ball.pos.x
-      if (possession === team) {
+      if (s.ball.heldBy && rivals.some(p => p.id === s.ball.heldBy) && !settlingCatch(s, bots)) {
+        screenDistribution(s, commands, side)
+      } else if (possession === team) {
         attack(s, commands, side)
       } else if (possession != null || receiver?.team !== team) {
         defend(s, commands, side)

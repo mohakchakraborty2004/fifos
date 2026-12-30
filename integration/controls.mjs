@@ -27,9 +27,13 @@ export function chargePower(state,seat,command) {
  * @param {Frame} a @param {Frame} b @param {Team} seat */
 function sameWindup(a,b,seat) {
   const player = b.selected[seat]
-  if (a.matchId !== b.matchId || a.period !== b.period || a.phase !== b.phase ||
-      a.selected[seat] !== player) return false
+  if (a.matchId !== b.matchId || a.period !== b.period || a.phase !== b.phase) return false
   const r = a.restart, next = b.restart
+  // The first public placement can assign a different taker and already
+  // report that taker's earned charge. Never carry a local timer across it.
+  const assigning = r && r.kind !== 'penalty' && !r.takerId && r.preparedTick == null &&
+    next?.preparedTick != null && next.takerId === player
+  if (a.selected[seat] !== player && !assigning) return false
   if (r) return next && next.team === seat && r.kind === next.kind && !next.released &&
     (r.preparedTick == null || r.preparedTick === next.preparedTick) &&
     (next.takerId === player || (!next.takerId && next.preparedTick == null)) &&

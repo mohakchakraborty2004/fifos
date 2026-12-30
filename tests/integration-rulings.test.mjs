@@ -3311,10 +3311,10 @@ for (const team of /** @type {const} */ ([0,1])) {
 }
 
 for (const team of /** @type {const} */ ([0,1])) {
-  for (const mode of ['initial','goal hold','fresh','sustained']) {
+  for (const mode of ['initial','assignment','goal hold','fresh','sustained']) {
     test('seat '+team+' online J meter follows kickoff charge — '+mode,/** @param {test.TestContext} t */ async t=>{
       const {s}=(await matchFactory(42))()
-      const initial=mode==='initial'
+      const initial=mode==='initial'||mode==='assignment'
       if (initial) {
         s.phase='countdown'
         s.restart={kind:'kickoff',team,pos:xy()}
@@ -3325,11 +3325,12 @@ for (const team of /** @type {const} */ ([0,1])) {
         assert.equal(s.phase,'goal')
         assert.equal(s.restart?.team,team)
       }
-      // Keep selection constant so the phase alone must invalidate the hold.
-      const taker=s.selected[team]
-      const player=s.players.find(p=>p.id===taker)
-      if (!player) throw new Error('Missing kickoff taker')
-      place(player,0,1)
+      // Separate a change at first placement from the phase change alone.
+      const assignment=mode==='assignment'
+      const taker=assignment?s.players.find(p=>p.team===team && p.position==='FW' &&
+        p.id!==s.selected[team]):s.players.find(p=>p.id===s.selected[team])
+      if (!taker) throw new Error('Missing kickoff taker')
+      place(taker,0,1)
       const {host,views,advance}=/** @type {KeeperPair} */ (paired(t,s,undefined))
       const target=new EventTarget()
       const input=createInput({target:/** @type {Window} */ (target)})
@@ -3362,20 +3363,25 @@ for (const team of /** @type {const} */ ([0,1])) {
           continue
         }
         const restart=/** @type {Restart & {charge:{power:number}}} */ (s.restart)
-        assert.equal(restart.takerId,taker)
+        assert.equal(restart.takerId,taker.id)
         // The HUD shows the last accepted 20 Hz frame between snapshots.
         const award=/** @type {import('../restarts/index.mjs').PendingRestart} */ (frame.restart)
         assert.equal(display,award.charge?.power??0)
-        if (tick===kickoff+3 || tick===release-1) host.restore(team)
+        if (!assignment && (tick===kickoff+3 || tick===release-1)) host.restore(team)
         if (views[team].state.tick===s.tick) {
           const confirmed=meter.confirm(views[team].state,team,views[team].ack)
           assert.equal(confirmed,restart.charge.power)
-          if (tick===release-1) assert.ok(Math.abs(confirmed-Math.min(1,(tick-kickoff)/51))<1e-10)
+          // A different actor loses the first pending sample at assignment.
+          const earned=tick-kickoff-Number(assignment)
+          if (tick===release-1) assert.ok(Math.abs(confirmed-Math.min(1,earned/51))<1e-10)
         }
       }
       assert.equal(s.phase,'live')
-      assert.equal(s.lastTouch?.playerId,taker)
-      if (mode!=='sustained') assert.ok(Math.abs(Math.hypot(s.ball.vel.x,s.ball.vel.z)-8.740)<.001)
+      assert.equal(s.lastTouch?.playerId,taker.id)
+      if (mode!=='sustained') {
+        const speed=Math.hypot(s.ball.vel.x,s.ball.vel.z)
+        assert.ok(Math.abs(speed-(assignment?8.448:8.740))<.001,String(speed))
+      }
     })
   }
 

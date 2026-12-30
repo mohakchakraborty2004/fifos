@@ -47,6 +47,31 @@ test('a dangerous slide in the area leads to a playable penalty and a single str
   assert.equal(s.events.filter(e=>e.type==='goal').length,1)
 })
 
+test('the simulation probe reports a penalty recalled at the whistle, including the original caution',async()=>{
+  const {s,runner,marker,teams,tick,context,stepBall,adjudicate,details} = (await matchFactory(42))()
+  s.clock=2700-20/8
+  place(runner,35,0)
+  launch(s,xyz(35.62,radius))
+  tick({action:'power',edge:'release',held:.7,aim:xy(1)})
+  while (s.tick<18) tick()
+  place(marker,38,5).facing=xy(1)
+  place(teams[0][7],38.65,5).facing=xy(1)
+  s.selected[1]=marker.id
+  tick(undefined,{action:'slide',edge:'press',aim:xy(1)})
+  assert.equal(s.advantage.decision.restart.kind,'penalty')
+  const ctx=context()
+  stepBall(s,ctx)
+  const decision=adjudicate(ctx)
+  assert.equal(decision.reason,'advantage recalled')
+  assert.equal(decision.offenceTick,19)
+  assert.deepEqual(decision.restart,s.restart)
+  assert.deepEqual(decision.cards.map(c=>[c.playerId,c.color]),[[marker.id,'yellow']])
+  assert.deepEqual(details().decision,decision)
+  assert.equal(s.penaltyExtended,true)
+  assert.equal(s.stats[1].fouls,1)
+  assert.equal(s.stats[1].yellowCards,1)
+})
+
 for (const period of [1,2,3,4]) {
   test('period '+period+' waits for a goal or catch when time expires during a penalty',async()=>{
     for (const [held,z,outcome] of [[.5,.8,'goal'],[.1,.45,'catch']]) {

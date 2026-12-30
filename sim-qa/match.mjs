@@ -77,7 +77,10 @@ export async function matchFactory(seed) {
       const decision = finalizeSanctions ? finalizeSanctions(s,ruling,ctx) : ruling
       same(score,s.score)
       lastDecision = structuredClone(decision)
-      stepMatch(s,decision,ctx)
+      // At the period whistle, the match can promote a still-pending
+      // penalty. All other calls keep the referee's pre-settlement copy.
+      const promoted = stepMatch(s,decision,ctx)
+      if (promoted) lastDecision = structuredClone(promoted)
       return lastDecision
     }
     function details() {

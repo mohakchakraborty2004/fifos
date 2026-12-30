@@ -99,6 +99,114 @@ for (const [boundary,x,z,dx,dz] of [
   }
 })
 
+async function powerChallenge(t,team,{challenge,x=38,action='slide',late=false,expiry,slope=0}) {
+  const {s,teams} = (await matchFactory(42))()
+  const sign = s.attack[team], other = 1-team
+  const shooter = teams[team].find(p=>p.position==='FW')
+  const marker = teams[other].find(p=>p.position==='DF')
+  s.selected[team]=shooter.id
+  s.selected[other]=marker.id
+  s.nextSelected=[...s.selected]
+  place(shooter,35*sign,0)
+  launch(s,xyz(35.62*sign,.11))
+  if (expiry) s.clock=2700-expiry/8
+  const {host,views,advance}=paired(t,s)
+  host.input(team,command(s,team,{action:'power',edge:'release',held:.7,aim:xy(sign,sign*slope)}))
+  advance(challenge-1)
+  assert.equal(s.possession,null)
+  assert.deepEqual([s.lastTouch.tick,s.lastTouch.kind,s.lastTouch.playerId],[1,'power',shooter.id])
+  place(marker,x*sign,5*sign).facing=xy(sign)
+  place(teams[team][7],(x+(late?1.4:.65))*sign,5*sign).facing=xy(sign)
+  s.selected[other]=marker.id
+
+  const clean = structuredClone(s)
+  host.input(other,command(s,other,{action,edge:'press',aim:xy(sign)}))
+  return {s,clean,shooter,marker,sign,other,host,views,advance}
+}
+
+for (const team of [0,1]) for (const [action,when,x] of [
+  ['tackle','crossing',32], ['slide','crossing',32], ['slide','in flight',32], ['slide','after crossing',32],
+  ['tackle','crossing',38], ['slide','crossing',38], ['slide','in flight',38],
+  ['slide','at expiry',38], ['slide','before expiry',38]
+]) test('seat '+team+' scores through an off-ball '+action+' at x='+x+' — '+when,async t=>{
+  const goalTick = 37-team
+  const late = when==='after crossing'
+  const challenge = when==='in flight' ? 19 : when==='before expiry' ? goalTick-1 : goalTick
+  const expiry = when.endsWith('expiry') ? goalTick : undefined
+  const {s,clean,shooter,marker,other,host,views,advance} =
+    await powerChallenge(t,team,{challenge,x,action,late,expiry})
+
+  // Compare every remaining flight tick against the same shot without the challenge.
+  while (s.tick<goalTick) {
+    step(clean,[null,null],[true,true])
+    advance(s.tick+1)
+    assert.deepEqual(s.ball,clean.ball)
+    if (s.tick<goalTick) assert.equal(s.phase,'live')
+  }
+  assert.equal(clean.phase,'goal')
+  assert.equal(s.phase,'goal')
+  if (expiry) assert.equal(s.restart,null)
+  assert.equal(s.advantage,null)
+  const tackle = s.events.find(e=>e.type==='tackle' && e.playerId===marker.id)
+  assert.equal(tackle.tick,challenge)
+  assert.equal(tackle.outcome,'playerFirst')
+  assert.equal(tackle.t>.5,late)
+  const booked = action==='slide' && !late
+  advance(45)
+  for (const seat of [0,1]) host.restore(seat)
+  for (const state of [s,...views.map(v=>v.client.sample())]) {
+    const {goals,shots,shotsOnTarget}=state.stats[team]
+    assert.deepEqual([state.score[team],state.score[other],goals,shots,shotsOnTarget],[1,0,1,1,1])
+    assert.equal(state.stats[other].fouls,late?0:1)
+    assert.equal(state.stats[other].yellowCards,booked?1:0)
+    assert.deepEqual(state.personnel[other].cautions.map(c=>c.playerId),booked?[marker.id]:[])
+  }
+  for (const {events} of views) {
+    assert.deepEqual(events.filter(e=>e.type==='goal').map(e=>[e.tick,e.playerId]),[[goalTick,shooter.id]])
+    assert.deepEqual(events.filter(e=>e.type==='card').map(e=>[e.playerId,e.color]),booked?[[marker.id,'yellow']]:[])
+    assert.ok(!events.some(e=>e.type==='whistle'))
+  }
+})
+
+for (const team of [0,1]) for (const [challenge,expiry] of [[19,19],[19,20],[35-team,36-team],[36-team,36-team]]) {
+  test('seat '+team+' keeps its unresolved penalty at expiry '+expiry+' after foul '+challenge,async t=>{
+    const {s,other,marker,host,views,advance,sign} = await powerChallenge(t,team,{challenge,expiry})
+    advance(expiry)
+    assert.equal(s.phase,'stoppage')
+    assert.equal(s.penaltyExtended,true)
+    assert.equal(s.restart.kind,'penalty')
+    assert.equal(s.restart.team,team)
+    assert.deepEqual(s.score,[0,0])
+    assert.equal(s.stats[team].shots,1)
+    assert.equal(s.stats[team].shotsOnTarget,0)
+    assert.equal(s.advantage,null)
+    for (const seat of [0,1]) host.restore(seat)
+    for (const {state} of views) assert.deepEqual(state.restart,s.restart)
+    advance(expiry+30)
+    assert.equal(s.phase,'restart')
+    host.input(team,command(s,team,{action:'shot',edge:'release',held:.5,aim:xy(.6*sign,.8)}))
+    advance(expiry+31)
+    assert.equal(s.lastRestart.kind,'penalty')
+    assert.equal(s.lastTouch.kind,'shot')
+    advance(expiry+90)
+    assert.equal(s.phase,'goal')
+    assert.equal(s.restart,null)
+    advance(expiry+246)
+    for (const state of [s,...views.map(v=>v.state)]) {
+      assert.equal(state.phase,'halftime')
+      assert.equal(state.score[team],1)
+      assert.equal(state.stats[team].shots,2)
+      assert.equal(state.stats[team].shotsOnTarget,1)
+      assert.equal(state.stats[other].fouls,1)
+      assert.equal(state.stats[other].yellowCards,1)
+    }
+    for (const {events} of views) {
+      assert.equal(events.filter(e=>e.type==='goal').length,1)
+      assert.deepEqual(events.filter(e=>e.type==='card').map(e=>[e.playerId,e.color]),[[marker.id,'yellow']])
+    }
+  })
+}
+
 for (const team of [0,1]) for (const [scenario,x,gap,goalTick] of [
   ['same tick',52.18,.65,1], ['next tick',52.13,.65,2],
   ['at expiry',52.18,.65,1], ['challenge after goal',52.20,1.40,1]

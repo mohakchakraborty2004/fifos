@@ -173,11 +173,12 @@ export function resolveImpacts(s, ctx, players, challenges) {
           const sign = !gap ? 0 : keeper === a ? -1 : 1
           const locked = ctx.recoveryLocked?.has(p.id) || p.recovery > 0
           const move = locked ? null : ctx.commands[p.id]?.move
-          const drive = move ? clamp(sign * dot(move, normal) / Math.max(1, Math.hypot(move.x, move.z))) : 0
+          const magnitude = move ? Math.hypot(move.x, move.z) : 0
+          const drive = move ? clamp(sign * dot(move, normal) / Math.max(1, magnitude)) : 0
           ctx.evidence.push({ type: 'keeperContact', playerId: p.id, team: p.team, victimId: keeper.id,
             pos: { ...p.pos }, t, depth: Math.max(0, diameter - gap),
             playerIn: sign * dot(p.vel, normal) || 0, keeperIn: -sign * dot(keeper.vel, normal) || 0,
-            speed: Math.hypot(p.vel.x, p.vel.z), drive })
+            speed: Math.hypot(p.vel.x, p.vel.z), drive, moveStrength: Math.min(1, magnitude) })
         }
       }
     }

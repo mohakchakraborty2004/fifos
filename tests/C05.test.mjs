@@ -276,7 +276,7 @@ test('held keeper evidence captures both pair orientations before a new stumble'
     const [{ t, ...e }] = ctx.evidence
     assert.ok(Math.abs(t - 0.4) < 1e-10)
     assert.deepEqual(e, { type: 'keeperContact', playerId: p.id, team: p.team, victimId: keeper.id,
-      pos: v(), depth: 0.56 - 0.5, playerIn: 6, keeperIn: 0, speed: 6, drive: 0.6 })
+      pos: v(), depth: 0.56 - 0.5, playerIn: 6, keeperIn: 0, speed: 6, drive: 0.6, moveStrength: 1 })
     assert.equal(p.impact.kind, 'stumble')
     assert.ok(p.recovery > 0 && p.vel.x * sign < 6 && p.pos.x * sign < 0)
     assert.deepEqual(ctx.contacts, [])
@@ -301,11 +301,35 @@ test('inward drive is distinct from speed, keeper motion and pre-existing recove
   assert.equal(coast.speed, 5)
   assert.equal(coast.keeperIn, 2)
   assert.equal(coast.drive, 0)
+  assert.equal(coast.moveStrength, 0)
   assert.equal(observe(v(0, 0.25), v()).drive, 0.25)
-  assert.equal(observe(v(0, 1), v(0, 2), dt).drive, 0)
+  const locked = observe(v(0, 1), v(0, 2), dt)
+  assert.equal(locked.drive, 0)
+  assert.equal(locked.moveStrength, 0)
   assert.equal(observe(v(0, -1), v(0, -1)).playerIn, -1)
   assert.equal(observe(v(0, -1), v(0, -1)).drive, 0)
   assert.equal(observe(v(1), v(3)).playerIn, 0)
+})
+
+test('keeper contact keeps analog strength separate from inward heading', () => {
+  function sample(move) {
+    const { s, ctx, a, b } = fixture('none')
+    s.ball.heldBy = b.id
+    b.pos.x = 0.54
+    a.vel = v(3)
+    ctx.commands[a.id].move = move
+    planDuels(s, ctx)
+    const [e] = ctx.evidence
+    return e
+  }
+  for (const scale of [0, 1e-8, 0.7, 0.85, 1, 2]) {
+    for (const degrees of [0, 29, 44.9, 45.1, 120]) {
+      const angle = degrees*Math.PI/180
+      const { drive, moveStrength } = sample(v(scale*Math.cos(angle), scale*Math.sin(angle)))
+      assert.ok(Math.abs(moveStrength - Math.min(1, scale)) < 1e-12)
+      assert.ok(Math.abs(drive - moveStrength*Math.max(0, Math.cos(angle))) < 1e-12)
+    }
+  }
 })
 
 test('only original opposing pairs with the holder supply evidence', () => {
@@ -435,6 +459,7 @@ test('B04 input through B03, C04, C05 and B02', {
     planDuels(s, ctx)
     assert.ok(ctx.evidence[0].playerIn > 0)
     assert.equal(ctx.evidence[0].drive, 0)
+    assert.equal(ctx.evidence[0].moveStrength, 0)
   })
 
   function play(x, attacking, index = 1) {

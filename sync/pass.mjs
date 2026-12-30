@@ -73,6 +73,21 @@ export function groundPass(a, b) {
 /** A predicted local can step into an otherwise clear bracket.
  * @param {State} out @param {Frame} a @param {Frame} b @param {Pass} pass */
 export function obstructed(out, a, b, pass) {
+  // At a cursor tie the preceding bracket still owns the endpoint.
+  // Rolling approach motion is linear, so check the entire segment
+  // against the displayed roots without including empty box corners.
+  // Keep the conservative bounds for the split itself and other motion.
+  if (b.tick <= pass.start && rolling(a.ball) && rolling(b.ball)) {
+    const u = a.ball.pos, v = b.ball.pos
+    const dx = v.x - u.x, dz = v.z - u.z
+    const lengthSq = dx * dx + dz * dz
+    return a.players.length !== out.players.length || out.players.some(p => {
+      if (p.red) return false
+      const x = p.pos.x - u.x, z = p.pos.z - u.z
+      const t = lengthSq === 0 ? 0 : Math.max(0, Math.min(1, (x * dx + z * dz) / lengthSq))
+      return Math.hypot(x - dx * t, z - dz * t) <= clearance
+    })
+  }
   const pos = b.tick === pass.end ? pass.pos : b.ball.pos
   return !clear(a, b, pos, out)
 }

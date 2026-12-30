@@ -1979,9 +1979,9 @@ function passing() {
   return { state, id, pos, hit, kick }
 }
 
-test('unselected rolling pass follows its player clock through first crossing, clean and paired 30/60', () => {
+test('unselected rolling pass follows its player clock through first crossing, clean and paired 30/60/120', () => {
   const { state, id, pos, hit, kick } = passing()
-  for (const seat of [0, 1]) for (const paired of [false, true]) for (const stride of [1, 2]) {
+  for (const seat of [0, 1]) for (const paired of [false, true]) for (const stride of [.5, 1, 2]) {
     const timing = {}
     let now = 0, previous, priorTick, seen = false, crossed = false
     const client = createSync({ seat, send: assert.fail, now: () => now })
@@ -2032,6 +2032,40 @@ test('unselected rolling pass follows its player clock through first crossing, c
     }
     assert.ok(seen && crossed)
     client.dispose()
+  }
+})
+
+test('rolling approach distinguishes corner clearance from a real obstruction at a cursor tie', () => {
+  const { state, id } = passing()
+  for (const seat of [0, 1]) for (const offset of [-.001, 0, .001]) {
+    for (const blocked of [false, true]) {
+      let now = 0
+      const timing = {}
+      const client = createSync({ seat, send: assert.fail, now: () => now })
+      // Like the 948–951 approach to Osk. The clear root is 392 mm from
+      // the start, 505 mm from the end, but only 373 mm from a box corner.
+      // The blocker clears both endpoints and intersects the segment inside.
+      const root = blocked ? { x: -.375, z: 4.635 } : { x: -.637, z: 4.644 }
+      for (const i of [30, 33, 36]) {
+        const s = state(i)
+        if (i === 30) s.ball.pos.z += .02
+        local(s, seat).pos = root
+        now = i === 36 ? 95 : (i - 30) * 1000 / 60
+        assert.ok(client.receive(encodeSnapshot(s, null, i, epoch + (i - 30) * 1000 / 60)))
+      }
+      // Last arrival was 5 ms early, adding 2 * 5/8 ms of jitter delay.
+      const at = now + 1.25 + offset * 1000 / 60
+      for (const time of [at, at, at + 1000 / 120]) {
+        const sample = client.sample(time, timing)
+        const pose = timing.playerTicks[id.playerId]
+        if (time === at) assert.ok(Math.abs(pose - (id.tick - 3 + offset)) < 1e-9)
+        const conflict = blocked && offset <= 0
+        assert.equal(timing.ballTick, conflict ? id.tick : pose)
+        assert.deepEqual(timing.splitTouch, conflict ? undefined : id)
+        if (!conflict) assert.ok(Math.hypot(sample.ball.pos.x - root.x, sample.ball.pos.z - root.z) > .39)
+      }
+      client.dispose()
+    }
   }
 })
 

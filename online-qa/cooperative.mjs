@@ -5,12 +5,43 @@ const right = { x: 1, z: 0 }
 const left = { x: -1, z: 0 }
 const chase = [{ move: right, aim: right, sprint: true }, { move: left, aim: left, sprint: true }]
 
+/** @typedef {import('../contracts/index.mjs').Event} MatchEvent */
+/** @typedef {import('../contracts/index.mjs').Touch} Touch */
+/** @typedef {import('../contracts/index.mjs').State} State */
+/** @typedef {{seq:number, tick:number}} InputStamp */
+/** @typedef {{side:0|1, playerId:string, action:string, press:InputStamp, hold:InputStamp, release:InputStamp}} Gesture */
+/**
+ * Evidence recorded by the end of a successful run.
+ * @typedef {object} CooperativeEvidence
+ * @property {Record<string, Gesture[]>} controls
+ * @property {string} stage
+ * @property {InputStamp} duplicate
+ * @property {MatchEvent} shot
+ * @property {MatchEvent} catch
+ * @property {MatchEvent & Touch & {type:'kick', kind:'throw'}} throw
+ * @property {MatchEvent & {type:'goal', team:0|1}} goal
+ * @property {Touch} lastTouch
+ * @property {MatchEvent} restart
+ * @property {MatchEvent} pass
+ * @property {MatchEvent[]} tackles
+ * @property {State['score']} score
+ * @property {State['stats']} stats
+ */
+
+/**
+ * @template {Pick<CooperativeEvidence, 'controls'> & Partial<CooperativeEvidence>} E
+ * @overload
+ * @param {object[]} peers
+ * @param {Function} compare
+ * @param {E} evidence The caller initializes controls. A failed run retains partial observations.
+ * @returns {Promise<void>}
+ */
 /** A single cooperative own goal. The away player takes control after a
  * catch and deliberately distributes into the away goal. Neither the keeper
  * nor the referee is replaced. All durations are in 60 Hz input samples.
  * @param {object[]} peers Independent loopback WebSocket clients
  * @param {Function} compare Compare authoritative frames at a shared tick
- * @param {object} evidence Public observations, retained even on failure
+ * @param {CooperativeEvidence} evidence Public observations, retained even on failure
  */
 export async function cooperativeGoal(peers, compare, evidence) {
   const [home, away] = peers
@@ -87,6 +118,7 @@ export async function cooperativeGoal(peers, compare, evidence) {
   home.send('input', { command: shot })
   evidence.duplicate = { seq: shot.seq, tick: held.tick }
   await gesture('ownGoal', [1], 'pass', 12, [{}, { aim: right }])
+  /** @type {State & {phase:'goal', lastTouch: Touch}} */
   const goal = await wait('own goal', s => s.phase === 'goal')
   evidence.throw = kick(evidence.controls.ownGoal[0], 'throw')
   assert.equal(evidence.throw.playerId, keeper.id)

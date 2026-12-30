@@ -533,6 +533,98 @@ test('only accepted match tactics advance the sequence across retries, reloads a
   }
 })
 
+for (const team of [0, 1]) for (const kind of ['corner', 'throw', 'direct']) {
+  test(`replacing the prepared ${kind} taker on seat ${team} drops only their pending controls`, t => {
+    const { pair, connect, loops, simulation } = setup(t, { monotonicNow: () => 0 })
+    const sign = team ? -1 : 1
+    const outId = clubs[team].xi[9]
+    const inId = team ? 'VGR-cor' : 'CBA-nor'
+    let state
+    Object.assign(simulation, integrated)
+    simulation.create = config => {
+      state = integrated.create({ ...config, seed: 42 })
+      state.lifecycle.started = true
+      state.phase = 'restart'
+      state.restart = { kind, team, takerId: outId, pos: { x: 35 * sign, z: kind === 'direct' ? 0 : 34 } }
+      const keeper = effectiveKeeper(state, team)
+      keeper.red = true
+      state.personnel[team].dismissed.push(keeper.id)
+      effectiveKeeper(state, team).pos = { x: (kind === 'corner' ? 51 : 34) * sign, z: kind === 'direct' ? 0 : 33 }
+      return state
+    }
+    const { a, b, load } = pair()
+    const matchId = load()
+    const [owner, opponent] = team ? [b, a] : [a, b]
+    const advance = ticks => loops[0].advance(ticks / 60)
+    const pass = (seq, edge) => input(matchId, { tick: state.tick + 1, seq, action: 'pass', edge,
+      held: 0.1, aim: { x: -0.5 * sign, z: -1 }, move: { x: 0, z: 0 } })
+    advance(3)
+    owner.post('input', pass(1, 'press'))
+    advance(3)
+    assert.equal(state.restart.charge.action, 'pass')
+    const old = pass(2, 'release')
+    owner.post('input', old)
+    owner.post('input', pass(3, 'press'))
+    opponent.post('input', input(matchId, { tick: 7, seq: 8, action: 'none', edge: 'hold' }))
+    owner.post('tactics', { matchId, seq: 1, outId, inId })
+    assert.equal(owner.last('error'), undefined)
+    assert.ok(!state.players.some(p => p.id === outId))
+    advance(3)
+    assert.equal(state.phase, 'restart')
+    assert.equal(state.restart.charge, undefined)
+    const replacement = state.restart.takerId
+    assert.ok(replacement && replacement !== outId)
+    assert.equal(opponent.last('snapshot').ack, 8)
+    const frame = owner.last('snapshot')
+    assert.deepEqual([frame.state.tick, frame.ack, frame.inputSeq], [9, 1, 3])
+    assert.equal(owner.post('input', old).code, 'STALE_SEQ')
+
+    owner.close()
+    const fresh = connect()
+    fresh.post('resume', { token: owner.last('welcome').token })
+    const restored = fresh.last('snapshot')
+    assert.deepEqual([restored.ack, restored.inputSeq], [1, 3])
+    assert.equal(fresh.post('input', old).code, 'STALE_SEQ')
+    const quick = pass(4, 'release')
+    fresh.post('input', quick)
+    advance(1)
+    assert.equal(state.phase, 'live')
+    assert.equal(fresh.last('snapshot').ack, 4)
+    assert.equal(fresh.post('input', quick).code, 'STALE_SEQ')
+    advance(3)
+    assert.deepEqual(state.events.filter(e => e.reason === 'taken').map(e => e.playerId), [replacement])
+  })
+}
+
+test('only an accepted substitution of the active prepared taker invalidates a queued quick kick', t => {
+  const { pair, loops, steps, simulation } = setup(t)
+  const { a, load } = pair()
+  const matchId = load()
+  const tick = () => loops[0].advance(1 / 60)
+  tick()
+  const state = steps[0].state
+  const [takerId, other] = clubs[0].xi.slice(8)
+  const cmd = controls(matchId)
+  const cases = [{ rejected: true }, { outId: other }, { team: 1 }, { preparedTick: null },
+    { released: true }, { phase: 'stoppage' }, { phase: 'kickoff', replace: true }]
+  for (const { phase = 'restart', rejected, outId = takerId, replace, ...restart } of cases) {
+    state.phase = phase
+    state.restart = { kind: phase === 'kickoff' ? 'kickoff' : 'direct', team: 0, takerId, preparedTick: 0, ...restart }
+    simulation.message = () => {
+      if (rejected) return { ok: false }
+      if (outId === takerId) delete state.restart.takerId
+      return { ok: true }
+    }
+    const queued = cmd('pass', 'release')
+    a.post('input', queued)
+    a.post('tactics', { matchId, seq: queued.command.seq, outId, inId: 'CBA-fel' })
+    const expected = replace ? cmd('pass', 'release') : queued
+    if (replace) a.post('input', expected)
+    tick()
+    assert.deepEqual(steps.at(-1).inputs[0], expected.command)
+  }
+})
+
 test('reliable events, major snapshots, two votes, fresh rematch tokens and stale match rejection', t => {
   const { pair, loops, simulation, connect } = setup(t)
   const { a, b, load } = pair()

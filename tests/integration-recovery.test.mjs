@@ -625,6 +625,7 @@ test('offline switches survive substitutions, Menu and Lineup and reset with the
   assert.equal(await dialog.locator('.pitch [data-id="CBA-dem"], .bench [data-id="CBA-fel"]').count(),0)
   assert.ok(await button(page,'Substitute').isDisabled())
   // The disabled button loses focus, but the modal must still pause the loop.
+  await page.waitForFunction(()=>document.activeElement===document.body,null,{timeout:2000})
   assert.ok(await page.evaluate(()=>document.activeElement===document.body))
   await advance(60)
   assert.ok(await dialog.isVisible())

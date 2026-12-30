@@ -338,6 +338,7 @@ test('editor.isOpen follows native dismissal, submission and teardown without mo
   assert.ok(await confirm.evaluate(button => button.matches(':focus')))
   await confirm.click()
   assert.ok(await confirm.isDisabled())
+  await page.waitForFunction(() => document.activeElement === document.body, undefined, { timeout: 5000 })
   assert.ok(await page.evaluate(() => document.activeElement === document.body))
   assert.equal(await isOpen(), true)
   assert.deepEqual(await page.evaluate(() => sent[1]), { ...change, seq: 2 })

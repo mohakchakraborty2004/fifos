@@ -1268,6 +1268,54 @@ test('lateral reception plants before the roll and transfers support for the pas
   }
 })
 
+test('lateral step needs forward travel, closing distance and a stable heading', async () => {
+  const {createLeg} = await import('../motion/legs.mjs')
+  const {createLateralReception} = await import('../motion/lateral.mjs')
+  const s = samples().live
+  s.possession = null
+  const p = s.players[0]
+  p.pos = {x:0,z:0}
+  const model = modelFor(p)
+  for (const sign of [-1,1]) {
+    // All four rolls enter the control radius from the flank. Standing
+    // still, travelling with the roll and rapidly turning need no new plant.
+    for (const [speed,vz,spin,load] of [[1.5,0,0,1],[.12,0,0,0],[2,1.7,0,0],[1.5,0,9,0]]) {
+      const legs = [createLeg(THREE,model.joints,'left',1),createLeg(THREE,model.joints,'right',-1)]
+      const roll = createLateralReception(THREE,model.root,legs)
+      s.ball.pos = {x:sign*1.3,y:.11,z:.46}
+      s.ball.vel = {x:-sign*7,y:0,z:vz}
+      roll.sample(s,p.pos,0,sign*spin,speed,.46,sign*1.3,speed,0,0,DT,true,false,false,null,Infinity)
+      assert.equal(roll.limit>0,!!load,JSON.stringify({speed,vz,spin,sign}))
+    }
+  }
+  model.dispose()
+})
+
+test('an early support release comes through the turn without a last-frame chase', () => {
+  for (const mirror of [false,true]) for (const phase of [.2,.24]) {
+    const frames = lateralFrames(mirror,'receive').filter(s=>s.tick%2)
+    const m = modelFor(frames[0].players[0])
+    const trail = mirror ? m.joints.leftFoot : m.joints.rightFoot
+    for (const s of frames) {
+      const p = s.players[0]
+      // Vary the approach and stride before the first reachable roll.
+      const offset = Math.max(0,2350-s.tick)*.02
+      p.pos.x -= offset
+      p.pos.z += mirror ? -offset : offset
+      p.stride = (p.stride+phase)%1
+      const before = trail.getWorldPosition(vector())
+      m.draw(s,30,{tickFraction:1},p)
+      if (s.tick===2359) for (const mesh of surfaces(m.root))
+        close(bootDistance(mesh,mirror?'right':'left',s.ball.pos),.11,.01)
+      if (s.tick>2359 && s.tick<=2369) {
+        const step = trail.getWorldPosition(vector()).distanceTo(before)
+        assert.ok(step<.32,JSON.stringify({mirror,phase,tick:s.tick,step}))
+      }
+    }
+    m.dispose()
+  }
+})
+
 test('lateral reception releases an aborted load and leaves wide rolls and online poses alone', () => {
   for (const mirror of [false,true]) {
     const live = lateralFrames(mirror,'receive')

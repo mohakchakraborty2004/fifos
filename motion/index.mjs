@@ -660,7 +660,7 @@ function createSolver(THREE, { root, joints }) {
       const recoverMiss = contact?.missed && age<.1
       const releasingPlant=moving && dribble && contact.named && contact.cycle>1.8 && leg!==kicking && age<.10 && leg.loaded
       const limit = releasingPlant ? 8 : regain>.22 && regain<.48 && age>.32 ? 4.5 : recoverMiss ? 8 : (strike && (kicking===leg || dribble || contact?.exchange)) ||
-        (contact?.running && age<.57) ? 15 : firstStep ? 3.4 :
+        (contact?.running && age<.57) ? (lateralRoll.swing===leg ? 9.5 : 15) : firstStep ? 3.4 :
         pivot.stance>.018 && speed<5.4 && !strike ? (speed<3.6 ? 5.7 : 9.6) : lateralRoll.limit
       const replant = lateralRoll.plant===leg || moving && dribble && ((contact.heel && age>.07 && leg.target.y<leg.sole+.006) ||
         (gait.marking>.85 && age>.065) ||

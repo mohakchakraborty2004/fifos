@@ -27,6 +27,9 @@ export function createLateralReception(THREE,root,legs) {
   let recovery
   /** @type {Leg | undefined} */
   let plant
+  /** @type {Leg | undefined} */
+  let swing
+  let earlyRelease = false
   let side = 0, settle = 0
 
   /** @param {Leg} leg */
@@ -41,7 +44,8 @@ export function createLateralReception(THREE,root,legs) {
    * @param {number} lag @param {number} dt @param {boolean} enabled @param {boolean} reset
    * @param {boolean} strike @param {Leg | null | undefined} receiving @param {number} age */
   function sample(s,pos,yaw,spin,speed,front,across,forward,lateral,lag,dt,enabled,reset,strike,receiving,age) {
-    plant = undefined
+    swing = plant = undefined
+    if (!receiving || age<=tick || reset || !enabled) earlyRelease = false
     if (!enabled || reset || strike) {
       approach = recovery = undefined
       settle = 0
@@ -52,6 +56,19 @@ export function createLateralReception(THREE,root,legs) {
     // After cushioning into a turn, let the receiving foot take the load
     // while the other leg comes through. Never swap the confirmed foot.
     if (receiving && receiving.sign===side && age<.20 && spin*side>3 && speed<3.2) {
+      // When the turn has already unloaded the trailing foot, bring it
+      // under the hip before it has to swing across the new heading.
+      // A late release has a shorter path and retains its gait timing.
+      const trail = legs[Number(side>0)]
+      if (!trail.loaded && age>.024 && age<.139) {
+        if (age<.065) earlyRelease = true
+        if (earlyRelease) {
+          swing = trail
+          const gain = smooth((age-.016)/.083)*(1-smooth((age-.093)/.045))
+          mark.set(pos.x-c*side*.155,trail.sole+.092,pos.z+sn*side*.155)
+          trail.pose(mark,yaw-side*.1,0,gain*.65)
+        }
+      }
       const weight = smooth((age-.030)/.105)
       if (weight>.95) plant = receiving
       if (receiving.loaded) lock(receiving)
@@ -78,8 +95,11 @@ export function createLateralReception(THREE,root,legs) {
     const disc = closing*closing-speed2*(front*front+across*across-radius*radius)
     const eta = disc>0 && closing>0 ? Math.max(0,(closing-Math.sqrt(disc))/speed2) : Infinity
     const rate = Math.abs(cross)
+    // Both the runner's forward travel and the distance closed along
+    // that axis must justify a step. Reject a rapidly rotating forecast.
     if (!recovery && !approach && rolling && speed<3.6 && front>.14 &&
-        eta>4*tick && eta<.128 && cross*across<0 && Math.abs(across+cross*eta)>.24 &&
+        eta>4*tick && eta<.128 && Math.min(forward,-along)*eta>radius*.12 && Math.abs(spin)*eta<.6 &&
+        cross*across<0 && Math.abs(across+cross*eta)>.24 &&
         rate>4.8 && rate<9.5 && Math.abs(along)<rate*.55 && Math.abs(v.x*sn+v.z*c)<rate*.35) {
       const leg = legs[Number(across<0)]
       approach = {leg,support:legs[Number(across>0)],sign:leg.sign,weight:0}
@@ -146,5 +166,6 @@ export function createLateralReception(THREE,root,legs) {
     }
   }
 
-  return {sample, get plant(){return plant}, get limit(){return approach || recovery || settle>0 ? 9.5 : 0}}
+  return {sample, get plant(){return plant}, get swing(){return swing},
+    get limit(){return approach || recovery || settle>0 ? 9.5 : 0}}
 }

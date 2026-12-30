@@ -64,6 +64,7 @@ export function createEventHistory() {
       // Authoritative payloads and ordering win same-tick ties. Never modify
       // the decoder's baseline, including on an oversized foreign snapshot.
       for (const event of changed.slice(-OFFICIAL)) {
+        if (!event) continue
         official.add(event.id)
         records.delete(event.id)
         records.set(event.id, event)

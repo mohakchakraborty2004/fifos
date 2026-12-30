@@ -1,3 +1,5 @@
+import { recordPresentation } from './presentation.mjs'
+import { confirmedShot, traceShot, drawShot } from './shot.mjs'
 import { createFlight } from './flight.mjs'
 
 /** @typedef {import('../contracts/index.mjs').State} State */
@@ -49,7 +51,7 @@ function interpolatePlayer(out, a, b, weight) {
  */
 export function createBuffer() {
   const flight = createFlight()
-  /** @type {{state:Pick<State,'tick'|'players'|'ball'|'lastTouch'> & {weather?:string},time:number,serverTime:number,arrival:number}[]} */
+  /** @type {{state:Pick<State,'tick'|'players'|'ball'|'lastTouch'|'selected'> & {weather?:string},time:number,serverTime:number,arrival:number}[]} */
   const frames = []
   /** @type {Map<string,number>} First usable pose after a per-player cut. */
   const starts = new Map()
@@ -58,6 +60,9 @@ export function createBuffer() {
   let jitter = 0
   let cursor = -Infinity
   let ballStart = -Infinity
+  let lastDraw = -Infinity
+  /** @type {import('./shot.mjs').Shot|undefined} */
+  let shot
 
   /** @param {State} state @param {number} serverTime @param {number} arrival @param {0|1} [seat]
    * @param {string[]} [placements] Players repositioned even if the distance is small. */
@@ -66,6 +71,8 @@ export function createBuffer() {
     const prev = frames.at(-1)
     if (prev && arrival - prev.arrival > 500) {
       // A shared pause or suspended tab breaks the previous clock mapping.
+      shot = undefined
+      lastDraw = ballStart = -Infinity
       frames.length = 0
       starts.clear()
       flight.reset()
@@ -88,7 +95,8 @@ export function createBuffer() {
       if (touch?.tick !== prev.state.lastTouch?.tick ||
           touch?.playerId !== prev.state.lastTouch?.playerId ||
           state.ball.heldBy !== prev.state.ball.heldBy) {
-        ballStart = time
+        shot = prev.time >= ballStart ? confirmedShot(prev.state, state) : undefined
+        if (!shot) ballStart = time
       }
     }
     // Follow the earliest arrival, drifting slowly towards a higher latency.
@@ -96,7 +104,7 @@ export function createBuffer() {
     const { tick, players, ball, lastTouch } = state
     selected = state.selected[seat]
     const weather = state.phase === 'live' && !state.restart ? state.settings?.weather : undefined
-    frames.push({ state: { tick, players, ball, lastTouch, weather }, time, serverTime, arrival })
+    frames.push({ state: { tick, players, ball, lastTouch, weather, selected: state.selected }, time, serverTime, arrival })
     if (frames.length > MAX_FRAMES) frames.shift()
     for (const [id, start] of starts) if (start <= frames[0].time) starts.delete(id)
   }
@@ -106,7 +114,7 @@ export function createBuffer() {
    * @returns {number|undefined} Simulation tick of the ball actually displayed.
    */
   function apply(out, seat, now, playerTicks) {
-    if (frames.length < 2) return out.tick
+    if (frames.length < 2) return recordPresentation(out, out.tick)
     const delay = FRAME_MS + Math.min(100, 2 * jitter)
     cursor = Math.max(cursor, Math.min(frames[frames.length - 1].time, now - offset - delay))
     let i = 1
@@ -135,18 +143,31 @@ export function createBuffer() {
       }
     }
 
+    if (shot?.finishAt !== undefined && poseTick !== shot.finishAt) shot = undefined
+    const trace = shot && traceShot(shot, out, poseTick, poseTick - lastDraw, a.time < ballStart)
+    lastDraw = poseTick
+    if (shot && !trace) {
+      // A missed entry takes the stock contact cut. After entry, cancel
+      // the cue but finish the confirmed path unless authority took over.
+      if (!shot.begun) ballStart = shot.to * TICK_MS
+      if (!shot.begun || poseTick >= shot.to) shot = undefined
+    }
+    if (shot && a.time >= ballStart && drawShot(shot, out.ball, poseTick, a.state, b.state)) {
+      return recordPresentation(out, poseTick, trace)
+    }
+
     // Show an official contact immediately. Do not rewind the ball across it
     // when the rest of the delayed scene catches up.
     if (a.time >= ballStart) {
       if (!flight.apply(a.state, b.state, poseTick, out)) {
         interpolateBody(out.ball, a.state.ball, b.state.ball, weight)
       }
-      return poseTick
+      return recordPresentation(out, poseTick, trace)
     }
     const contact = frames.find(f => f.time === ballStart)
     if (contact) {
       interpolateBody(out.ball, contact.state.ball, contact.state.ball, 0)
-      return contact.state.tick
+      return recordPresentation(out, contact.state.tick)
     }
   }
 

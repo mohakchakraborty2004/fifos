@@ -9,6 +9,7 @@ import { movePlayer } from '../movement/index.mjs'
 import { prepareRestart } from '../restarts/index.mjs'
 import { createReplay } from '../replay/index.mjs'
 import { createBuffer } from '../sync/interpolation.mjs'
+import { readPresentation } from '../sync/presentation.mjs'
 import { createSync, encodeSnapshot } from '../sync/index.mjs'
 
 const epoch = 1800000000000
@@ -2035,3 +2036,152 @@ for (const rtt of [50, 100, 180]) {
     })
   }
 }
+
+// A rolling approach and one confirmed, selected strike in (3,6].
+/** @param {0|1} [seat] */
+function shotWindow(seat = 0) {
+  const { live } = samples()
+  live.tick = 0
+  local(live, 1).pos.z = 8
+  const prior = advance(live), end = advance(prior)
+  prior.ball = predictFlight(live.ball, .05)
+  const pos = predictFlight(prior.ball, .02).pos
+  const hit = { tick: 5, t: .2, kind: 'shot', playerId: live.selected[0], team: 0,
+    foot: 'R', pos, deliberate: true, save: false }
+  end.lastTouch = hit
+  end.events = [{ ...hit, id: live.matchId + ':1', type: 'kick' }]
+  end.ball = predictFlight({ ...prior.ball, pos, vel: { x: 21, y: 3, z: 0 } }, .03)
+  let now = 0
+  const client = createSync({ seat, send: assert.fail, now: () => now })
+  /** @param {import('../contracts/index.mjs').State} s */
+  const push = (s, at = s.tick, revision = s.tick + 1) => {
+    now = at * 1000 / 60
+    assert.ok(client.receive(published(encodeSnapshot(s, null, 0, epoch + s.tick * 1000 / 60), revision)))
+  }
+  /** @param {number} t */
+  const draw = t => {
+    now = t * 1000 / 60
+    /** @type {{ballTick?:number}} */
+    const timing = {}
+    const s = client.sample(now, timing)
+    if (!s) throw Error('missing live draw')
+    const p = readPresentation(s)
+    if (!p) throw Error('missing cursor')
+    assert.equal(p?.ballTick, timing.ballTick)
+    return { s, p }
+  }
+  push(live)
+  push(prior)
+  draw(5)
+  return { client, push, draw, end }
+}
+
+test('live shot metadata belongs to one draw, including end repeats and ordinary recovery', () => {
+  for (const seat of /** @type {const} */ ([0, 1])) {
+    const { client, push, draw, end } = shotWindow(seat)
+    const packet = structuredClone(end)
+    push(end)
+    const start = draw(6)
+    if (!start.p.trace) throw Error('expected trace')
+    assert.equal(start.p.trace.end, false)
+    assert.equal(start.p.trace.events[0].id, end.events[0].id)
+    assert.equal(start.p.trace.events[0].age, start.p.ballTick - 4.2)
+    assert.equal(readPresentation(structuredClone(start.s)), undefined)
+    assert.equal(readPresentation(JSON.parse(JSON.stringify(start.s))), undefined)
+    assert.equal(readPresentation(end), undefined)
+    const repeat = client.sample()
+    assert.deepEqual(repeat && readPresentation(repeat), start.p)
+    assert.deepEqual(draw(6), start)
+    assert.notEqual(draw(6).s, start.s)
+    assert.ok(Object.isFrozen(start.p.trace.events[0]))
+    draw(7)
+    assert.ok((draw(8).p.trace?.events[0].age ?? 0) > 0)
+    const finish = draw(9)
+    assert.deepEqual(finish.s.ball, end.ball)
+    assert.equal(finish.p.trace?.end, true)
+    assert.deepEqual(draw(10), finish)
+    push(advance(end), 10)
+    const after = draw(11)
+    assert.ok(after.p.ballTick > finish.p.ballTick)
+    assert.equal(after.p.trace, undefined)
+    assert.deepEqual(end, packet)
+  }
+})
+
+test('incomplete or inconsistent shot evidence takes the ordinary contact cut', () => {
+  for (const patch of [{ pos: null }, { pos: 'invalid' }, { pos: { x: 0, z: 0 } },
+    { pos: { x: 0, y: Infinity, z: 0 } }, { t: undefined }, { t: -.5 }, { t: 1.1 },
+    { id: '' }, { playerId: 'other' }, { team: 1 }, { foot: 'L' }, { type: 'touch' }]) {
+    const { push, draw, end } = shotWindow()
+    Object.assign(end.events[0], patch)
+    push(end)
+    assert.deepEqual(draw(6).p, { ballTick: 6 })
+  }
+  for (const events of [[], [null], [{}]]) {
+    const { push, draw, end } = shotWindow()
+    end.events = events
+    push(end)
+    assert.deepEqual(draw(6).p, { ballTick: 6 })
+  }
+})
+
+test('late conflict cancels without rearming, including a held cursor', () => {
+  const { client, push, draw, end } = shotWindow()
+  push(end)
+  const active = draw(6)
+  assert.ok(active.p.trace)
+  const conflict = /** @type {const} */ ({ v: 1, type: 'event', event: { id: end.matchId + ':2', type: 'post', tick: 7 } })
+  assert.ok(client.receive(conflict))
+  assert.equal(draw(6).p.trace, undefined)
+  assert.equal(client.receive(conflict), false)
+  for (const t of [6, 7, 8, 9]) assert.equal(draw(t).p.trace, undefined)
+  assert.deepEqual(draw(9).s.ball, end.ball)
+})
+
+test('a replaced sample, reconnect, phase cut, suspension or missed entry cannot replay a strike', () => {
+  for (const mode of ['correction', 'resume', 'phase', 'suspend', 'seek', 'skip', 'dispose']) {
+    const { client, push, draw, end } = shotWindow()
+    push(end)
+    if (mode !== 'skip') assert.ok(draw(6).p.trace)
+    if (mode === 'correction') push(end, 6, 8)
+    if (mode === 'resume') {
+      const welcome = samples().reconnect[2]
+      if (welcome.type === 'welcome') client.receive(welcome)
+      assert.equal(client.sample(), null)
+      push(end, 7, 8)
+    }
+    if (mode === 'phase') push({ ...advance(end), phase: 'stoppage' })
+    if (mode === 'suspend') push(advance(end), 50)
+    if (mode === 'seek') push(advance(end, 30))
+    if (mode === 'dispose') {
+      client.dispose()
+      assert.equal(client.sample(), null)
+      continue
+    }
+    assert.equal(draw(mode === 'suspend' ? 50 : 9).p?.trace, undefined)
+  }
+})
+
+test('a newly confirmed strike can enter on a repeated cursor and a takeover cancels it immediately', () => {
+  const { push, draw, end } = shotWindow()
+  const held = draw(6)
+  assert.equal(held.p.trace, undefined)
+  const hit = end.events[0]
+  end.events.unshift({ ...hit, id: end.matchId + ':0', kind: 'dribble', t: .1 })
+  push(end)
+  const first = draw(6)
+  assert.equal(first.p.ballTick, held.p.ballTick)
+  assert.deepEqual(first.p.trace?.events.map(e => e.id), [end.matchId + ':0', hit.id])
+  assert.deepEqual(draw(6), first)
+  draw(7)
+  const takeover = advance(end)
+  takeover.lastTouch = { ...end.lastTouch, tick: 7, kind: 'block', playerId: end.selected[1], team: 1 }
+  takeover.events.push({ ...takeover.lastTouch, id: end.matchId + ':2', type: 'touch' })
+  takeover.ball.vel.x = -3
+  push(takeover)
+  for (const t of [9, 9, 10, 11]) {
+    const next = draw(t)
+    assert.deepEqual(next.s.ball, takeover.ball)
+    assert.deepEqual(next.p, { ballTick: takeover.tick })
+  }
+})

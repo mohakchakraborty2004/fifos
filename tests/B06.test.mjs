@@ -264,24 +264,29 @@ test('a stale client keeps Reload after its compatible peer acknowledges loading
   assert.equal(await reload.count(),0)
 })
 
-test('VERSION follows only the affected room and load, including an error before a room echo', async t => {
+test('VERSION persists only for the same room and loading match ID', async t => {
   const browser = await browserFor(t)
   if (!browser) return
   const c = await client(browser)
   const {room} = fixture()
   const load = {...room,phase:'loading',matchId:'first'}
   const reload = c.page.getByRole('button',{name:'Reload'})
-  await c.update({room,seat:0})
-  await c.update({error:'VERSION'})
-  await c.update({room:load})
+  await c.update({room:load,seat:0,error:'VERSION'})
   await c.update({room:load,ping:33})
   assert.ok(await reload.isVisible())
-  for (const next of [{...load,matchId:'second'},{...load,code:'BBBBBB'},null]) {
+  for (const next of [{...load,matchId:'second'},{...load,code:'BBBBBB'},{...load,phase:'lobby'},null]) {
     await c.update({room:load,seat:0,error:'VERSION'})
     await c.update({room:next})
     assert.equal(await reload.count(),0)
     assert.equal(await c.page.getByRole('alert').count(),0)
   }
+  await c.update({room,seat:0,error:'VERSION'})
+  await c.update({room:load})
+  assert.equal(await reload.count(),0)
+  const unidentified = {...room,phase:'loading'}
+  await c.update({room:unidentified,error:'VERSION'})
+  await c.update({room:unidentified})
+  assert.equal(await reload.count(),0)
 })
 
 test('creator reload after pre-kickoff departure hides sealed invites until Change Teams', async t => {

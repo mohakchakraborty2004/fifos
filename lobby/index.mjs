@@ -222,9 +222,8 @@ export function createLobby({root, clubs, send, onPractice, onSettings, onContro
         peerEnd = kickoffEnd = null
       }
       // The peer's loaded acknowledgement echoes the same failing load.
-      // An error-only update can also precede the first loading snapshot.
-      const sameLoad = sameRoom && room.phase === 'loading' &&
-        (model.room.phase !== 'loading' || model.room.matchId === room.matchId)
+      const sameLoad = sameRoom && room.phase === 'loading' && model.room.phase === 'loading' &&
+        room.matchId && model.room.matchId === room.matchId
       if (!(sameLoad && model.reload) && !(sameRoom && model.loadTimeout)) {
         model.error = ''
         model.reload = false

@@ -1331,6 +1331,95 @@ test('expiry at zero uses the contact at zero and ignores stale or missing sampl
   }
 })
 
+test('expiry distinguishes missing history, no previous touch and a sampled keeper hold', () => {
+  for (const [history, entering, heldBy, expected] of [
+    [{}, 0, null, undefined],
+    [{ prevLastTouch: undefined }, 0, null, undefined],
+    [{ prevLastTouch: null }, 0, null, 0.4],
+    [{ prevLastTouch: null }, null, 'H', undefined],
+    [{ prevLastTouch: null }, 1, 'K', 0],
+    [{ prevLastTouch: null }, null, 'K', 0.4]
+  ]) {
+    const s = match({ possession: 0 })
+    tick(s, [challenge()])
+    s.tick = 121
+    // The later dribble cannot supply a missing last touch or override a hold.
+    const late = touch('A', 'dribble', 0.6, ball(0))
+    Object.assign(s.players[0], { stride: 0, balance: 1, recovery: 0 })
+    s.lastTouch = late
+    const pos = ball(heldBy === 'H' ? -49 : heldBy === 'K' ? 49 : 0)
+    const ctx = { ...history, dt: 1 / 60, prevPossession: entering, evidence: [], touches: [late],
+      ballSampleAt: 0.4, ballSample: { t: 0.4, pos, vel: { x: 0, y: 0, z: 0 }, heldBy } }
+    assert.equal(evaluateFouls(s, ctx)?.t, expected)
+  }
+})
+
+test('a prior opponent touch identifies control but never times a takeover in the expiry tick', () => {
+  for (const t of [0, 0.4, 1]) for (const entering of [null, 1]) {
+    const s = match({ possession: 0 })
+    tick(s, [challenge({ t })])
+    s.tick = 121
+    s.possession = 1
+    Object.assign(s.players[1], { stride: 0, balance: 1, recovery: 0 })
+    const prevLastTouch = { ...touch('B', 'block', 0.12, ball(0)), tick: 119 }
+    const ctx = { dt: 1 / 60, prevPossession: entering, prevLastTouch, evidence: [], touches: [],
+      ballSampleAt: t, ballSample: { t, pos: ball(0), vel: { x: 0, y: 0, z: 0 }, heldBy: null } }
+    assert.equal(evaluateFouls(s, ctx)?.t, entering === null ? t : 0)
+  }
+})
+
+test('expiry resamples a prior block as the ball rolls into or out of reach, even before a late trap',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { launch, place, xyz } = await import('../sim-qa/support.mjs')
+    const { updatePossession } = await import('../dribble/index.mjs')
+    const make = await matchFactory(42)
+    for (const team of [0, 1]) for (const late of [false, true]) {
+      for (const [x, entering, controls] of [
+        [-0.895, team, false], [-0.87, team, true], [1.01, null, true], [1.03, null, false]
+      ]) for (const by of entering === null ? [team, 1 - team] : [team]) {
+        const { s, runner, marker, context, adjudicate, stepBall } = make()
+        const players = [runner, marker]
+        const offender = players[1 - team]
+        s.possession = team
+        const first = context()
+        first.evidence.push(challenge({ playerId: offender.id, team: offender.team,
+          victimId: players[team].id, pos: point(-20), reckless: true }))
+        assert.equal(adjudicate(first).type, 'advantage')
+        s.tick = 119
+        s.possession = null
+        const p = place(players[by], x, 0)
+        p.stride = 0
+        p.balance = 1
+        launch(s, xyz(0, 0.11), xyz(3))
+        s.lastTouch = { playerId: p.id, team: by, tick: 119, t: 0.12, kind: 'block',
+          deliberate: false, save: false, pos: ball(0) }
+        const before = context()
+        stepBall(s, before)
+        updatePossession(s, before)
+        assert.equal(s.possession, entering)
+        assert.equal(adjudicate(before), null)
+
+        const ctx = context()
+        ctx.prevLastTouch = structuredClone(s.lastTouch)
+        if (late) ctx.contacts.push({ id: 'trap', team: 1 - by, playerId: players[1 - by].id,
+          kind: 'dribble', t: 0.6, radius: 0.1, pos: ball(0.08), vel: xyz(), impulse: xyz(-1) })
+        stepBall(s, ctx)
+        updatePossession(s, ctx)
+        assert.deepEqual(ctx.touches.map(t => t.t), late ? [0.6] : [])
+        assert.equal(ctx.ballSample.t, 0.4)
+        assert.equal(Math.abs(ctx.ballSample.pos.x - x) <= 0.95, controls)
+        const d = adjudicate(ctx)
+        const recall = !controls || by !== team
+        assert.equal(d?.t, recall ? 0.4 : undefined, JSON.stringify({ team, by, x, late }))
+        assert.equal(s.phase, recall ? 'stoppage' : 'live')
+        assert.equal(s.stats[offender.team].fouls, 1)
+        assert.equal(offender.yellow, Number(recall))
+        if (recall) assert.deepEqual(s.restart, { kind: 'direct', team, pos: point(-20) })
+      }
+    }
+  })
+
 test('confirmed dribbles before, at and after expiry respect loose and retained possession',
   requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
     const { matchFactory } = await import('../sim-qa/match.mjs')
@@ -1341,7 +1430,7 @@ test('confirmed dribbles before, at and after expiry respect loose and retained 
       for (const by of [team, 1 - team]) for (const [x, time] of [
         [0.7695, 0.39], [0.77, 0.4], [0.7705, 0.41], [0.78, 0.6], [0.81, null]
       ]) {
-        const { s, runner, marker, context, adjudicate, stepBall } = make()
+        const { s, runner, marker, teams, context, adjudicate, stepBall } = make()
         const players = [runner, marker]
         const offender = players[1 - team]
         s.possession = team
@@ -1352,10 +1441,17 @@ test('confirmed dribbles before, at and after expiry respect loose and retained 
         s.possession = entering
         while (s.tick < 120) assert.equal(adjudicate(context()), null)
 
+        if (entering !== null) {
+          const prior = place(teams[team][7], -0.8, 0)
+          prior.nextDribbleTick = 122
+          s.lastTouch = { playerId: prior.id, team, tick: 120, t: 0.2, kind: 'block',
+            deliberate: false, save: false, pos: ball(0) }
+        }
         place(players[by], x, 0).facing = xy(-1)
         launch(s, xyz(0, 0.11), xyz(3))
         const ctx = context()
         ctx.prevPossession = s.possession
+        ctx.prevLastTouch = structuredClone(s.lastTouch)
         ctx.ballSampleAt = advantageExpiry(s, ctx)
         planTouches(s, ctx)
         stepBall(s, ctx)

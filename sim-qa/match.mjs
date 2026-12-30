@@ -58,7 +58,8 @@ export async function matchFactory(seed) {
         return random / 2**32
       }
       const ctx = {tick:s.tick,dt,rng,emit,disciplineEnabled:true,commands:{},contacts:[],touches:[],evidence:[],
-        prevPossession:s.possession,prevBall:{...s.ball.pos},path:[],clubs}
+        prevPossession:s.possession,prevLastTouch:structuredClone(s.lastTouch ?? null),
+        prevBall:{...s.ball.pos},path:[],clubs}
       const expiry = advantageExpiry(s,ctx)
       return expiry === undefined ? ctx : {...ctx,ballSampleAt:expiry}
     }

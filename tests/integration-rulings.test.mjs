@@ -433,12 +433,13 @@ for (const team of [0,1]) for (const change of ['keeper','outfielder','preview']
   })
 }
 
-async function expiringAdvantage() {
+async function expiringAdvantage(team=0) {
   const match = (await matchFactory(42))()
   const {s,runner,marker,context,adjudicate} = match
-  s.possession = 0
+  s.possession = team
   const initial = context()
-  initial.evidence.push({type:'challenge',kind:'slide',playerId:marker.id,victimId:runner.id,
+  const [victim,offender] = team ? [marker,runner] : [runner,marker]
+  initial.evidence.push({type:'challenge',kind:'slide',playerId:offender.id,victimId:victim.id,
     pos:xy(-20),t:.4,force:.35,reckless:true,speed:3,ballFirst:false})
   adjudicate(initial)
   s.possession = null
@@ -550,6 +551,70 @@ for (const retained of [false,true]) for (const [x,contact,by=1] of [
       [[marker.id,recall?121:122]])
     assert.deepEqual(events.filter(e=>e.type==='whistle').map(e=>e.restart.kind),
       [recall?'direct':'throw'])
+  }
+})
+
+async function rollingAdvantage(team,x,by=team) {
+  const match = await expiringAdvantage(team)
+  const {s,runner,marker} = match
+  const player = place(by ? marker : runner,x,0)
+  player.stride = 0
+  player.balance = 1
+  launch(s,xyz(0,.11),xyz(3))
+  s.lastTouch = {team:by,playerId:player.id,tick:119,t:.9,kind:'block',
+    pos:{...s.ball.pos},save:false,deliberate:false}
+  return match
+}
+
+for (const team of [0,1]) test('opposition rolling into control is observed at expiry for seat '+team,async()=>{
+  const {s,tick,context,stepBall,adjudicate} = await rollingAdvantage(team,1.01,1-team)
+  tick()
+  assert.equal(s.possession,null)
+  const ctx = context()
+  assert.deepEqual(ctx.prevLastTouch,s.lastTouch)
+  assert.notEqual(ctx.prevLastTouch,s.lastTouch)
+  stepBall(s,ctx)
+  assert.equal(ctx.touches.length,0)
+  assert.equal(ctx.ballSample.t,.4)
+  assert.ok(1.01-ctx.ballSample.pos.x<.95)
+  const ruling = adjudicate(ctx)
+  assert.equal(ruling.restart.kind,'direct')
+  assert.equal(ruling.team,team)
+  assert.equal(ruling.t,.4)
+})
+
+// The same ball rolls through both ticks without a new contact. At .4 of
+// tick 121 it has moved about .069 m, with a stationary control radius of .95 m.
+for (const team of [0,1]) for (const [x,entering,inReach] of [
+  [-.895,true,false],[-.87,true,true],[1.01,false,true],[1.03,false,false]
+]) test('advantage samples the rolling ball against seat '+team+' at x='+x,async t=>{
+  const {s,runner,marker} = await rollingAdvantage(team,x)
+  const original = structuredClone(s.advantage.decision.restart)
+  const previous = structuredClone(s.lastTouch)
+  const {host,views,advance} = paired(t,s)
+  advance(120)
+  assert.equal(s.possession,entering?team:null)
+  assert.equal(s.advantage.team,team)
+  advance(121)
+  const recall = !inReach
+  assert.deepEqual(s.lastTouch,previous)
+  assert.equal(s.advantage,null)
+  assert.equal(s.phase,recall?'stoppage':'live')
+  for (const seat of [0,1]) {
+    host.restore(seat)
+    const {state} = views[seat]
+    assert.deepEqual(state.restart,recall?original:null)
+    assert.equal(state.stats[1-team].fouls,1)
+    assert.equal(state.stats[1-team].yellowCards,Number(recall))
+    assert.ok(!Object.hasOwn(state,'prevLastTouch'))
+  }
+  if (!recall) launch(s,xyz(0,.11,33.99),xyz(0,0,20))
+  advance(123)
+  for (const {state,events} of views) {
+    assert.equal(state.stats[1-team].fouls,1)
+    assert.equal(state.stats[1-team].yellowCards,1)
+    assert.deepEqual(events.filter(e=>e.type==='card').map(e=>[e.playerId,e.tick]),
+      [[team?runner.id:marker.id,recall?121:122]])
   }
 })
 

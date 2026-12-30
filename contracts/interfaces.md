@@ -31,7 +31,7 @@ World units are metres and seconds. Y points up, X toward the away goal in perio
 
 Integration and simulation QA capture `ctx.prevPossession` at tick start. A loose ball has explicit null possession. Before physics, C10’s `advantageExpiry(s,ctx)` supplies `ctx.ballSampleAt` only on the expiry tick. B02 records position, velocity and holder at that fraction in `ctx.ballSample`, including contacts at the deadline. C10 evaluates control through that instant. These fields stay on the tick context and are absent from snapshots.
 
-Integration captures `ctx.prevLastTouch` before physics, including explicit null when there has been no touch. C11 uses this history until a confirmed in-play touch supersedes it at or before the first crossing. B02 still owns `s.lastTouch`. The context stays local to the tick.
+Integration and simulation QA capture `ctx.prevLastTouch` before physics, including explicit null when there has been no touch. When no new touch has occurred by advantage expiry, C10 checks the previous toucher’s control against the sampled ball. The old touch fraction belongs to its original tick. C11 uses this history until a confirmed in-play touch supersedes it at or before the first crossing. B02 still owns `s.lastTouch`. The context stays local to the tick.
 
 C11 checks earlier offences and restart restrictions before calling C10 `recallForGoal(s,goal,ctx)` on a legal live crossing. C10 returns the original restart with applicable sanctions only if the opponents would score before advantage was realised or expired. Otherwise it returns null. The crossing time bounds the decision, and C11 passes the final ruling to sanction settlement once.
 

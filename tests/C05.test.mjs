@@ -622,3 +622,99 @@ test('practice sprint leaves the carrier’s next touch to dribble timing', {
   assert.equal(loose[67].touch.playerId, 'VGR-obu')
   assert.equal(loose[67].touch.tick, 67)
 })
+
+test('contain respects a settled trap but still intercepts a new arrival', {
+  skip: combined ? false : 'requires the ball solver'
+}, async () => {
+  const { samples } = await import('../contracts/samples.mjs')
+  const { clubs } = await import('../roster/index.mjs')
+  const { stepBall } = await import('../ball/index.mjs')
+
+  function run({ index = 1, speed = 0.25, vx = 0, reenter = false, loose = false,
+    lastIndex = -1, deliberate = true, challenge = false } = {}) {
+    const { live: s } = samples()
+    const p = s.players[index], q = s.players[12]
+    p.pos = v(speed*dt)
+    p.vel = v(speed)
+    p.facing = v(1)
+    // Start just clear of the toe for a true swept entry, otherwise well
+    // inside its volume but clear of the passive ankle.
+    const toe = 0.32 + 0.09*p.attributes.tackling/100
+    s.ball.pos = xyz(reenter ? toe + 0.25 : 0.5, 0.11)
+    s.ball.vel = xyz(vx)
+    s.ball.spin = xyz()
+    s.possession = loose ? null : p.team
+    const last = lastIndex < 0 ? p : s.players[lastIndex]
+    s.lastTouch = { playerId: last.id, team: last.team, kind: 'dribble', tick: s.tick-13,
+      t: 0, pos: { ...s.ball.pos }, deliberate, save: false }
+    /** @type {import('../contracts/index.mjs').Context} */
+    const ctx = { dt, tick: s.tick, clubs, commands: {}, prevBall: { ...s.ball.pos },
+      contacts: [], touches: [], evidence: [], path: [], rng: () => 0,
+      emit: (type, data) => ({ id: 'trap', type, tick: s.tick, ...data }) }
+    ctx.commands[p.id] = { ...command('contain'), edge: 'hold' }
+    if (challenge) {
+      q.pos = v(1.1)
+      ctx.commands[q.id] = { ...command('tackle', v(-1)), edge: 'press' }
+    }
+    planDuels(s, ctx)
+    stepBall(s, ctx)
+    return ctx.touches
+  }
+
+  for (const index of [0, 1]) { // keeper and defender
+    for (const speed of [0.25, 0.499, 0.5]) assert.deepEqual(run({index, speed}), [])
+    for (const changes of [{speed: 0.501}, {vx: -0.05}, {vx: -4}, {loose: true},
+      {lastIndex: 2}, {lastIndex: 12}, {deliberate: false}]) {
+      assert.deepEqual(run({index, ...changes}).map(h => h.kind), ['interception'])
+    }
+    const [entry] = run({index, reenter: true})
+    assert.equal(entry.kind, 'interception')
+    assert.ok(entry.t > 0 && entry.t < 1)
+    assert.deepEqual(run({index, challenge: true}).map(h => [h.team, h.kind]), [[1, 'tackle']])
+  }
+})
+
+for (const sign of [-1, 1]) test('post rebound on Z side ' + sign + ' stays trapped until foot distribution', {
+  skip: existsSync(new URL('../integration/simulation.mjs', import.meta.url)) ? false : 'requires live simulation'
+}, async () => {
+  const { create, step } = await import('../integration/simulation.mjs')
+  const s = create({matchId: 'post', seed: 42, clubs: ['CBA', 'VGR'],
+    settings: {}, room: undefined, lineups: undefined})
+  Object.assign(s, {phase: 'live', tick: 301, countdown: 0, restart: null, possession: 0})
+  s.lifecycle.started = true
+  const passer = s.players.find(p => p.id === 'CBA-sul')
+  if (!passer) throw new Error('Missing starting passer')
+  s.selected[0] = passer.id
+  passer.pos = v(-39.5, sign*0.2)
+  passer.facing = v(-1)
+  s.ball.pos = xyz(-40, 0.11, sign*0.2)
+  const angle = 17.25*Math.PI/180
+  /** @type {import('../contracts/index.mjs').Command} */
+  const pass = { ...command('pass', v(-Math.cos(angle), -sign*Math.sin(angle))),
+    matchId: s.matchId, tick: 302, edge: 'release', held: 0.5, assist: 0 }
+  step(s, [pass, null])
+  while (s.tick < 500) {
+    step(s)
+    assert.equal(s.ball.heldBy, null)
+    if (s.tick >= 475) {
+      assert.equal(s.lastTouch?.tick, 475)
+      assert.deepEqual(s.ball.vel, xyz())
+    }
+  }
+  // Replay the release from the same trapped ball with an opponent closing.
+  const pressed = structuredClone(s)
+  const opponent = pressed.players.find(p => p.team === 1 && p.position === 'FW')
+  if (!opponent) throw new Error('Missing opposing forward')
+  opponent.pos = v(pressed.ball.pos.x+3, pressed.ball.pos.z)
+  opponent.vel = v()
+  step(pressed)
+  assert.equal(pressed.lastTouch?.playerId, 'CBA-nal')
+  assert.equal(pressed.lastTouch?.kind, 'loft')
+  assert.equal(pressed.ball.heldBy, null)
+
+  while (s.tick < 548) step(s)
+  assert.equal(s.phase, 'live')
+  assert.deepEqual(s.events.filter(e => e.type === 'post').map(e => e.tick), [361])
+  assert.deepEqual(s.events.filter(e => e.playerId === 'CBA-nal').map(e => [e.tick, e.type, e.kind]),
+    [[475, 'kick', 'dribble'], [501, 'kick', 'pass']])
+})

@@ -1865,3 +1865,28 @@ for (const [team,outId,inId] of [[0,'CBA-dem','CBA-fel'],[1,'VGR-blu','VGR-dun']
     }
   })
 }
+
+for (const [side,receiver,receipt] of [[1,'CBA-dem',570],[-1,'CBA-pav',514]]) {
+  test('both seats see the settled post rebound and the new contact by '+receiver,t=>{
+    const {s,keeper,views,host,advance} = pairedBackPass(t,0,{
+      angle:side*17.25*Math.PI/180,offset:side*.2,assist:0
+    })
+    advance(475)
+    assert.equal(s.lastTouch.kind,'dribble')
+    assert.equal(s.lastTouch.playerId,keeper.id)
+    assert.deepEqual(s.ball.vel,xyz())
+    for (const seat of [0,1]) host.restore(seat)
+    advance(500)
+    assert.equal(s.lastTouch.tick,475)
+    advance(570)
+    for (const {state,events} of views) {
+      assert.equal(state.phase,'live')
+      assert.deepEqual(state.score,[0,0])
+      assert.equal(state.ball.heldBy,null)
+      assert.deepEqual(events.filter(e=>e.type==='post').map(e=>e.tick),[361])
+      assert.deepEqual(events.filter(e=>e.type==='kick' && e.tick>361).map(e=>[e.tick,e.playerId,e.kind]),[
+        [475,keeper.id,'dribble'],[501,keeper.id,'pass'],[receipt,receiver,'dribble']
+      ])
+    }
+  })
+}

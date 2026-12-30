@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { planDuels } from '../duels/index.mjs'
+import { planDuels, confirmDuels } from '../duels/index.mjs'
 
 const dt = 1/60
 const v = (x = 0, z = 0) => ({ x, z })
@@ -1049,4 +1049,149 @@ for (const sign of [-1, 1]) test('post rebound on Z side ' + sign + ' stays trap
   assert.deepEqual(s.events.filter(e => e.type === 'post').map(e => e.tick), [361])
   assert.deepEqual(s.events.filter(e => e.playerId === 'CBA-nal').map(e => [e.tick, e.type, e.kind]),
     [[475, 'kick', 'dribble'], [501, 'kick', 'pass']])
+})
+
+test('resolved challenge timing, recovery and attempt accounting', {
+  skip: combined ? false : 'requires the combined simulation tree'
+}, async () => {
+  const { create } = await import('../integration/simulation.mjs')
+  const { emitEvent } = await import('../integration/events.mjs')
+  const { clubs } = await import('../roster/index.mjs')
+  const { planStrikes } = await import('../strike/index.mjs')
+  const { stepBall } = await import('../ball/index.mjs')
+  const { updatePossession } = await import('../dribble/index.mjs')
+  const { evaluateFouls } = await import('../discipline/index.mjs')
+  const { stepMatch } = await import('../match/index.mjs')
+
+  /** @param {{team?:0|1,x?:number,runnerX?:number,held?:number,kind?:'tackle'|'slide'}} options */
+  function play({ team = 0, x = .95, runnerX = -.5, held = .5, kind = 'tackle' }) {
+    const s = create({ matchId:'duel', seed:42, clubs:['CBA','VGR'], settings:{halfSeconds:360},
+      room:undefined, lineups:undefined })
+    const runner = s.players.find(p => p.team === team && p.position === 'FW')
+    const marker = s.players.find(p => p.team !== team && p.position === 'DF')
+    if (!runner || !marker) throw new Error('Missing starting pair')
+    const sign = s.attack[team]
+    s.players.forEach((p,i) => { p.pos = v((i%11-5)*7, p.team ? -29 : 29) })
+    s.tick = 31
+    s.phase = 'live'
+    s.restart = null
+    s.possession = team
+    runner.pos = v(sign*runnerX)
+    marker.pos = v(sign*x)
+    /** @type {Context} */
+    const ctx = { dt, tick:s.tick, clubs, prevBall:{...s.ball.pos}, prevPossession:team,
+      contacts:[], touches:[], evidence:[], path:[], rng:() => assert.fail('Unexpected RNG'),
+      emit:(type,data) => emitEvent(s,type,data), commands:{
+        [runner.id]:{...command('pass',v(0,sign)), tick:s.tick, action:'pass', edge:'release', held},
+        [marker.id]:{...command(kind,v(-sign)), tick:s.tick, action:kind, edge:'press'}
+      } }
+    planStrikes(s,ctx)
+    planDuels(s,ctx)
+    const evidence = /** @type {{outcome:string,ballFirst:boolean,ballT:number|null,playerT:number|null,t:number,pos:V2}} */ (ctx.evidence[0])
+    const prediction = structuredClone(evidence)
+    stepBall(s,ctx)
+    function resolve(retain = false) {
+      const ball = structuredClone(s.ball)
+      const touches = structuredClone(ctx.touches)
+      confirmDuels(s,ctx)
+      const once = structuredClone([marker,evidence,s.events])
+      confirmDuels(s,ctx)
+      assert.deepEqual([marker,evidence,s.events], once)
+      assert.deepEqual(s.ball, ball)
+      assert.deepEqual(ctx.touches, touches)
+      assert.equal(s.events.filter(e => e.type === 'tackle').length, 1)
+      updatePossession(s,ctx)
+      if (retain) s.possession = team // Isolate C10's advantage branch.
+      const decision = evaluateFouls(s,ctx)
+      stepMatch(s,decision,ctx)
+      return decision
+    }
+    const attempts = () => /** @type {{tackles:number}} */ (s.stats[marker.team]).tackles
+    return { s,ctx,marker,evidence,prediction,resolve,attempts }
+  }
+
+  for (const team of /** @type {const} */ ([0,1])) {
+    for (const x of [.95,1.05]) {
+      const r = play({team,x})
+      assert.equal(r.prediction.outcome, x === .95 ? 'win' : 'miss')
+      assert.equal(r.resolve(), null)
+      assert.deepEqual(r.ctx.touches.map(t => [t.kind,t.t]), [['pass',.15]])
+      assert.deepEqual([r.evidence.outcome,r.evidence.ballFirst,r.evidence.ballT], ['miss',false,null])
+      assert.equal(r.marker.recovery, .48)
+      assert.equal(r.attempts(), 1)
+    }
+    for (const x of [.95,.87]) {
+      const r = play({team,x,held:0})
+      assert.equal(r.resolve(), null)
+      const hits = r.ctx.touches
+      assert.deepEqual(hits.map(t => t.kind), x === .95 ? ['pass','tackle'] : ['tackle','pass'])
+      assert.equal(r.evidence.ballT, hits[x === .95 ? 1 : 0].t)
+      assert.equal(r.evidence.outcome, 'win')
+      assert.equal(r.marker.recovery, .32)
+      assert.equal(r.attempts(), 1)
+    }
+  }
+
+  for (const x of [1.29,1.31,1.42]) {
+    const r = play({kind:'slide',x})
+    assert.equal(r.prediction.outcome, x === 1.42 ? 'miss' : 'win')
+    r.resolve()
+    assert.equal(r.marker.impact?.durationTicks, 67)
+    assert.equal(r.marker.recovery, 67*dt)
+    assert.equal(r.attempts(), 1)
+  }
+
+  for (const kind of /** @type {const} */ (['slide','fall'])) {
+    const r = play({kind:'slide',x:1.29})
+    const impact = r.marker.impact
+    if (!impact) throw new Error('Missing slide impact')
+    impact.kind = kind
+    impact.durationTicks = kind === 'slide' ? 78 : 57
+    r.marker.recovery = 78*dt
+    const before = structuredClone(impact)
+    r.resolve()
+    assert.deepEqual(r.marker.impact, before)
+    assert.equal(r.marker.recovery, 78*dt)
+  }
+
+  for (const kind of /** @type {const} */ (['tackle','slide'])) {
+    const x = kind === 'slide' ? 1.29 : .95
+    const first = play({kind,x,runnerX:-.07})
+    assert.equal(first.resolve()?.restart?.kind, 'direct')
+    assert.equal(first.evidence.outcome, 'playerFirst')
+    assert.deepEqual(first.evidence, first.prediction)
+    assert.equal(first.attempts(), 1)
+    for (const retain of [false,true]) {
+      const r = play({kind,x,runnerX:-.12})
+      const decision = r.resolve(retain)
+      assert.equal(r.prediction.outcome, 'followThrough')
+      assert.equal(r.evidence.outcome, 'playerFirst')
+      assert.equal(r.evidence.ballT, null)
+      assert.equal(r.evidence.t, r.prediction.playerT)
+      assert.deepEqual(r.evidence.pos, r.prediction.pos)
+      assert.equal(decision?.type, retain ? 'advantage' : 'restart')
+      assert.equal(decision?.t, r.prediction.playerT)
+      assert.equal(decision?.team, 0)
+      if (!retain) {
+        assert.equal(decision?.restart?.kind, 'direct')
+        assert.deepEqual(r.s.events.map(e => e.type), ['kick','tackle','whistle'])
+      }
+      assert.equal(r.marker.recovery, kind === 'slide' ? .95 : .32)
+      if (kind === 'slide') assert.equal(r.marker.impact?.durationTicks, 57)
+      assert.equal(r.attempts(), 1)
+    }
+    const win = play({kind,x,runnerX:-.12,held:0})
+    assert.equal(win.resolve(), null)
+    assert.equal(win.evidence.outcome, 'followThrough')
+    assert.equal(win.attempts(), 1)
+    if (kind === 'slide') assert.equal(win.marker.impact?.durationTicks, 57)
+  }
+
+  const late = play({runnerX:-.102,held:0})
+  assert.equal(late.resolve()?.t, late.prediction.playerT)
+  assert.equal(late.evidence.outcome, 'playerFirst')
+  assert.equal(late.evidence.ballFirst, false)
+  assert.equal(late.evidence.ballT, late.ctx.touches[1].t)
+  assert.ok(late.ctx.touches[1].t > late.evidence.t)
+  assert.equal(late.s.events.find(e => e.type === 'tackle')?.t, late.evidence.ballT)
 })

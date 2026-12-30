@@ -132,17 +132,68 @@ function challenge(s, ctx, p, players, c, departing) {
   return { p, victim, evidence, normal, axis }
 }
 
+/** @param {string} kind @param {string} outcome */
+function challengeRecovery(kind, outcome) {
+  const base = kind === 'slide' ? 0.95 : kind === 'shoulder' ? 0.22 : 0.32
+  return base + (outcome === 'miss' ? 0.16 : 0)
+}
+
+/** @param {import('../contracts/index.mjs').Context} ctx
+ * @param {ReturnType<typeof challenge>['evidence']} evidence */
+function emitAttempt(ctx, { playerId, team, pos, kind, outcome, t }) {
+  ctx.emit('tackle', { playerId, team, pos, kind, outcome, t })
+}
+
 // Apply costs only after every player has planned from the same movement poses.
 function commitChallenge(ctx, { p, evidence }) {
-  const { kind, outcome, force, pos, t } = evidence
+  const { kind, outcome, force } = evidence
   const slide = kind === 'slide'
-  const recovery = (slide ? 0.95 : kind === 'shoulder' ? 0.22 : 0.32) + (outcome === 'miss' ? 0.16 : 0)
-  p.recovery = Math.max(p.recovery, recovery)
+  p.recovery = Math.max(p.recovery, challengeRecovery(kind, outcome))
   delete p.pendingStrike
   p.balance = clamp(p.balance - (slide ? 0.36 : 0.08) - 0.14*force)
   ctx.evidence.push(evidence)
   // B02 emits the tackle event on actual boot contact.
-  if (!evidence.ballFirst) ctx.emit('tackle', { playerId: p.id, team: p.team, pos, kind, outcome, t })
+  if (!evidence.ballFirst) emitAttempt(ctx, evidence)
+}
+
+/**
+ * Confirm predicted boot contacts after stepBall and before adjudication.
+ * A redirected ball can still reach the boot, even before a later deflection.
+ * @param {import('../contracts/index.mjs').State} s
+ * @param {import('../contracts/index.mjs').Context} ctx
+ */
+export function confirmDuels(s, ctx) {
+  for (const item of ctx.evidence) {
+    const e = /** @type {ReturnType<typeof challenge>['evidence']} */ (item)
+    if (e.type !== 'challenge' || !e.ballFirst || e.ballT == null ||
+        (e.kind !== 'tackle' && e.kind !== 'slide')) continue
+    const hit = ctx.touches.find(t => t.tick === s.tick && t.playerId === e.playerId &&
+      t.team === e.team && t.kind === e.kind)
+    e.ballT = hit?.t ?? null
+    e.ballFirst = !!hit && (e.playerT == null || hit.t <= e.playerT)
+    if (e.playerT != null) {
+      // The physical challenge still happened at playerT, even if the ball escaped.
+      if (!e.ballFirst) e.outcome = 'playerFirst'
+    } else if (hit) {
+      e.t = hit.t
+      e.pos = { x: hit.pos.x, z: hit.pos.z }
+    } else {
+      const p = s.players.find(p => p.id === e.playerId)
+      if (!p) continue
+      e.outcome = 'miss'
+      e.t = 1
+      e.pos = { ...p.pos }
+      const recovery = challengeRecovery(e.kind, e.outcome)
+      p.recovery = Math.max(p.recovery, recovery)
+      if (e.kind === 'slide' && p.impact?.kind === 'slide' && p.impact.tick === s.tick) {
+        p.impact.durationTicks = Math.max(p.impact.durationTicks, Math.ceil(recovery / ctx.dt))
+        p.recovery = Math.max(p.recovery, p.impact.durationTicks * ctx.dt)
+      }
+    }
+    // Physics already emitted every confirmed touch. Clearing ballFirst above
+    // makes an unconfirmed attempt safe to reconcile a second time.
+    if (!hit) emitAttempt(ctx, e)
+  }
 }
 
 // A stationary ball can cross a nearby defender within the release tick.

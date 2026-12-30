@@ -1954,3 +1954,240 @@ for (const rtt of [50, 100, 180]) {
     })
   }
 }
+
+// A rolling ball turns 90 degrees at the confirmed centre, 3/4 tick
+// before publication. Keep the fixture independent of gameplay tuning.
+function passing() {
+  const { live } = samples()
+  const passer = live.players.find(p => p.team === 0 && p.id !== live.selected[0] && p.position === 'MF')
+  passer.pos = { x: .75, z: 5.2 }
+  const id = { playerId: passer.id, tick: live.tick + 36, t: .25 }
+  const hit = id.tick - 1 + id.t
+  const touch = { ...id, kind: 'pass', team: 0, foot: 'R', deliberate: true, save: false,
+    pos: { x: 0, y: .11, z: 5 }, contactPoint: { x: .11, y: .11, z: 5 } }
+  const kick = { ...touch, id: live.matchId + ':pass', type: 'kick' }
+  const pos = tick => ({ x: Math.min(0, tick - hit) * .1, y: .11, z: 5 + Math.max(0, tick - hit) * .15 })
+  function state(i) {
+    const s = advance(live, i)
+    const after = s.tick >= id.tick
+    s.lastTouch = after ? structuredClone(touch) : null
+    s.events = after ? [structuredClone(kick)] : []
+    s.ball = { pos: pos(s.tick), vel: { x: after ? 0 : 6, y: 0, z: after ? 9 : 0 },
+      spin: { x: after ? 4 : 0, y: 0, z: after ? 0 : 3 } }
+    return s
+  }
+  return { state, id, pos, hit, kick }
+}
+
+test('unselected rolling pass follows its player clock through first crossing, clean and paired 30/60', () => {
+  const { state, id, pos, hit, kick } = passing()
+  for (const seat of [0, 1]) for (const paired of [false, true]) for (const stride of [1, 2]) {
+    const timing = {}
+    let now = 0, previous, priorTick, seen = false, crossed = false
+    const client = createSync({ seat, send: assert.fail, now: () => now })
+    const queue = []
+    for (let i = 0; i <= 54; i += 3) {
+      const s = state(i)
+      const msg = encodeSnapshot(s, previous, i, epoch + i * 1000 / 60)
+      queue.push({ i, msg, due: i && paired ? i + (i % 6 ? 4.5 : 1.5) : i })
+      previous = s
+    }
+    for (let i = 0; i <= 54; i += .5) {
+      now = i * 1000 / 60
+      while (queue.length && queue[0].due <= i) {
+        const packet = queue.shift()
+        if (packet.i === 36) {
+          assert.ok(client.receive(event(kick)))
+          assert.ok(!client.receive(event(kick)))
+        }
+        const wire = JSON.stringify(packet.msg)
+        assert.ok(client.receive(packet.msg))
+        assert.equal(JSON.stringify(packet.msg), wire)
+      }
+      if (i % stride) continue
+      const s = client.sample(now, timing)
+      const tick = timing.ballTick
+      if (s.tick < id.tick) {
+        assert.ok(!('splitTouch' in timing))
+        priorTick = tick
+        continue
+      }
+      assert.equal(s.events.filter(e => e.id === kick.id).length, 1)
+      assert.deepEqual(s.lastTouch, state(36).lastTouch)
+      assert.ok(!('splitTouch' in s))
+      assert.equal(tick, timing.playerTicks[id.playerId])
+      assert.ok(tick > priorTick && tick - priorTick < stride + .1)
+      priorTick = tick
+      const expected = pos(tick)
+      assert.ok(Math.hypot(s.ball.pos.x - expected.x, s.ball.pos.z - expected.z) < 1e-8)
+      if (!crossed) {
+        assert.deepEqual(timing.splitTouch, id)
+        timing.splitTouch.tick = -1
+        assert.deepEqual(client.sample(now, timing), s)
+        assert.deepEqual(timing.splitTouch, id)
+        seen = true
+        if (tick >= hit) crossed = true
+        else assert.equal(s.ball.spin.z, 3)
+      } else assert.ok(!('splitTouch' in timing))
+    }
+    assert.ok(seen && crossed)
+    client.dispose()
+  }
+})
+
+test('pass marker spans a skipped crossing, clears on advance, and never modifies a confirmed endpoint', () => {
+  const { state, id, hit } = passing()
+  for (const seat of [0, 1]) for (const skip of [false, true]) {
+    let now = 0
+    const timing = {}, client = createSync({ seat, send: assert.fail, now: () => now })
+    const frames = [33, 36, 39, 42].map(state)
+    const copy = structuredClone(frames)
+    for (const [i, s] of frames.entries()) {
+      now = i * 50
+      assert.ok(client.receive(encodeSnapshot(s, null, i, epoch + now)))
+      if (i === 1 && !skip) {
+        const before = client.sample(now, timing)
+        assert.deepEqual(before.ball, frames[0].ball)
+        assert.deepEqual(timing.splitTouch, id)
+        const at = client.sample(now + 37.5, timing)
+        assert.equal(timing.ballTick, hit)
+        assert.deepEqual(at.ball.pos, s.lastTouch.pos)
+        assert.deepEqual(at.ball.vel, s.ball.vel)
+        assert.deepEqual(timing.splitTouch, id)
+      }
+      if (i === 2 && !skip) {
+        assert.deepEqual(client.sample(now, timing).ball, frames[1].ball)
+        assert.ok(!('splitTouch' in timing))
+      }
+    }
+    for (let i = 0; i < 2; i++) {
+      const sample = client.sample(now, timing)
+      assert.deepEqual(sample.ball, frames[2].ball)
+      assert.equal(timing.splitTouch?.tick, skip ? id.tick : undefined)
+    }
+    client.sample(now + 10, timing)
+    assert.ok(!('splitTouch' in timing))
+    assert.deepEqual(frames, copy)
+    client.dispose()
+    timing.splitTouch = id
+    assert.equal(client.sample(now, timing), null)
+    assert.deepEqual(timing, {})
+  }
+})
+
+test('selected, contested, interrupted and unsupported passes keep immediate contact on both seats', () => {
+  const { state, id, kick } = passing()
+  for (const seat of [0, 1]) for (const change of [
+    (a, b) => { a.selected[0] = b.selected[0] = id.playerId },
+    a => { a.selected[0] = id.playerId },
+    (a, b) => { b.selected[0] = id.playerId },
+    a => { a.tick -= 3 }, // skipped packet
+    (a, b) => { b.events = [] },
+    (a, b) => { b.events[0].t = .9 },
+    (a, b) => { b.ball.vel.y = .3 },
+    (a, b) => { b.ball.pos.x += 1 },
+    (a, b) => { b.ball.heldBy = id.playerId },
+    (a, b) => { b.lastTouch.kind = 'block' },
+    (a, b) => { b.events.push({ ...kick, id: kick.id + '2', type: 'touch', kind: 'deflection' }) },
+    (a, b) => { // Defender crosses the path even though both endpoints are clear.
+      local(a, 1).pos = { x: -.1, z: 4.4 }
+      local(b, 1).pos = { x: -.1, z: 5.6 }
+    }
+  ]) {
+    const a = state(33), b = state(36)
+    change(a, b)
+    let now = 0
+    const client = createSync({ seat, send: assert.fail, now: () => now })
+    assert.ok(client.receive(full(a)))
+    now = 50
+    assert.ok(client.receive(encodeSnapshot(b, null, 0, epoch + now)))
+    const timing = { splitTouch: id }
+    assert.deepEqual(client.sample(now, timing).ball, b.ball)
+    assert.equal(timing.ballTick, b.tick)
+    assert.ok(!('splitTouch' in timing))
+    client.dispose()
+  }
+})
+
+test('pending pass cannot resurface after conflict, interception, control switch, correction or restore', () => {
+  const { state, id, kick } = passing()
+  for (const seat of [0, 1]) for (const reason of [
+    'event', 'intercept', 'second pass', 'control', 'missing', 'changed', 'gap', 'correction', 'restore', 'pause'
+  ]) {
+    let now = 0
+    const client = createSync({ seat, send: assert.fail, now: () => now })
+    const timing = {}, a = state(33), b = state(36)
+    assert.ok(client.receive(published(full(a), 1)))
+    now = 50
+    assert.ok(client.receive(published(encodeSnapshot(b, null, 0, epoch + now), 2)))
+    client.sample(now, timing)
+    assert.deepEqual(timing.splitTouch, id)
+    assert.ok(!client.receive(published(full(a), 1)))
+    client.sample(now, timing)
+    assert.deepEqual(timing.splitTouch, id)
+    const next = state(reason === 'gap' ? 42 : 39)
+    if (reason === 'event') {
+      assert.ok(client.receive(event({ ...kick, type: 'touch', id: kick.id + '2', kind: 'block' })))
+    } else if (reason === 'pause') {
+      assert.ok(client.receive({ v: 1, type: 'lobby', room: { matchId: b.matchId, phase: 'paused' } }))
+    } else {
+      if (reason === 'control') next.selected[0] = id.playerId
+      if (reason === 'missing') next.lastTouch = null
+      if (reason === 'changed') next.lastTouch.t = .5
+      if (reason === 'intercept' || reason === 'second pass') {
+        next.lastTouch = { ...next.lastTouch, tick: next.tick, kind: reason === 'intercept' ? 'block' : 'pass',
+          playerId: next.players.find(p => p.team === 1 && p.id !== next.selected[1]).id, team: 1 }
+        next.events.push({ ...next.lastTouch, id: kick.id + '2', type: reason === 'intercept' ? 'touch' : 'kick' })
+      }
+      if (reason === 'restore') {
+        assert.ok(client.receive({ v: 1, type: 'welcome', seat, room: { matchId: b.matchId } }))
+        assert.equal(client.sample(now, timing), null)
+        assert.deepEqual(timing, {})
+      }
+      const frame = reason === 'correction' || reason === 'restore' ? b : next
+      assert.ok(client.receive(published(encodeSnapshot(frame, null, 0, epoch + now), 3)))
+    }
+    for (const offset of [0, 40, 100, 200]) {
+      const shown = client.sample(now + offset, timing)
+      assert.ok(!('splitTouch' in timing), reason)
+      assert.equal(timing.ballTick, shown.tick, reason)
+      assert.equal(shown.events.filter(e => e.id === kick.id).length, 1)
+    }
+    client.dispose()
+  }
+})
+
+test('a predicted local moving into the bracket cancels the split without dropping input or its ACK', () => {
+  for (const seat of [0, 1]) {
+    const { state, id } = passing()
+    const { command } = samples()
+    let now = 0
+    const sent = [], timing = {}
+    const client = createSync({ seat, send: m => sent.push(m), now: () => now })
+    const a = state(33), b = state(36)
+    for (const s of [a, b]) {
+      local(s, seat).pos = { x: -.1, z: 4.55 }
+      local(s, seat).vel = { x: 0, z: 6 }
+    }
+    assert.ok(client.receive(full(a)))
+    now = 50
+    assert.ok(client.receive(encodeSnapshot(b, null, 0, epoch + now)))
+    client.sample(now, timing)
+    assert.deepEqual(timing.splitTouch, id)
+    const input = { ...command, move: { x: 0, z: 1 }, action: 'pass', edge: 'release', tick: b.tick + 1, seq: 1 }
+    assert.ok(client.input(input))
+    const result = client.sample(now, timing)
+    assert.ok(!('splitTouch' in timing))
+    assert.equal(timing.ballTick, b.tick)
+    assert.equal(timing.playerTicks[b.selected[seat]], b.tick + 1)
+    assert.equal(local(result, seat).predictedKick.seq, 1)
+    assert.deepEqual(sent, [{ v: 1, type: 'input', command: input }])
+    now += 50
+    const c = advance(b)
+    assert.ok(client.receive(encodeSnapshot(c, b, 1, epoch + now)))
+    assert.equal(local(client.sample(now, timing), seat).predictedKick, undefined)
+    assert.equal(timing.playerTicks[c.selected[seat]], c.tick)
+    assert.ok(!('splitTouch' in timing))
+    client.dispose()
+  }
+})

@@ -1767,3 +1767,152 @@ test('a slide leaves the untouched ball rolling into the beneficiary’s own goa
       ['card', 3, 'reckless challenge'], ['whistle', 3, 'advantage recalled']
     ])
   })
+
+test('a defending challenge while power is in flight preserves the goal and only the applicable sanction',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { place, launch, xy, xyz } = await import('../sim-qa/support.mjs')
+    const make = await matchFactory(42)
+    for (const team of [0, 1]) for (const action of ['tackle', 'slide']) {
+      const goalTick = team ? 36 : 37
+      for (const at of [19, goalTick - 1, goalTick]) {
+        const { s, teams, tick } = make()
+        const sign = s.attack[team]
+        const shooter = teams[team].find(p => p.position === 'FW')
+        const marker = teams[1 - team].find(p => p.position === 'DF')
+        const play = (a, b) => team ? tick(b, a) : tick(a, b)
+        s.selected[team] = shooter.id
+        s.selected[1 - team] = marker.id
+        s.nextSelected = [...s.selected]
+        place(shooter, 35 * sign, 0).facing = xy(sign)
+        launch(s, xyz(35.6 * sign, 0.11))
+        play({ action: 'power', held: 0.7, edge: 'release', aim: xy(sign) })
+        while (s.tick < at - 1) tick()
+        assert.equal(s.lastTouch.kind, 'power')
+        assert.equal(s.lastTouch.tick, 1)
+        assert.equal(s.possession, null)
+        place(marker, 32 * sign, 5).facing = xy(sign)
+        place(teams[team][7], 32.65 * sign, 5).facing = xy(sign)
+        play(null, { action, edge: 'press', aim: xy(sign) })
+        if (at < goalTick) {
+          assert.equal(s.advantage?.team, team)
+          assert.equal(s.advantage.shot, false)
+          assert.equal(marker.yellow, 0)
+        }
+        while (s.tick < goalTick + 2) tick()
+        assert.deepEqual(s.score, team ? [0, 1] : [1, 0])
+        assert.equal(s.advantage, null)
+        assert.equal(s.stats[1 - team].fouls, 1)
+        assert.equal(s.stats[1 - team].yellowCards, Number(action === 'slide'))
+        assert.deepEqual(s.events.filter(e => e.type === 'card').map(e => [e.tick, e.playerId]),
+          action === 'slide' ? [[goalTick, marker.id]] : [])
+        assert.deepEqual(s.events.filter(e => e.type === 'goal').map(e => [e.tick, e.playerId]),
+          [[goalTick, shooter.id]])
+        assert.ok(!s.events.some(e => e.type === 'whistle'))
+      }
+    }
+  })
+
+test('the direction of an in-flight own goal identifies the beneficiary despite the shooter’s team',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { place, launch, xy, xyz } = await import('../sim-qa/support.mjs')
+    const make = await matchFactory(42)
+    for (const team of [0, 1]) {
+      const { s, teams, tick } = make()
+      const sign = s.attack[team]
+      const shooter = teams[1 - team].find(p => p.position === 'FW')
+      const victim = teams[team][7]
+      const play = (a, b) => team ? tick(b, a) : tick(a, b)
+      s.selected[team] = victim.id
+      s.selected[1 - team] = shooter.id
+      s.nextSelected = [...s.selected]
+      place(shooter, 35 * sign, 0).facing = xy(sign)
+      place(victim, 35.9 * sign, 1.2).facing = xy(sign)
+      launch(s, xyz(35.62 * sign, 0.11))
+      play(null, { action: 'power', held: 0.7, edge: 'release', aim: xy(sign), assist: 0 })
+      while (s.tick < 38) play({ move: xy(0, -1) },
+        s.tick === 37 ? { action: 'slide', edge: 'press', aim: xy(sign) } : null)
+      assert.equal(s.lastTouch.playerId, shooter.id)
+      assert.deepEqual(s.score, team ? [0, 1] : [1, 0])
+      assert.equal(s.stats[1 - team].fouls, 1)
+      assert.deepEqual(s.events.filter(e => e.type === 'goal').map(e => [e.tick, e.team, e.playerId]),
+        [[38, team, undefined]])
+      assert.ok(!s.events.some(e => e.type === 'whistle' || e.type === 'card'))
+    }
+  })
+
+test('stale or interrupted strikes cannot defer a whistle, and a new save recalls the original foul', () => {
+  for (const mode of ['stale', 'controlled', 'held', 'pass', 'block', 'high', 'wide', 'explicit stop',
+    'dismissal', 'second yellow', 'save']) {
+    const s = match({ tick: 20 })
+    s.ball = { pos: ball(44), vel: { x: 25, y: 0, z: 0 }, spin: { x: 0, y: 0, z: 0 } }
+    s.lastTouch = { ...touch('A', mode === 'pass' ? 'pass' : 'power', 0.1), tick: mode === 'stale' ? -120 : 19 }
+    if (mode === 'controlled') s.possession = 1
+    if (mode === 'held') s.ball.heldBy = 'K'
+    if (mode === 'high') s.ball.vel.y = 20
+    if (mode === 'wide') s.ball.vel.z = 20
+    if (mode === 'second yellow') s.players[1].yellow = 1
+    const foul = challenge({ pos: point(32, 5), reckless: true, dangerous: mode === 'dismissal',
+      advantage: mode === 'explicit stop' ? false : undefined })
+    const d = tick(s, [foul], mode === 'block' ? [touch('B', 'block', 0.2)] : [])
+    if (mode === 'save') {
+      assert.equal(d.type, 'advantage')
+      assert.equal(s.advantage.shot, false)
+      s.possession = 1
+      const recalled = tick(s, [], [touch('K', 'catch', 0.35, ball(48))])
+      assert.equal(recalled.reason, 'advantage recalled')
+      assert.equal(recalled.t, 0.35)
+      assert.deepEqual(recalled.restart, { kind: 'direct', team: 0, pos: foul.pos })
+      assert.deepEqual(colors(recalled), ['yellow'])
+      assert.equal(settlePeriodSanctions(s, null, {}), null)
+    } else {
+      assert.equal(d.type, 'restart', mode)
+      assert.deepEqual(colors(d), mode === 'dismissal' ? ['red']
+        : mode === 'second yellow' ? ['yellow', 'red'] : ['yellow'])
+    }
+  }
+})
+
+test('in-flight advantage respects actual frame rebounds, saves, misses and the direction of attack',
+  requires('sim-qa/match.mjs', 'integration/simulation.mjs'), async () => {
+    const { matchFactory } = await import('../sim-qa/match.mjs')
+    const { launch, xyz } = await import('../sim-qa/support.mjs')
+    const { updatePossession } = await import('../dribble/index.mjs')
+    const make = await matchFactory(42)
+    for (const mode of ['wide', 'wrong end', 'catch', 'block', 'post out', 'post in', 'indirect']) {
+      const { s, teams, runner, marker, context, adjudicate, stepBall } = make()
+      const sign = mode === 'wrong end' ? -1 : 1
+      const z = mode === 'wide' ? 6 : mode === 'post out' ? 3.72 : mode === 'post in' ? 3.57 : 0
+      launch(s, xyz(52.2 * sign, 1, z), xyz(30 * sign))
+      s.tick = 10
+      s.lastTouch = { ...touch(runner.id, 'power', 0.15), tick: 1, team: 0 }
+      if (mode === 'indirect') s.lastRestart = { kind: 'indirect', team: 0, tick: 1,
+        takerId: runner.id, t: 0.15, otherTouched: false }
+      const ctx = context()
+      ctx.evidence.push(challenge({ playerId: marker.id, victimId: runner.id,
+        reckless: true, t: 0.1, pos: point(32, 5) }))
+      if (mode === 'catch' || mode === 'block') {
+        const playerId = mode === 'catch' ? teams[1].find(p => p.position === 'GK').id : marker.id
+        ctx.contacts.push({ id: 'stop', kind: mode, playerId, team: 1, t: 0.3,
+          pos: xyz(52.5, 1), vel: xyz(), radius: 0.1 })
+      }
+      stepBall(s, ctx)
+      updatePossession(s, ctx)
+      const d = adjudicate(ctx)
+      if (mode.startsWith('post')) assert.ok(s.events.some(e => e.type === 'post'))
+      if (mode === 'catch' || mode === 'block') assert.equal(ctx.touches[0].kind, mode)
+      if (mode === 'post in') {
+        assert.equal(d.type, 'advantage')
+        const next = context()
+        stepBall(s, next)
+        updatePossession(s, next)
+        assert.equal(adjudicate(next).type, 'goal')
+      } else {
+        assert.equal(d.restart.kind, 'direct', mode)
+        assert.equal(s.score[0] + s.score[1], 0)
+      }
+      assert.equal(s.stats[1].fouls, 1)
+      assert.equal(marker.yellow, 1)
+    }
+  })

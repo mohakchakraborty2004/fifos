@@ -12,6 +12,7 @@ import { samples } from '../contracts/samples.mjs'
 import { effectiveKeeper } from '../contracts/keeper.mjs'
 import { createSync, encodeSnapshot } from '../sync/index.mjs'
 import { createMatch } from '../match/index.mjs'
+import { startShootout } from '../match/shootout.mjs'
 import * as integrated from '../integration/simulation.mjs'
 import { applyTactics } from '../lineup/index.mjs'
 
@@ -624,6 +625,113 @@ test('only an accepted substitution of the active prepared taker invalidates a q
     assert.deepEqual(steps.at(-1).inputs[0], expected.command)
   }
 })
+
+// Queue a keeper commitment and a taker hold between ticks 6 and 7, then
+// change personnel before either command can be consumed.
+function penaltyQueue(t, defending, { standIn = false, shootout = false } = {}) {
+  const { pair, connect, loops, simulation } = setup(t, { monotonicNow: () => 0 })
+  const team = 1 - defending
+  let state
+  Object.assign(simulation, integrated)
+  simulation.create = config => {
+    state = integrated.create({ ...config, seed: 42 })
+    state.lifecycle.started = true
+    if (standIn) {
+      const keeper = effectiveKeeper(state, defending)
+      keeper.red = true
+      state.personnel[defending].dismissed.push(keeper.id)
+    }
+    if (shootout) {
+      state.competition.shootoutKick = team
+      startShootout(state, { emit() {} })
+    } else {
+      state.phase = 'restart'
+      state.restart = { kind: 'penalty', team, pos: { x: 41.5 * state.attack[team], z: 0 } }
+    }
+    return state
+  }
+  const { a, b, load } = pair()
+  const matchId = load()
+  const [owner, taker] = defending ? [b, a] : [a, b]
+  const advance = ticks => loops[0].advance(ticks / 60)
+  const defend = controls(matchId), attack = controls(matchId)
+  const rush = z => defend('rush', 'press', 0, { tick: state.tick + 1, aim: { x: 0, z } })
+  advance(3)
+  owner.post('input', defend())
+  taker.post('input', attack('shot', 'press', 0.05, { tick: 4 }))
+  advance(3)
+  const { keeperId, takerId } = state.restart
+  assert.equal(keeperId, effectiveKeeper(state, defending).id)
+  assert.equal(state.selected[defending], keeperId)
+  assert.equal(state.restart.charge.held, 0.05)
+  const old = rush(1)
+  owner.post('input', old)
+  taker.post('input', attack('shot', 'hold', 0.1, { tick: 7 }))
+  const reserve = defending ? 'VGR-cor' : 'CBA-nor'
+  const sub = (outId, inId = reserve) => owner.post('tactics', { matchId, seq: 1, outId, inId })
+  return { owner, taker, advance, connect, state, old, rush, sub, reserve, keeperId, takerId }
+}
+
+for (const side of [0, 1]) {
+  for (const role of ['natural keeper', 'stand-in staying on', 'stand-in coming off']) {
+    test(`prepared penalty on seat ${side} drops queued rush from ${role} only`, t => {
+      const { owner, taker, advance, connect, state, old, rush, sub, reserve, keeperId, takerId } =
+        penaltyQueue(t, side, { standIn: role !== 'natural keeper' })
+      const stays = role === 'stand-in staying on'
+      sub(stays ? clubs[side].xi[9] : keeperId)
+      assert.equal(owner.last('error'), undefined)
+      assert.equal(state.players.some(p => p.id === keeperId), stays)
+      assert.equal(state.restart.keeperId, reserve)
+      assert.equal(state.selected[side], reserve)
+      assert.equal(state.restart.charge.held, 0.05)
+      const immediate = role === 'stand-in coming off'
+      if (immediate) owner.post('input', rush(-1))
+      advance(1)
+      assert.equal(state.restart.dive, immediate ? -1 : undefined)
+      assert.equal(state.restart.keeperZ, immediate ? -0.1 : 0)
+      assert.equal(state.restart.takerId, takerId)
+      assert.equal(state.restart.charge.held, 0.1)
+      advance(2)
+      assert.equal(taker.last('snapshot').ack, 2)
+      const frame = owner.last('snapshot')
+      assert.deepEqual([frame.ack, frame.inputSeq], immediate ? [3, 3] : [1, 2])
+      assert.equal(owner.post('input', old).code, 'STALE_SEQ')
+      if (immediate) return
+
+      owner.close()
+      const fresh = connect()
+      fresh.post('resume', { token: owner.last('welcome').token })
+      const restored = fresh.last('snapshot')
+      assert.deepEqual([restored.ack, restored.inputSeq, restored.state.selected[side]], [1, 2, reserve])
+      assert.equal(fresh.post('input', old).code, 'STALE_SEQ')
+      const next = rush(-1)
+      fresh.post('input', next)
+      advance(3)
+      assert.equal(state.restart.dive, -1)
+      assert.equal(fresh.last('delta').ack, 3)
+      assert.equal(fresh.post('input', next).code, 'STALE_SEQ')
+    })
+  }
+
+  for (const scenario of ['unrelated', 'rejected', 'shootout']) {
+    test(`prepared penalty on seat ${side} keeps rush through ${scenario} substitution attempt`, t => {
+      const { owner, state, advance, sub, keeperId } = penaltyQueue(t, side, { shootout: scenario === 'shootout' })
+      const field = side ? 'VGR-dun' : 'CBA-fel'
+      if (scenario === 'unrelated') {
+        sub(clubs[side].xi[9], field)
+        assert.equal(owner.last('error'), undefined)
+        assert.ok(state.players.some(p => p.id === field))
+      } else {
+        assert.equal(sub(keeperId, scenario === 'shootout' ? undefined : field).code, 'INVALID_TACTICS')
+      }
+      advance(1)
+      assert.equal(state.restart.keeperId, keeperId)
+      assert.equal(state.restart.dive, 1)
+      assert.equal(state.restart.keeperZ, 0.1)
+      assert.equal(state.restart.charge.held, 0.1)
+    })
+  }
+}
 
 test('reliable events, major snapshots, two votes, fresh rematch tokens and stale match rejection', t => {
   const { pair, loops, simulation, connect } = setup(t)

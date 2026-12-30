@@ -222,13 +222,17 @@ export function createMatch({ simulation, createLoop, codec, config, seats, send
       check(!paused && !stopped, 'NOT_PLAYING', 'Wait for play to resume.')
       const { phase, period, restart } = state
       const score = state.score.slice()
-      // Substitution can remove or reassign the taker in place. Check the
-      // outgoing identity first, then discard only unconsumed controls on success.
-      const replacingTaker = msg.type === 'tactics' && msg.inId && msg.outId &&
-        (phase === 'restart' || phase === 'kickoff') && restart?.team === side &&
-        restart.preparedTick != null && !restart.released && restart.takerId === msg.outId
+      // The simulation reassigns prepared roles in place. A stand-in can
+      // return to the outfield when a different player leaves.
+      const preparedSub = msg.type === 'tactics' && msg.inId && msg.outId &&
+        restart?.preparedTick != null && !restart.released
+      const replacingTaker = preparedSub && (phase === 'restart' || phase === 'kickoff') &&
+        restart.team === side && restart.takerId === msg.outId
+      const previousKeeper = preparedSub && phase === 'restart' && restart.kind === 'penalty' &&
+        restart.team === 1 - side ? restart.keeperId : null
       const result = simulation.message(state, side, msg)
-      if (replacingTaker && result?.ok === true) clear(side)
+      const keeperChanged = previousKeeper != null && previousKeeper !== state.restart?.keeperId
+      if (result?.ok === true && (replacingTaker || keeperChanged)) clear(side)
       publish(phase, period, score, false)
       return result
     },

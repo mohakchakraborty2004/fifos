@@ -1,4 +1,4 @@
-import { arrange, assign, assignPenaltyKeeper, available, distance, mark, refreshDefenders, refreshFreeKickWall } from './placement.mjs'
+import { arrange, assign, assignPenaltyKeeper, available, distance, mark, refreshDefenders, refreshFreeKickWall, refreshTakingTeam } from './placement.mjs'
 import { contact, intent, keeperInput, receiverRun } from './commands.mjs'
 import { pitch } from '../pitch/index.mjs'
 
@@ -73,19 +73,19 @@ export function refreshPenaltyKeeper(s) {
  * Refresh after entry, before publishing the new squad.
  * @param {State} s
  * @param {string} [previousKeeperId] Effective keeper before the change.
- * @param {import('../contracts/index.mjs').Team} [team] Defaults to the defending
- * side. At kickoff either team can restore its own keeper.
- * @returns {boolean} Whether the defending assignment or wall changed.
+ * @param {import('../contracts/index.mjs').Team} [team] Affected side, defaulting to the defending team.
+ * @returns {boolean} Whether the keeper, taker or wall needed reassignment.
  */
 export function refreshDefendingRestart(s,previousKeeperId,team) {
   const r = s.restart
   if (!r || r.released || !['stoppage','goal','kickoff','restart'].includes(s.phase)) return false
-  if (team !== undefined && team !== 1-r.team && !(r.kind === 'kickoff' && team === r.team)) return false
+  if (team === r.team) return refreshTakingTeam(s,r,previousKeeperId)
+  if (team !== undefined && team !== 1-r.team) return false
   if (r.kind === 'penalty') return refreshPenaltyKeeper(s)
   if (r.preparedTick != null && (r.kind === 'direct' || r.kind === 'indirect')) {
     return refreshFreeKickWall(s,previousKeeperId)
   }
-  return refreshDefenders(s,r,previousKeeperId,team)
+  return refreshDefenders(s,r,previousKeeperId)
 }
 
 /**

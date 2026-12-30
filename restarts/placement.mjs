@@ -87,7 +87,7 @@ function wallFor(r, opponents, sign, keeperId) {
  */
 function guardGoal(keeper,r,sign,standIn) {
   const line = pitch.halfLength*sign
-  const free = r.kind === 'direct' || r.kind === 'indirect'
+  const free = keeper.team !== r.team && (r.kind === 'direct' || r.kind === 'indirect')
   /** @param {V2} pos */
   const clear = pos => pos.x*sign>=pitch.goalArea.frontX && pos.x*sign<=pitch.halfLength &&
     Math.abs(pos.z)<=pitch.goalWidth/2 && (!free || pos.x===line || distance(pos,r.pos)>=9.15) &&
@@ -124,9 +124,9 @@ export function refreshFreeKickWall(s,previousKeeperId) {
  * @param {import('./index.mjs').State} s
  * @param {Restart} r
  * @param {string} [previousKeeperId]
- * @param {import('../contracts/index.mjs').Team} [team]
  */
-export function refreshDefenders(s,r,previousKeeperId,team=r.team === 0 ? 1 : 0) {
+export function refreshDefenders(s,r,previousKeeperId) {
+  const team = r.team === 0 ? 1 : 0
   const keeper = effectiveKeeper(s,team)
   const defenders = s.players.filter(p=>p.team===team && p.id!==keeper?.id &&
     p.position!=='GK' && available(s,p))
@@ -159,6 +159,57 @@ export function refreshDefenders(s,r,previousKeeperId,team=r.team === 0 ? 1 : 0)
     repaired = true
   }
   return changed || repaired
+}
+
+/**
+ * Restore the taking team's goal without touching the opponents' wall or
+ * penalty keeper. B12 removes takerId when that player leaves the field.
+ * @param {import('./index.mjs').State} s
+ * @param {Restart} r
+ * @param {string} [previousKeeperId]
+ */
+export function refreshTakingTeam(s,r,previousKeeperId) {
+  const team = r.team
+  const own = s.players.filter(p=>p.team===team && available(s,p))
+  const keeper = effectiveKeeper(s,team)
+  const changed = previousKeeperId != null && previousKeeperId !== keeper?.id
+  const current = own.find(p=>p.id===r.takerId)
+  const replace = r.preparedTick != null && !current
+  if (!changed && !replace) return false
+
+  const field = own.filter(p=>p!==keeper && p.position!=='GK')
+  const standIn = field.find(p=>p.id===previousKeeperId)
+  const keeperDrop = r.kind === 'drop' && inBox(r.pos,-s.attack[team])
+  const keeperTakes = replace && (r.kind === 'goalKick' || keeperDrop)
+  if (changed) {
+    if (standIn) delete standIn.keeper
+    // A valid stand-in taking a goal kick must stay at the ball.
+    if (keeper && keeper !== current && !keeperTakes) {
+      guardGoal(keeper,r,-s.attack[team],standIn === current ? undefined : standIn)
+    }
+  }
+  if (replace) {
+    delete r.charge
+    const taker = choose(own,r,keeperDrop)
+    if (!taker) {
+      delete r.takerId
+      return true
+    }
+    // The incoming player may have inherited the taker's spot outside the
+    // pitch or on the penalty mark. Project only the affected players.
+    const incoming = s.selected[team]
+    r.takerId = taker.id
+    arrange(s,r,s.attack[team],own.filter(p=>p===taker || p===standIn || p.id===incoming))
+    s.selected[team] = taker.id
+  }
+  if (r.run && !field.some(p=>p.id===r.run?.playerId && p.id!==r.takerId)) delete r.run
+  for (const [pick,other] of [[s.selected,s.nextSelected],[s.nextSelected,s.selected]]) {
+    if (pick===s.selected && pick[team]===r.takerId) continue
+    if (pick[team]!==other[team] && field.some(p=>p.id===pick[team])) continue
+    pick[team] = standIn && standIn.id!==other[team] ? standIn.id :
+      field.find(p=>p.id!==other[team])?.id ?? ''
+  }
+  return true
 }
 
 /** A reserve may enter for an outfielder while the stand-in is still eligible. */

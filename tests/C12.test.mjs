@@ -561,13 +561,139 @@ for (const team of [0,1]) {
   })
 }
 
-test('explicit taking-side refresh is kickoff-only and respects release',()=>{
+for (const team of [0,1]) {
+  const inId = team ? 'VGR-cor' : 'CBA-nor'
+  const winger = team ? 'VGR-mor' : 'CBA-orl'
+  const sign = team ? -1 : 1
+  for (const kind of ['corner','throw','direct','indirect','goalKick','penalty','kickoff','drop']) {
+    test(kind+' taking team '+team+' keeps its goal covered when the taker stays or leaves',()=>{
+      for (const replace of [false,true]) {
+        const s = kickoffVacancy(team,[team])
+        const former = effectiveKeeper(s,team)
+        const goal = {...former.pos}
+        const takerId = kind==='goalKick' ? former.id : team ? 'VGR-ves' : 'CBA-ban'
+        s.phase = kind==='kickoff' ? 'kickoff' : 'restart'
+        s.restart = {kind,team,takerId,pos:{x:35*sign,z:kind==='corner'?34:0}}
+        s.players.find(p=>p.id===winger).pos = {x:39*sign,z:7}
+        const ctx = frame(s)
+        if (kind!=='drop') {
+          input(s,ctx,'pass',{edge:'hold',held:0.25})
+          executeRestart(s,ctx)
+          assert.equal(s.restart.charge.held,0.25)
+        }
+        for (const w of s.restart.wall ?? []) {
+          w.pos.z += 0.4
+          s.players.find(p=>p.id===w.id).pos = {...w.pos}
+        }
+        const outId = replace ? takerId : winger
+        s.nextSelected[team] = winger
+        const spot = {...s.players.find(p=>p.id===takerId).pos}
+        const before = structuredClone(s.restart)
+        const opponents = structuredClone(s.players.filter(p=>p.team!==team))
+        assert.ok(message(s,team,{v:1,type:'tactics',matchId:s.matchId,seq:1,outId,inId}).ok)
+        refreshDefendingRestart(s,former.id,team)
+        const keeper = effectiveKeeper(s,team)
+        const next = s.restart.takerId
+        assert.equal(keeper.id,inId)
+        assert.ok(next && next!==outId)
+        assert.equal(s.selected[team],next)
+        assert.notEqual(s.nextSelected[team],next)
+        assert.notEqual(s.nextSelected[team],inId)
+        assert.deepEqual(s.players.find(p=>p.id===next).pos,spot)
+        if (kind==='goalKick' && replace) assert.equal(next,inId)
+        else assert.deepEqual(keeper.pos,goal)
+        if (replace) {
+          before.takerId = next
+          delete before.charge
+        }
+        assert.deepEqual(s.restart,before)
+        assert.deepEqual(s.players.filter(p=>p.team!==team),opponents)
+        const restored = structuredClone(s)
+        refreshDefendingRestart(s,former.id,team)
+        assert.deepEqual(s,restored)
+        const inputs = [null,null]
+        if (kind!=='drop') inputs[team] = command(s,team,{action:'pass',edge:'release',held:0.15,
+          aim:kind==='corner'?{x:-0.5*sign,z:-1}:{x:sign,z:0}})
+        step(s,inputs)
+        if (kind==='drop') for (let i=0;s.restart && i<40;i++) step(s)
+        assert.equal(s.phase,'live')
+        assert.equal(s.lastRestart.takerId,next)
+        assert.equal(s.events.filter(e=>e.reason==='taken').length,1)
+        if (keeper.id!==next) assert.deepEqual(keeper.pos,goal)
+      }
+    })
+  }
+
+  for (const kind of ['corner','throw','goalKick']) {
+    test(kind+' actual admission restores the taking keeper for team '+team+' before preparation',()=>{
+      const s = kickoffVacancy(team,[team])
+      const former = effectiveKeeper(s,team)
+      s.tick = 602
+      assert.ok(substitute(s,team,winger,inId,{clubs,dt:1/60,emit:assert.fail,substitutionSignal:{tick:1}}).ok)
+      s.personnel[team].waiting[0].elapsed = 60-1/60
+      s.phase = 'live'
+      s.restart = null
+      const end = kind==='goalKick' ? -sign : sign
+      s.ball.pos = kind==='throw' ? {x:20*sign,y:0.2,z:34.09} : {x:52.59*end,y:0.2,z:12}
+      s.ball.vel = kind==='throw' ? {x:0,y:0,z:5} : {x:5*end,y:0,z:0}
+      s.lastTouch = {kind:'dribble',playerId:effectiveKeeper(s,1-team).id,team:1-team,
+        pos:{...s.ball.pos},tick:601,t:1,deliberate:true,save:false}
+      step(s)
+      assert.equal(s.phase,'stoppage')
+      assert.equal(s.restart.kind,kind)
+      assert.equal(s.restart.team,team)
+      assert.equal(s.personnel[team].waiting.length,0)
+      const before = structuredClone(s.restart)
+      refreshDefendingRestart(s,former.id,team)
+      assert.deepEqual(s.restart,before)
+      const keeper = effectiveKeeper(s,team)
+      assert.equal(keeper.id,inId)
+      assert.ok(dist(keeper.pos,{x:-51*sign,z:0})<0.1)
+      const restored = structuredClone(s)
+      refreshDefendingRestart(s,former.id,team)
+      assert.deepEqual(s,restored)
+      for (let i=0;i<31;i++) step(s)
+      assert.equal(s.restart.preparedTick,s.tick)
+      if (kind==='goalKick') assert.equal(s.restart.takerId,inId)
+      else assert.deepEqual(keeper.pos,effectiveKeeper(restored,team).pos)
+    })
+  }
+}
+
+test('a departing penalty taker clears only their charge when neither keeper changes',()=>{
+  const s = freeKick(0,'penalty',false)
+  s.restart.takerId = 'CBA-pav'
+  const ctx = frame(s)
+  const {takerId,keeperId} = s.restart
+  input(s,ctx,'rush',{edge:'press',aim:{x:0,z:-1}},keeperId)
+  input(s,ctx,'shot',{edge:'hold',held:0.6})
+  executeRestart(s,ctx)
+  const before = structuredClone(s.restart)
+  assert.equal(before.dive,-1)
+  assert.equal(before.charge.held,0.6)
+  const keeper = effectiveKeeper(s,0)
+  const best = s.players.filter(p=>p.team===0 && p.id!==takerId)
+    .sort((a,b)=>b.attributes.shooting+b.attributes.composure-a.attributes.shooting-a.attributes.composure)[0]
+  s.nextSelected[0] = best.id
+  assert.ok(substitute(s,0,takerId,'CBA-fel',ctx).ok)
+  assert.ok(refreshDefendingRestart(s,keeper.id,0))
+  assert.equal(s.selected[0],best.id)
+  assert.notEqual(s.nextSelected[0],keeper.id)
+  assert.notEqual(s.nextSelected[0],best.id)
+  delete before.charge
+  before.takerId = best.id
+  assert.deepEqual(s.restart,before)
+  assert.ok(s.players.find(p=>p.id==='CBA-fel').pos.x<36)
+  assert.equal(refreshDefendingRestart(s,keeper.id,0),false)
+})
+
+test('explicit taking-side refresh respects release',()=>{
   const s = kickoffVacancy(0,[0])
   const former = effectiveKeeper(s,0)
   assert.ok(substitute(s,0,'CBA-pav','CBA-nor',{clubs,dt:1/60,emit(){}}).ok)
   for (const kind of ['corner','throw','direct','indirect','goalKick','drop','penalty','kickoff']) {
     s.phase = kind==='kickoff' ? 'kickoff' : 'restart'
-    s.restart = {kind,team:0,pos:zero(),preparedTick:1,released:kind==='kickoff'}
+    s.restart = {kind,team:0,pos:zero(),preparedTick:1,released:true}
     const snapshot = structuredClone(s)
     assert.equal(refreshDefendingRestart(s,former.id,0),false)
     assert.deepEqual(s,snapshot)

@@ -65,7 +65,8 @@ export function keeperInput(s,r,ctx) {
   if (!r.dive && (cmd.action === 'rush' || cmd.action === 'tackle')) {
     r.dive = Math.sign(cmd.aim.z || cmd.move.z)
   } else if (cmd.action === 'cancel') delete r.dive
-  const lateral = r.dive == null ? clamp(cmd.move.z,-1,1)*4 : r.dive*6
+  // Zero keeps the save automatic and still allows manual steps along the line.
+  const lateral = r.dive ? r.dive*6 : clamp(cmd.move.z,-1,1)*4
   r.keeperZ = clamp(r.keeperZ+lateral*ctx.dt,-3.55,3.55)
 }
 

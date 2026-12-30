@@ -500,6 +500,71 @@ test('keeper eligibility survives the loss of the restart record without inventi
   assert.equal(effectiveKeeper(s,team),undefined)
 })
 
+for (const team of [0,1]) for (const shootout of [false,true]) for (const key of ['KeyI','KeyK']) {
+  test('neutral '+key+' tap leaves penalty keeper free to move against seat '+team+
+      (shootout?' in a shootout':' in regulation'),t=>{
+    const s = create({clubs:['CBA','VGR'],matchId:'neutral-tap',seed:42})
+    s.lifecycle.started = true
+    if (shootout) {
+      s.period = 4
+      s.competition.shootoutKick = team
+      startShootout(s,{emit(){}})
+    } else {
+      s.phase = 'restart'
+      s.restart = {kind:'penalty',team,pos:xy(41.5*s.attack[team])}
+    }
+    const {host,views,advance} = paired(t,s)
+    const target = new EventTarget()
+    const input = createInput({target})
+    t.after(()=>input.dispose())
+    const fire = (type,code)=>target.dispatchEvent(Object.assign(new Event(type),{code}))
+    const side = team ? -1 : 1
+    const direction = side>0?'KeyS':'KeyW'
+    for (let tick=1;tick<=35;tick++) {
+      if (tick===4) fire('keydown',key)
+      if (tick===5) fire('keyup',key)
+      if (tick===6) fire('keydown',direction)
+      const c = input.sample({tick,matchId:s.matchId,attacking:false})
+      if (tick===4 || tick===5) {
+        assert.equal(c.action,key==='KeyI'?'rush':'tackle')
+        assert.equal(c.edge,tick===4?'press':'release')
+        assert.equal(c.aim.z,0)
+      }
+      if (tick>=6) assert.equal(c.move.z,side)
+      host.input(1-team,c)
+      advance(tick)
+    }
+    const check = (state,ticks)=>{
+      const r = state.restart
+      const keeper = state.players.find(p=>p.id===r.keeperId)
+      assert.ok(!r.dive)
+      assert.ok(Math.abs(r.keeperZ-side*ticks*4/60)<1e-10)
+      assert.equal(keeper.pos.z,r.keeperZ)
+    }
+    check(s,30)
+    for (const seat of [0,1]) {
+      check(views[seat].state,28) // last regular frame at tick 33
+      host.restore(seat)
+      check(views[seat].state,30)
+    }
+    // A later directional commitment still latches across key-up and reverse movement.
+    fire('keydown',key)
+    for (let tick=36;tick<=39;tick++) {
+      if (tick===37) {
+        fire('keyup',key)
+        fire('keyup',direction)
+      }
+      if (tick===38) fire('keydown',side>0?'KeyW':'KeyS')
+      host.input(1-team,input.sample({tick,matchId:s.matchId,attacking:false}))
+      advance(tick)
+    }
+    for (const {state} of views) {
+      assert.equal(state.restart.dive,side)
+      assert.ok(Math.abs(state.restart.keeperZ-side*2.4)<1e-10)
+    }
+  })
+}
+
 for (const team of [0,1]) for (const shootout of [false,true]) {
   for (const dive of (shootout ? [0,1,-1] : [1,-1])) {
     const scenario = dive===0 ? 'central' : dive>0 ? 'matched' : 'opposite'

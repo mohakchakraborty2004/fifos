@@ -1274,6 +1274,74 @@ function penaltyTap(s,side,key='KeyI',cancel=false) {
   assert.equal(s.events.filter(e=>e.type==='kick' && e.tick===s.tick).length,1)
 }
 
+for (const shootout of [false,true]) for (const team of [0,1]) {
+  test((shootout?'shootout':'regulation')+' neutral keeper taps allow later positioning against team '+team,()=>{
+    for (const key of ['KeyI','KeyK']) for (const side of [-1,1]) {
+      const s = penaltySetup(team,false)
+      if (shootout) {
+        s.competition.shootoutKick = team
+        startShootout(s,{emit(){}})
+      }
+      const sign = shootout ? 1 : s.attack[team]
+      const target = new EventTarget()
+      const controls = createInput({target})
+      const send = (type,code)=>target.dispatchEvent(Object.assign(new Event(type),{code}))
+      const move = side>0 ? 'KeyS' : 'KeyW'
+      for (let tick=1;tick<=36;tick++) {
+        if (tick===4) send('keydown',key)
+        if (tick===5) send('keyup',key)
+        if (tick===6) send('keydown',move)
+        if (tick===36) send('keyup',move)
+        const cmd = controls.sample({tick,matchId:s.matchId,attacking:false})
+        if (tick===4 || tick===5) {
+          assert.equal(cmd.action,key==='KeyI'?'rush':'tackle')
+          assert.equal(cmd.edge,tick===4?'press':'release')
+          assert.equal(cmd.aim.z,0)
+        }
+        const inputs = [null,null]
+        inputs[1-team] = cmd
+        inputs[team] = command(s,team,{action:'shot',edge:tick===1?'press':tick===36?'release':'hold',
+          held:Math.min(tick/60,0.5),aim:{x:sign,z:0.45*side}})
+        step(s,inputs)
+        if (tick===35) {
+          const r = s.restart
+          assert.equal(r.dive,0)
+          assert.ok(Math.abs(r.keeperZ-2*side)<1e-9, key+' then '+move+' reached '+r.keeperZ)
+          assert.deepEqual(effectiveKeeper(s,1-team).pos,{x:52.5*sign,z:r.keeperZ})
+          assert.ok(r.charge)
+          assert.equal(encodeSnapshot(s,null,0,100).state.restart.charge,undefined)
+        }
+      }
+      controls.dispose()
+      assert.equal(s.lastRestart.dive,0)
+      assert.deepEqual(s.events.filter(e=>e.type==='kick').map(e=>e.tick),[36])
+    }
+  })
+}
+
+test('neutral keeper commands allow analog steps and a later deliberate dive until cancel',()=>{
+  for (const action of ['rush','tackle']) for (const side of [-1,1]) {
+    const s = state('penalty')
+    function move(action,edge,z) {
+      const ctx = frame(s)
+      input(s,ctx,action,{edge,aim:zero(),move:{x:0,z}},s.restart.keeperId)
+      assert.equal(executeRestart(s,ctx),null)
+    }
+    move(action,'press',0)
+    move(action,'release',0)
+    move('none','hold',side/2)
+    assert.equal(s.restart.keeperZ,side/30)
+    move(action,'press',side)
+    move(action,'release',0)
+    move('none','hold',-side)
+    assert.equal(s.restart.dive,side)
+    assert.ok(Math.abs(s.restart.keeperZ-side/3)<1e-9)
+    move('cancel','press',-side)
+    assert.equal(s.restart.dive,undefined)
+    assert.ok(Math.abs(s.restart.keeperZ-4*side/15)<1e-9)
+  }
+})
+
 test('a released keeper tap commits at either end, while cancel and neutral allow automatic saves',()=>{
   for (const team of [0,1]) for (const [side,cancel] of [[-1,false],[1,false],[0,false],[-1,true]]) {
     const s = create({clubs:['CBA','VGR'],matchId:'tap',seed:42})

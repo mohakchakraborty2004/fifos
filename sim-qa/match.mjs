@@ -9,7 +9,7 @@ export async function matchFactory(seed) {
   const {pitch,restartPosition} = await import('../pitch/index.mjs')
   const {clubs} = await import('../roster/index.mjs')
   const {planKeepers} = await import('../keeper/index.mjs')
-  const {planDuels} = await import('../duels/index.mjs')
+  const {planDuels,confirmDuels} = await import('../duels/index.mjs')
   const {stepBall} = await import('../ball/index.mjs')
   const {evaluateOffside} = await import('../offside/index.mjs')
   const {advantageExpiry,evaluateFouls,finalizeSanctions} = await import('../discipline/index.mjs')
@@ -87,6 +87,7 @@ export async function matchFactory(seed) {
       return {tick:s.tick,phase:s.phase,score:s.score,restart:s.restart,decision:lastDecision,
         events:s.events.slice(-3)}
     }
-    return {s,runner,marker,teams,tick,context,adjudicate,planKeepers,planDuels,stepBall,pitch,restartPosition,details}
+    return {s,runner,marker,teams,tick,context,adjudicate,planKeepers,planDuels,stepBall,confirmDuels,
+      pitch,restartPosition,details}
   }
 }

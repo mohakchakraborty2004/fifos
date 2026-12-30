@@ -6,6 +6,82 @@ import {listCases,runCase} from '../sim-qa/index.mjs'
 const simulation = new URL('../integration/simulation.mjs',import.meta.url)
 const pending = !existsSync(simulation) && process.env.D02_STRICT !== '1'
 
+// A pass at t=.15 can beat a predicted tackle or leave a real later touch.
+// A null hold leaves the ball stationary. A zero hold releases a tap.
+/** @type {Array<[string,string,number,number,string,(number|null)?]>} */
+const settlementCases = [
+  ['tackle','pass beats the extended boot',-.5,.95,'miss'],
+  ['tackle','out of reach',-.5,1.05,'miss'],
+  ['tackle','confirmed ball contact',-.5,.95,'win',null],
+  ['tackle','confirmed after tap pass',-.5,.95,'win',0],
+  ['tackle','pass escapes before player contact',-.12,.95,'playerFirst'],
+  ['tackle','ordinary player-first foul',-.07,.95,'playerFirst'],
+  ['slide','pass beats the extended boot',-.5,1.29,'miss'],
+  ['slide','pass beats the extended boot',-.5,1.31,'miss'],
+  ['slide','out of reach',-.5,1.42,'miss'],
+  ['slide','confirmed ball contact',-.5,1.29,'win',null],
+  ['slide','pass escapes before player contact',-.12,1.29,'playerFirst'],
+  ['slide','ordinary player-first foul',-.07,1.29,'playerFirst']
+]
+for (const [action,label,runnerX,markerX,expected,held=.5] of settlementCases) {
+  test(`D02 ${action} settlement seed 42, ${label} at x=${markerX}`,{skip:pending},async ()=>{
+    const {matchFactory} = await import('../sim-qa/match.mjs')
+    const {dt,place,xy} = await import('../sim-qa/support.mjs')
+    const {s,runner,marker,tick} = (await matchFactory(42))()
+    if (!runner || !marker) throw new Error('Missing challenge participants')
+    place(runner,runnerX,0)
+    place(marker,markerX,0)
+    s.possession = 0
+    const won = expected === 'win', foul = expected === 'playerFirst'
+    const pass = held===null ? undefined : {action:'pass',edge:'release',held,aim:xy(0,1)}
+    tick(pass,{action,edge:'press'})
+
+    if (!s.lastTouch) throw new Error('Missing confirmed ball touch')
+    /** @type {Array<{passes?:number,tackles?:number,fouls?:number}>} */
+    const stats = s.stats
+    const attempts = s.events.filter(e=>e.type==='tackle')
+    const slide = action==='slide'
+    const seconds = (slide ? .95 : .32) + (expected==='miss' ? .16 : 0)
+    const durationTicks = Math.ceil(seconds/dt)
+    assert.deepEqual({recovery:marker.recovery,attempts:attempts.length,tackles:stats[1].tackles,
+      slideTicks:slide ? marker.impact?.durationTicks : null},
+      {recovery:slide ? durationTicks*dt : seconds,attempts:1,tackles:1,
+        slideTicks:slide ? durationTicks : null})
+    if (slide) assert.deepEqual([marker.impact?.kind,marker.impact?.tick],['slide',s.tick])
+    const [attempt] = attempts
+    if (attempt.t == null) throw new Error('Missing tackle time')
+    assert.equal(attempt.playerId,marker.id)
+    assert.equal(attempt.kind,action)
+    assert.equal(stats[0].passes,pass ? 1 : 0)
+    const kicks = s.events.filter(e=>e.type==='kick')
+    assert.deepEqual(kicks.map(e=>[e.playerId,e.kind,e.t]),pass ? [[runner.id,'pass',.15]] : [])
+    assert.equal(s.lastTouch.playerId,won ? marker.id : runner.id)
+    assert.equal(s.lastTouch.kind,won ? action : 'pass')
+    if (won) {
+      assert.equal(attempt.deliberate,true)
+      assert.equal(attempt.t,s.lastTouch.t)
+      assert.ok(attempt.t>.15 && attempt.t<=1)
+    } else {
+      assert.equal(s.lastTouch.t,.15)
+      assert.equal(attempt.outcome,expected)
+      assert.notEqual(attempt.deliberate,true)
+      if (foul) assert.ok(attempt.t>.15 && attempt.t<1)
+      else assert.equal(attempt.t,1)
+    }
+
+    const whistles = s.events.filter(e=>e.type==='whistle')
+    assert.deepEqual([s.score,s.phase,stats[1].fouls,whistles.length],
+      [[0,0],foul ? 'stoppage' : 'live',+foul,+foul])
+    if (foul) {
+      if (!s.restart) throw new Error('Missing direct free kick')
+      assert.equal(whistles[0].reason,'careless challenge')
+      assert.equal(whistles[0].playerId,marker.id)
+      assert.deepEqual([s.restart.kind,s.restart.team,s.restart.pos.z],['direct',0,0])
+      assert.ok(Math.abs(s.restart.pos.x-(runnerX+.165))<1e-8)
+    } else assert.equal(s.restart,null)
+  })
+}
+
 for (const weather of ['dry','rain']) {
   test(`D02 rebound stationary drop, grazing and spin ${weather}`,{skip:pending},async t=>{
     const {reboundTrace,reboundDisplay} = await import('../sim-qa/rebounds.mjs')

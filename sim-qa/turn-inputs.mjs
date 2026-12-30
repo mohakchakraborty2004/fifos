@@ -5,7 +5,7 @@ import {clubs} from '../roster/index.mjs'
 import {createInput} from '../input/index.mjs'
 import {movePlayer} from '../movement/index.mjs'
 import {planStrikes} from '../strike/index.mjs'
-import {planDuels} from '../duels/index.mjs'
+import {planDuels,confirmDuels} from '../duels/index.mjs'
 import {planTouches,updatePossession} from '../dribble/index.mjs'
 import {stepBall} from '../ball/index.mjs'
 import {matchFactory} from './match.mjs'
@@ -106,11 +106,14 @@ export function playLane({seed=42,angle=90,gear='jog',carrier=true,stop=false,
         emit:(type,data)=>({type,tick,...data})}
       movePlayer(p,c,ctx)
       if (!jockey) {
-        planStrikes(s,ctx)
-        planDuels(s,ctx)
-        planTouches(s,ctx)
-        stepBall(s,ctx)
-        updatePossession(s,ctx)
+        if (!p || !('action' in c)) throw new Error('Missing lane player or gamepad command')
+        const full = Object.assign(ctx,{path:[],commands:{[p.id]:c}})
+        planStrikes(s,full)
+        planDuels(s,full)
+        planTouches(s,full)
+        stepBall(s,full)
+        confirmDuels(s,full)
+        updatePossession(s,full)
       }
       record(s,c,ctx.touches)
     }

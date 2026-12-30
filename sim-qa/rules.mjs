@@ -213,10 +213,11 @@ function duel(make, variant) {
   const ctx = m.context()
   ctx.commands[marker.id] = input
   m.planDuels(s,ctx)
+  m.stepBall(s,ctx)
+  m.confirmDuels(s,ctx)
   const [e] = ctx.evidence
   same({variant,ballFirst:variant !== 'miss',victim:slide ? runner.id : null,dangerous:slide},
     {variant:e?.outcome,ballFirst:e?.ballFirst,victim:e?.victimId,dangerous:e?.dangerous})
-  m.stepBall(s,ctx)
   const touches = ctx.touches.filter(t => t.playerId === marker.id)
   same(variant === 'miss' ? 0 : 1,touches.length)
   if (slide) check(touches[0].t < e.playerT,'ball before victim',{touch:touches[0],e})

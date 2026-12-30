@@ -142,6 +142,7 @@ export function createLineup({ root, send, clubs, seat }) {
       ui.dialog.showModal()
       refresh()
     },
+    isOpen() { return ui.dialog.open },
     close() { ui.dialog.close() },
     dispose() {
       ui.dialog.close()

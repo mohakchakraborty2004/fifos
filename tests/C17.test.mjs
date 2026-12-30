@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { createMatch, stepMatch, substitute } from '../match/index.mjs'
 import { clubs } from '../roster/index.mjs'
 import { applyLineups, applyTactics } from '../lineup/index.mjs'
@@ -258,4 +260,79 @@ test('a lobby reserve starts for free and the original starter can enter after a
   assert.ok(applyTactics(s, 0, reverse, ctx).ok)
   assert.equal(s.personnel[0].used, 1)
   assert.equal(s.selected[0], home.xi[1])
+})
+
+test('editor.isOpen follows native dismissal, submission and teardown without moving focus', async t => {
+  const playwright = await import('playwright').catch(error => {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+  })
+  if (!playwright) return t.skip('Playwright unavailable')
+  const { chromium } = playwright
+  const executablePath = [process.env.FIFOS_QA_CHROMIUM, process.env.CHROMIUM_PATH,
+    chromium.executablePath(), '/usr/local/bin/chromium', '/usr/bin/chromium'].find(p => p && existsSync(p))
+  if (!executablePath) return t.skip('Chromium unavailable')
+  const browser = await chromium.launch({ executablePath })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.route('http://localhost/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<button id="open">Team</button>' })
+    if (!/^\/lineup\/\w+\.mjs$/.test(path)) return route.abort()
+    return route.fulfill({ contentType: 'text/javascript', path: fileURLToPath(new URL('..' + path, import.meta.url)) })
+  })
+  await page.goto('http://localhost/')
+  await page.evaluate(async ({ clubs, room }) => {
+    const { createLineup } = await import('/lineup/index.mjs')
+    window.sent = []
+    window.editor = createLineup({ root: document.body, clubs, seat: 0, send: msg => sent.push(msg) })
+    document.querySelector('#open').onclick = () => editor.open()
+    editor.update(room)
+  }, { clubs, room: lobby() })
+  const isOpen = () => page.evaluate(() => editor.isOpen())
+  const open = () => page.click('#open')
+  assert.equal(await isOpen(), false)
+  await open()
+  assert.equal(await isOpen(), true)
+  await page.click('#close')
+  assert.equal(await isOpen(), false)
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'open')
+
+  await open()
+  await page.locator('dialog').evaluate(dialog => {
+    dialog.addEventListener('cancel', event => event.preventDefault(), { once: true })
+  })
+  await page.keyboard.press('Escape')
+  assert.equal(await isOpen(), true)
+  await page.keyboard.press('Escape')
+  assert.equal(await isOpen(), false)
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'open')
+  assert.deepEqual(await page.evaluate(() => sent), [])
+
+  await open()
+  await page.selectOption('#width', 'wide')
+  await page.click('#apply')
+  assert.equal(await isOpen(), true)
+  assert.deepEqual(await page.evaluate(() => sent), [lineup(home, { width: 'wide' })])
+  assert.ok(await page.locator('#apply').evaluate(button => button.matches(':focus')))
+  await page.evaluate(() => editor.close())
+  assert.equal(await isOpen(), false)
+
+  const change = swap(home)
+  await page.evaluate(s => editor.update(s), { ...fixture(), phase: 'stoppage' })
+  await open()
+  await page.click(`.pitch [data-id="${change.outId}"]`)
+  await page.click(`.bench [data-id="${change.inId}"]`)
+  await page.click('#confirm')
+  assert.equal(await isOpen(), true)
+  assert.deepEqual(await page.evaluate(() => sent[1]), { ...change, seq: 2 })
+  await page.evaluate(s => editor.update(s), { ...fixture(), players: [] })
+  assert.equal(await isOpen(), false)
+
+  await page.evaluate(room => editor.update(room), lobby())
+  await open()
+  assert.equal(await isOpen(), true)
+  await page.evaluate(() => editor.dispose())
+  assert.equal(await isOpen(), false)
+  assert.equal(await page.locator('dialog').count(), 0)
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'open')
 })

@@ -72,6 +72,14 @@ function recall(s, m, pending, t, simultaneous) {
     offenceReason: original.reason, ...(pending.tick < s.tick && { offenceTick: pending.tick }) })
 }
 
+/** @param {Ruling} ruling */
+function isBoundary(ruling) {
+  if (ruling.type === 'miss' || ruling.shootout) return false
+  const kind = ruling.restart?.kind
+  return ruling.type === 'goal' ||
+    (ruling.type === 'restart' && (kind === 'throw' || kind === 'corner' || kind === 'goalKick'))
+}
+
 /**
  * C11 calls only after a boundary wins its timing checks. A shot after the
  * crossing cannot realize advantage, nor can a later foul replace it.
@@ -81,10 +89,7 @@ function recall(s, m, pending, t, simultaneous) {
 export function recallForBoundary(state, ruling, ctx) {
   const s = /** @type {Match} */ (state)
   const m = s.discipline
-  if (!m || s.phase !== 'live' || ruling.shootout) return null
-  const kind = ruling.restart?.kind
-  const lineRestart = ruling.type === 'restart' && (kind === 'throw' || kind === 'corner' || kind === 'goalKick')
-  if (ruling.type !== 'goal' && !lineRestart) return null
+  if (!m || s.phase !== 'live' || !isBoundary(ruling)) return null
   const t = ruling.t ?? 1
   const current = s.advantage
   const prior = ctx.advantageAtStart
@@ -293,9 +298,9 @@ export function settlePeriodSanctions(state, ruling, ctx) {
   if (pending) {
     const inPlay = pending.tick < s.tick || pending.t <= until + 1e-12
     const scored = ruling?.type === 'goal' && ruling.team === pending.team
-    // A standing goal replaces this tick's advantage decision before B12
+    // A standing boundary ruling replaces this tick's advantage before B12
     // counts fouls. A second settlement at period end must retain the team.
-    if (inPlay && pending.tick === s.tick && s.phase === 'live' && ruling?.type === 'goal' && !ruling.shootout) {
+    if (inPlay && pending.tick === s.tick && s.phase === 'live' && ruling && isBoundary(ruling)) {
       ctx.advantageFoulTeam = pending.team === 0 ? 1 : 0
     }
     if (inPlay && pending.delayed && !(scored && pending.delayed.reason === 'DOGSO')) {

@@ -1095,3 +1095,158 @@ test('seed 42 post-contact one-two label alone changes the passer run at handoff
     }
     assert.ok(runner.pos.x - start > 6 && passer.pos.x - start < -4)
   })
+
+test('after player-first contact the presser circles the shield in either direction', () => {
+  for (const sign of [1, -1]) {
+    const { s, press, carrier } = turnover(sign)
+    function decision(state = s, commands = {}) {
+      /** @type {import('../contracts/index.mjs').Context['commands']} */
+      const planned = plan(state, commands)
+      return planned[press.id]
+    }
+    s.tick = 852
+    press.pos = { x: -sign, z: 0 }
+    carrier.pos = { x: -0.4 * sign, z: 0 }
+    assert.equal(decision().action, 'tackle')
+    Object.assign(s, { events: [{ type: 'tackle', tick: 828, playerId: press.id,
+      pos: { ...carrier.pos }, outcome: 'playerFirst' }] })
+    const jockey = decision()
+    assert.equal(jockey.action, 'contain')
+    assert.ok(jockey.move.z * sign > 0.6 && jockey.aim.x * sign > 0.99)
+    const manual = Object.freeze({ ...jockey, move: { x: -sign, z: 0 }, action: 'none' })
+    assert.equal(decision(s, { [press.id]: manual }), manual)
+    assert.deepEqual(decision(structuredClone(s)), jockey)
+
+    // An exposed ball in reach can be challenged immediately, even before
+    // the original advantage expires. A new play has no inherited restriction.
+    carrier.pos.z = sign
+    press.pos.x = -0.8 * sign
+    assert.equal(decision().action, 'tackle')
+    carrier.pos.z = 0
+    Object.assign(s, { lastRestart: { tick: 840 } })
+    assert.equal(decision().action, 'tackle')
+    Object.assign(s, { lastRestart: null })
+    for (const pos of [press.pos, carrier.pos, s.ball.pos]) pos.x += 3 * sign
+    assert.equal(decision().action, 'tackle')
+  }
+})
+
+/** @returns {import('../contracts/index.mjs').Command} */
+function shortPass(tick = 1, matchId = '', start = 181, release = 193, held = 0.2) {
+  const active = tick >= start && tick <= release
+  return {
+    tick, matchId, seq: tick, move: { x: 0, z: 0 }, aim: { x: 0, z: 0 },
+    action: active ? 'pass' : 'none', edge: tick === start ? 'press' : tick === release ? 'release' : 'hold',
+    held: tick === release ? held : active ? (tick - start) * dt : 0, sprint: false, shield: false, assist: 0
+  }
+}
+
+/** @param {import('../contracts/index.mjs').State} s */
+function playerFirst(s) {
+  return s.events.find(e => e.tick === s.tick && e.type === 'tackle' && e.outcome === 'playerFirst')
+}
+
+test('seed 42 offline player-first tackle gives way to a fresh angle and real ball movement',
+  matchIntegration, async () => {
+    const { createPractice } = await import('../integration/practice.mjs')
+    const { step } = await import('../integration/simulation.mjs')
+    const drill = createPractice({ mode: 'offline' })
+    const s = drill.getState()
+    /** @type {import('../contracts/index.mjs').Player[]} */
+    const players = s.players
+    const ves = players.find(p => p.id === 'VGR-ves')
+    if (!ves) throw new Error('Missing presser')
+    const fouls = []
+    for (let tick = 1; tick <= 848; tick++) {
+      drill.step(shortPass(tick, s.matchId))
+      if (playerFirst(s)) fouls.push(tick)
+      if (tick === 828) {
+        assert.equal(ves.recovery, 0.32)
+        assert.equal(s.advantage.playerId, ves.id)
+      }
+    }
+    assert.equal(ves.recovery, 0)
+    assert.deepEqual([s.lastTouch.tick, s.lastTouch.playerId], [834, 'CBA-sul'])
+    const start = { ...ves.pos }
+    const ball = { ...s.ball.pos }
+    const manual = structuredClone(s)
+    const passing = structuredClone(s)
+    for (let tick = 849; tick <= 1112; tick++) {
+      drill.step(shortPass(tick, s.matchId, 1100, 1112))
+      if (playerFirst(s)) fouls.push(tick)
+      if (tick === 900) {
+        assert.ok(distance(start, ves.pos) > 1)
+        assert.ok(distance(ves.pos, s.ball.pos) < 1.5)
+      }
+      if (tick === 948) assert.deepEqual([s.lastTouch.kind, s.lastTouch.playerId], ['tackle', ves.id])
+      if (tick === 960) assert.ok(distance(ball, s.ball.pos) > 1 && s.phase === 'live')
+      if (tick <= 900) {
+        const c = { ...shortPass(tick, s.matchId), move: { x: -1, z: 0 } }
+        step(manual, [null, c], [true, true])
+        assert.equal(manual.selected[1], ves.id)
+      }
+      if (tick <= 870) step(passing, [shortPass(tick, s.matchId, 858, 870), null], [true, false])
+    }
+    assert.deepEqual(fouls, [828])
+    assert.equal(s.stats[1].fouls, 1)
+    assert.deepEqual([s.lastTouch.kind, s.lastTouch.tick], ['pass', 1112])
+    assert.ok(manual.players[players.indexOf(ves)].pos.x < start.x - 2)
+    assert.deepEqual([passing.lastTouch.kind, passing.lastTouch.tick, passing.lastTouch.playerId],
+      ['pass', 870, 'CBA-sul'])
+  })
+
+test('player-first contact in practice and nearby kickoff variants preserves official recalls',
+  matchIntegration, async () => {
+    const { createPractice } = await import('../integration/practice.mjs')
+    for (const { id, foul, release = 193, held = 0.2, reverse = false, silent = false } of [
+      { id: 'VGR-obu', foul: 108, silent: true },
+      { id: 'VGR-nas', foul: 636, release: 200, held: 19 * dt },
+      { id: 'VGR-kes', foul: 480, held: 0.180 },
+      { id: 'CBA-orl', foul: 744, held: 0.187, reverse: true }
+    ]) {
+      const drill = silent ? createPractice() : createPractice({
+        mode: 'offline', clubs: reverse ? ['VGR', 'CBA'] : ['CBA', 'VGR']
+      })
+      const s = drill.getState()
+      const contacts = []
+      for (let tick = 1; tick <= foul + 160; tick++) {
+        drill.step(silent ? null : shortPass(tick, s.matchId, 181, release, held))
+        const e = playerFirst(s)
+        if (e) contacts.push([tick, e.playerId])
+      }
+      assert.deepEqual(contacts, [[foul, id]])
+      assert.equal(s.stats[1].fouls, 1)
+      assert.ok(s.lastTouch.tick > foul && s.lastTouch.tick <= foul + 120)
+      assert.deepEqual([s.phase, s.restart.kind, s.restart.team], ['restart', 'direct', 0])
+    }
+  })
+
+test('player-first tackles by unselected bots on both connected teams break off and re-engage',
+  matchIntegration, async () => {
+    const { create, step } = await import('../integration/simulation.mjs')
+    const { createInput } = await import('../input/index.mjs')
+    for (const [release, foul, id, selected] of /** @type {const} */ ([
+      [195, 1452, 'VGR-mor', 'VGR-ven'], [197, 2088, 'CBA-sar', 'CBA-kav']
+    ])) {
+      const s = create({ matchId: 'normal', seed: 42, clubs: ['CBA', 'VGR'],
+        settings: { halfSeconds: 360 }, room: undefined, lineups: undefined })
+      const targets = [new EventTarget(), new EventTarget()]
+      const inputs = targets.map(target => createInput({ target: /** @type {Window} */ (target) }))
+      const contacts = []
+      for (let tick = 1; tick <= foul + 150; tick++) {
+        if (tick === 181 || tick === release) {
+          const key = new Event(tick === 181 ? 'keydown' : 'keyup')
+          targets[0].dispatchEvent(Object.assign(key, { code: 'KeyJ' }))
+        }
+        step(s, inputs.map((input, team) => input.sample({
+          tick, matchId: s.matchId, dt, forward: { x: 0, z: -1 },
+          attacking: s.possession === team || s.restart?.team === team
+        })), [true, true])
+        const e = playerFirst(s)
+        if (e && e.team != null) contacts.push([tick, e.playerId, s.selected[e.team]])
+      }
+      for (const input of inputs) input.dispose()
+      assert.deepEqual(contacts, [[foul, id, selected]])
+      assert.ok(s.lastTouch && s.lastTouch.tick > foul)
+    }
+  })

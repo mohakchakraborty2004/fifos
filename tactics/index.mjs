@@ -158,6 +158,39 @@ function chaseCost(p, ball) {
   return distance(p.pos, intercept(p, ball)) / reach + p.recovery * 6
 }
 
+/**
+ * After hitting the player first, work around the shield. Only the
+ * current presser reads this, so a change of control never queues a move.
+ * @param {State} s @param {Player} p @param {Command} c
+ * @param {Player[]} rivals @param {number} gap
+ */
+function jockeyAfterContact(s, p, c, rivals, gap) {
+  const ball = s.ball.pos
+  // Use visible contact history from this duel, including a settling touch
+  // by the carrier. A restart or a ball played away frees the next challenge.
+  const failed = s.events.some(e => e.type === 'tackle' && e.playerId === p.id && e.outcome === 'playerFirst' &&
+    e.tick > (s.lastRestart?.tick ?? -1) && e.tick < s.tick && s.tick - e.tick < 180 &&
+    e.pos && distance(e.pos, ball) < 2)
+  if (!failed) return false
+
+  const { x, z } = c.aim
+  const blocker = best(rivals, q => {
+    const dx = q.pos.x - p.pos.x, dz = q.pos.z - p.pos.z
+    const along = dx * x + dz * z
+    return along > 0 && along < gap && Math.abs(dx * z - dz * x) < 0.4 ? along : Infinity
+  })
+  if (blocker) {
+    // Stay on the nearer shoulder and face the ball while shuffling across.
+    const axis = direction(blocker.pos, ball, s.attack[p.team])
+    const side = Math.sign((p.pos.z - blocker.pos.z) * axis.x - (p.pos.x - blocker.pos.x) * axis.z) || 1
+    const beyond = ahead(ball, axis, 0.3)
+    steer(c, p, field(beyond.x - side * axis.z * 1.6, beyond.z + side * axis.x * 1.6))
+    return true
+  }
+  // Step in once the ball is in front of the planted foot and within reach.
+  return gap > 0.9 || p.facing.x * x + p.facing.z * z < 0.95
+}
+
 /** @param {State} s @param {Context['commands']} commands @param {Side} side */
 function defend(s, commands, { team, bots, mates, rivals, style }) {
   const sign = s.attack[team]
@@ -177,11 +210,13 @@ function defend(s, commands, { team, bots, mates, rivals, style }) {
   const c = commands[press.id]
   const screen = field(ball.x - sign * 2.2, ball.z * 0.96)
   steer(c, press, close ? intercept(press, s.ball) : screen, close)
+  const jockey = s.possession != null && !s.ball.heldBy && gap < 1.65 &&
+    jockeyAfterContact(s, press, c, rivals, gap)
   if (gap <= 5 && s.possession != null) {
     c.action = 'contain'
     c.sprint = false
   }
-  if (s.possession != null && !s.ball.heldBy && gap < 1.45 && ball.y < 0.8 &&
+  if (!jockey && s.possession != null && !s.ball.heldBy && gap < 1.45 && ball.y < 0.8 &&
       press.balance > 0.45 && press.recovery <= 0 && s.tick % 12 === 0) {
     c.action = 'tackle'
     c.edge = 'press'

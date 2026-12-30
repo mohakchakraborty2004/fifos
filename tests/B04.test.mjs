@@ -43,7 +43,7 @@ for (const [key, button, attack, defence] of cases) {
     for (const attacking of [true, false]) {
       const kb = seat()
       const gp = seat()
-      for (const code of ['KeyW', 'ArrowRight', 'ShiftLeft', 'ControlLeft', key]) kb.key(code)
+      for (const code of ['KeyW', 'ArrowRight', 'ShiftLeft', 'KeyC', key]) kb.key(code)
       gp.pad.axes = [0, -1, 1, 0]
       gp.button(button)
       gp.button(6)
@@ -177,6 +177,70 @@ test('modifiers match on both devices and stay latched until release', () => {
   }
 })
 
+test('C and LT shield or jockey independently of forward movement in either press order', () => {
+  for (const attacking of [true, false]) {
+    for (const first of ['KeyC', 'KeyW']) {
+      const kb = seat()
+      const gp = seat()
+      assert.deepEqual(kb.input.getBindings().shield, { key: 'KeyC', button: 6 })
+      const second = first === 'KeyC' ? 'KeyW' : 'KeyC'
+      let shield = false
+      for (const [index, code] of [first, second, first, second].entries()) {
+        const down = index < 2
+        assert.equal(kb.key(code, down), down)
+        if (code === 'KeyC') {
+          shield = down
+          gp.button(6, down)
+        } else gp.pad.axes[1] = down ? -1 : 0
+        for (let i = 0; i < 3; i++) {
+          const command = kb.frame(attacking)
+          assert.deepEqual(command, gp.frame(attacking))
+          assert.equal(command.shield, shield)
+          assert.deepEqual(command.move, gp.pad.axes[1] ? { x: 1, z: 0 } : zero)
+          assert.equal(command.action, 'none')
+        }
+      }
+    }
+  }
+})
+
+test('default controls leave Ctrl shortcuts alone and accept keyup under Ctrl', () => {
+  for (const attacking of [true, false]) {
+    const s = seat()
+    const ctrl = { ctrlKey: true }
+    for (const code of ['ControlLeft', 'ControlRight', 'KeyW', 'KeyC', 'KeyD', 'KeyJ', 'KeyL', 'KeyR']) {
+      assert.equal(s.key(code, true, ctrl), false)
+      const c = s.frame(attacking)
+      assert.deepEqual([c.move, c.shield, c.action], [zero, false, 'none'])
+      s.key(code, false, ctrl)
+    }
+    s.key('KeyC')
+    s.key('KeyW')
+    s.key('KeyC', false, ctrl)
+    s.key('KeyW', false, ctrl)
+    const released = s.frame(attacking)
+    assert.deepEqual([released.move, released.shield], [zero, false])
+  }
+})
+
+test('explicit Ctrl and custom C bindings survive snapshot restore without claiming shortcuts', () => {
+  const source = seat()
+  source.input.rebind('shield', 'ControlLeft')
+  source.input.rebind('shot', 'KeyC')
+  const snapshot = source.input.getBindings()
+  const restored = seat(snapshot)
+  assert.deepEqual(restored.input.getBindings(), snapshot)
+  assert.equal(restored.key('ControlLeft', true, { ctrlKey: true }), false)
+  assert.equal(restored.key('KeyW', true, { ctrlKey: true }), false)
+  const held = restored.frame()
+  assert.deepEqual([held.move, held.shield], [{ x: 1, z: 0 }, true])
+  restored.key('ControlLeft', false)
+  restored.key('KeyC')
+  const shot = restored.frame()
+  assert.deepEqual([shot.shield, shot.action], [false, 'shot'])
+  assert.equal(seat().input.getBindings().shield.key, 'KeyC')
+})
+
 test('bindings round-trip without leaking between seats or changing the defensive key', () => {
   const s = seat({ shot: 'KeyH' })
   s.input.rebind('shot', 10)
@@ -204,16 +268,21 @@ test('chat, forms, blur, key repeats, rematches and disposal do not leak input',
   assert.equal(s.key('KeyK', true, { repeat: true }), true)
   assert.equal(s.frame().action, 'none')
   assert.equal(s.key('KeyW'), true)
+  s.key('KeyC')
   s.key('KeyK')
-  s.frame()
+  assert.equal(s.frame().shield, true)
   s.target.dispatchEvent(new Event('blur'))
   assert.deepEqual(s.frame().move, zero)
   s.target.dispatchEvent(new Event('focus'))
-  assert.equal(s.frame().action, 'none')
+  const refocused = s.frame()
+  assert.deepEqual([refocused.action, refocused.shield], ['none', false])
+  s.key('KeyC')
   s.key('KeyK')
-  s.frame()
-  assert.equal(s.frame(false, { matchId: 'rematch' }).action, 'none')
+  assert.equal(s.frame().shield, true)
+  const rematch = s.frame(false, { matchId: 'rematch' })
+  assert.deepEqual([rematch.action, rematch.shield], ['none', false])
   s.input.dispose()
+  assert.equal(s.key('KeyC'), false)
   assert.equal(s.key('KeyK'), false)
   s.button(1)
   assert.equal(s.frame().action, 'none')
@@ -332,7 +401,7 @@ for (const before of [true, false]) {
         s.button(6)
         s.button(7)
       } else {
-        for (const code of ['KeyD', 'ArrowUp', 'ControlLeft', 'ShiftLeft']) s.key(code, true, 2)
+        for (const code of ['KeyD', 'ArrowUp', 'KeyC', 'ShiftLeft']) s.key(code, true, 2)
       }
       const state = c => [c.move, c.aim, c.sprint, c.shield]
       const initial = state(s.sample(3, before))

@@ -59,7 +59,10 @@ export function recordStats(s, decision, ctx) {
   if (!live) return
 
   const goal = decision?.type === 'goal'
-  const until = goal || restart ? decision.t ?? 1 : 1
+  // An ordinary penalty rebound stays live. On the expiry tick only the
+  // projected extension is visible until stepMatch commits the clock.
+  const penaltyEndsPeriod = decision?.penaltyComplete && (s.penaltyExtended || ctx.penaltyExtended)
+  const until = goal || restart || penaltyEndsPeriod ? decision.t ?? 1 : 1
   const plays = confirmed(s, ctx, until)
   for (const play of plays) recordPlay(s, play)
 

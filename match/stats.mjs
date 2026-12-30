@@ -69,10 +69,12 @@ export function recordStats(s, decision, ctx) {
     away.possession = 100 - home.possession
   }
 
-  // A standing goal supersedes a same-tick advantage. C10 supplies the offender
-  // for that case only. Ordinary advantage and free kicks name the beneficiary.
+  // A standing boundary ruling replaces the same-tick advantage. The team
+  // receiving the restart can be the offender, so use C10's attribution.
   const offender = ctx.advantageFoulTeam
-  if (goal && (offender === 0 || offender === 1)) {
+  const boundary = goal || (decision?.type === 'restart' &&
+    ['throw', 'corner', 'goalKick'].includes(restart?.kind))
+  if (boundary && (offender === 0 || offender === 1)) {
     s.stats[offender].fouls++
   } else if (decision?.type === 'advantage' || (restart && decision.offenceTick == null &&
       (restart.kind === 'direct' || restart.kind === 'penalty' ||

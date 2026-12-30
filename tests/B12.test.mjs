@@ -688,9 +688,9 @@ const reckless = (playerId = 'VGR1') => ({
   reckless: true, t: 0.1, pos: { x: 0, z: 0 }
 })
 
-function officiate(s, evidence = [], path = []) {
+function officiate(s, evidence = [], path = [], touches = []) {
   s.tick++
-  const ctx = { ...context(s), touches: [], evidence, path, prevBall: s.ball.pos }
+  const ctx = { ...context(s), touches, evidence, path, prevBall: s.ball.pos }
   const ruling = decide(s, ctx, null, evaluateFouls(s, ctx))
   const decision = finalizeSanctions(s, ruling, ctx)
   stepMatch(s, decision, ctx)
@@ -769,6 +769,63 @@ test('shoot-out eligibility and match booking totals include a dismissal at the 
   assert.ok(!s.shootout.eligible[1].includes('VGR1'))
   assert.deepEqual(s.shootout.eligible.map(side => side.length), [10, 10])
   assert.deepEqual(s.discipline.cards, [])
+})
+
+for (const kind of ['throw', 'corner', 'goalKick', 'goal']) {
+  test(`standing ${kind} charges only an in-play advantage foul, once on either side`, () => {
+    for (const team of [0, 1]) for (const timing of ['same tick', 'prior tick', 'expiry', 'late']) {
+      const expiry = timing === 'expiry'
+      const s = nearWhistle(2, expiry ? 1 : 10)
+      const offender = 1 - team
+      s.lastRestart.otherTouched = true
+      s.possession = team
+      const challenge = { ...reckless(ids[offender] + 1), team: offender, victimId: ids[team] + 1,
+        t: timing === 'late' ? 0.8 : 0.1 }
+      const prior = timing === 'prior tick'
+      if (prior) assert.equal(officiate(s, [challenge]).type, 'advantage')
+
+      // The whole ball crosses at t=0.5. A defender deflects the ball out for
+      // a throw or corner. A shot before the goal kick fulfils advantage.
+      const path = [0, 1].map(t => ({ t, pos: kind === 'throw'
+        ? { x: 0, y: 1, z: 34 + 0.22 * t }
+        : { x: s.attack[team] * (52.5 + 0.22 * t), y: 1, z: kind === 'goal' ? 0 : 6 } }))
+      const shot = kind === 'goalKick'
+      const last = shot || kind === 'goal' ? team : offender
+      const touch = { tick: s.tick + 1, t: 0.25, playerId: ids[last] + 2, team: last,
+        kind: shot ? 'power' : 'deflection', pos: path[0].pos, deliberate: shot, save: false }
+      const ruling = officiate(s, prior ? [] : [challenge], path, [touch])
+      assert.equal(ruling.type === 'goal' ? 'goal' : ruling.restart.kind, kind)
+      assert.equal(ruling.team, shot ? offender : team)
+      assert.equal(s.stats[team].shots, Number(shot))
+      assert.equal(s.stats[team].corners, Number(kind === 'corner'))
+      assert.equal(s.stats[team].goals, Number(kind === 'goal'))
+      const count = timing === 'late' ? 0 : 1
+      assert.equal(s.stats[offender].fouls, count)
+      assert.equal(s.stats[offender].yellowCards, count)
+      assert.equal(s.stats[team].fouls, 0)
+      const stats = structuredClone(s.stats)
+      stepMatch(s, ruling, context(s))
+      wait(s, kind === 'goal' ? 180 : 30)
+      assert.equal(s.phase, expiry ? 'fulltime' : kind === 'goal' ? 'kickoff' : 'restart')
+      assert.deepEqual(s.stats, stats)
+    }
+  })
+}
+
+test('a shot after the line cannot turn a recalled foul into a second charge', () => {
+  for (const prior of [false, true]) {
+    const s = nearWhistle(1, 10)
+    s.lastRestart.otherTouched = true
+    if (prior) assert.equal(officiate(s, [reckless()]).type, 'advantage')
+    const path = [52.5, 52.72].map((x, t) => ({ t, pos: { x, y: 1, z: 6 } }))
+    const lateShot = { tick: s.tick + 1, t: 0.8, playerId: 'CBA1', team: 0, kind: 'power' }
+    const ruling = officiate(s, prior ? [] : [reckless()], path, [lateShot])
+    assert.equal(ruling.reason, 'advantage recalled')
+    assert.equal(ruling.restart.kind, 'direct')
+    assert.equal(s.stats[0].shots, 0)
+    assert.deepEqual(s.stats.map(side => side.fouls), [0, 1])
+    assert.equal(s.stats[1].yellowCards, 1)
+  }
 })
 
 test('a standing goal charges the earlier advantage foul once, including a cardless home foul', () => {

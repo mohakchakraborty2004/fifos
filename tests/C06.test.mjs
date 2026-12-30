@@ -510,8 +510,7 @@ test('B03 and C05 drive pressure, stumble, fall, and paired slide recovery', {
   }
 })
 
-function modelFor(p) {
-  const club = clubs[p.team]
+function modelFor(p,club=clubs[p.team]) {
   const player = club.players.find(q => q.id === p.id)
   const athlete = createAthlete(THREE, {player, club})
   const controller = createMotion(THREE, athlete)
@@ -706,6 +705,179 @@ test('confirmed replay retains the same-foot loft landing through seek and live 
       assert.deepEqual(rigPose(model),rigPose(live))
     }
   } finally { model.dispose();live.dispose();confirmed.dispose() }
+})
+
+/** @param {import('../contracts/index.mjs').State} s @param {string} id */
+function landingActor(s,id) {
+  const p = s.players.find(q=>q.id===id)
+  if (!p) throw Error('missing receiver '+id)
+  return p
+}
+
+// Keep the full approach. A cold start just before a lift changes the plant
+// selected by the gait solver, even when the pass itself is identical.
+for (const [seed,home,away,id,at] of /** @type {const} */ ([
+  [121,'KSR','VQT','VQT-mek',3515],
+  [302,'BWF','OSC','OSC-ren',2657]
+])) test(id+' retains the visible pivot when the support lifts between draws',async ()=>{
+  const {createPractice}=await import('../integration/practice.mjs')
+  const {command,xy}=await import('../sim-qa/support.mjs')
+  const {bootGeometry}=await import('../sim-qa/boot-contacts.mjs')
+  const {soleProbe}=await import('../sim-qa/stance.mjs')
+  const game=createPractice({mode:'offline',seed,clubs:[home,away]})
+  const s=game.getState()
+  const club=clubs.find(c=>c.id===away)
+  if (!club) throw Error('missing club')
+  // Render the same input at 15 Hz, then test a three-tick replay and a
+  // dropped draw. Limits allow the measured turn of the sole around the heel.
+  const routes=seed===121
+    ? [[4,4,0,70,10],[3,3,120,100,75],[1,3,0,120,45],[2,4,0,90,20]]
+    : [[4,4,0,115,35],[3,3,120,70,35]]
+  const views=routes.map(([interval,gap,history,soleLimit,heelLimit])=>{
+    const model=modelFor(landingActor(s,id),club)
+    const boots=surfaces(model.root).map(/** @param {THREE.SkinnedMesh} mesh */ mesh=>{
+      const boot=bootGeometry(mesh,'left')
+      return {boot,probe:soleProbe(mesh,boot)}
+    })
+    return {interval,gap,history,soleLimit,heelLimit,model,boots,patches:new Map()}
+  })
+  const finish=at+1
+  const full=modelFor(landingActor(s,id),club)
+  const lift=surfaces(full.root).map(/** @param {THREE.SkinnedMesh} mesh */ mesh=>bootGeometry(mesh,'left'))
+  let clearance=0
+  try {
+    for(let i=1;i<=finish;i++) {
+      const restart=s.restart?.team===0
+      game.step(command(s,0,{assist:.5,aim:restart && seed===121 ? xy(s.attack[0]) : xy(),
+        ...restart && {action:'pass',edge:'release',held:.1}}))
+      const p=landingActor(s,id)
+      const before=full.joints.leftFoot.getWorldPosition(vector())
+      const knee=full.joints.leftLeg.quaternion.clone()
+      full.draw(s,60,{tickFraction:1},p)
+      if (i>=at-2) assert.ok(knee.angleTo(full.joints.leftLeg.quaternion)<.8)
+      if (i===at) {
+        assert.equal(s.lastTouch?.tick,i)
+        assert.equal(s.lastTouch?.playerId,id)
+        assert.equal(s.lastTouch?.foot,'R')
+        for (const mesh of surfaces(full.root)) close(bootDistance(mesh,'right',s.lastTouch.pos),.11,.01)
+      }
+      if (i>=at-2 && i<=at) {
+        let low=Infinity
+        for (const boot of lift) {
+          boot.draw()
+          low=Math.min(low,boot.clearanceMm())
+        }
+        if (i<at) clearance=Math.max(clearance,low)
+        // The airborne foot can follow through before it takes weight.
+        if (i===at && seed===121) {
+          assert.ok(low>20)
+          assert.ok(before.distanceTo(full.joints.leftFoot.getWorldPosition(vector()))<.15)
+        }
+      }
+      for(const {model,interval,gap,history,boots,patches} of views) {
+        if ((finish-i)%interval || (history && i<at-history) || (i>finish-gap && i<finish)) continue
+        model.draw(s,60/interval,{tickFraction:1,replay:!!history},p)
+        if (i!==finish-gap && i!==finish) continue
+        for(const [index,{boot,probe}] of boots.entries()) {
+          boot.draw()
+          patches.set(i+':'+index,probe())
+        }
+      }
+    }
+    assert.ok(clearance>20,'the support must genuinely unload at full cadence')
+    for(const {interval,gap,boots,patches,soleLimit,heelLimit} of views) {
+      for (let j=0;j<boots.length;j++) {
+        const before=patches.get((finish-gap)+':'+j), after=patches.get(finish+':'+j)
+        let travel=0
+        for(const part of ['heel','fore']) {
+          assert.ok(Math.max(before[part].minMm,after[part].minMm)<1)
+          for(const [k,v] of before[part].vertices.entries()) {
+            const w=after[part].vertices[k]
+            travel=Math.max(travel,1000*Math.hypot(w.x-v.x,w.z-v.z))
+          }
+        }
+        const heel=1000*Math.hypot(before.heel.x-after.heel.x,before.heel.z-after.heel.z)
+        assert.ok(travel<soleLimit && heel<heelLimit,JSON.stringify({id,interval,gap,travel,heel}))
+      }
+    }
+  } finally { full.dispose();for(const view of views) view.model.dispose() }
+})
+
+test('Osk replay preserves a released swing and rejects a farther landing on the offset stream',async ()=>{
+  const {create,step}=await import('../integration/simulation.mjs')
+  const {command}=await import('../sim-qa/support.mjs')
+  const s=create({matchId:'live',seed:42,clubs:['CBA','VGR'],lineups:undefined,room:undefined,settings:undefined})
+  const id='CBA-osk'
+  const schedule=[
+    {pass:[182,451,468,484,498,779,1952],through:[1282,1516,2249],loft:[1125]},
+    {loft:[303,587,808,1754,2007],pass:[432],through:[1467]}
+  ]
+  const models=[0,1,2].map(()=>modelFor(landingActor(s,id)))
+  const tail=[]
+  const steps=[0,0,0]
+  try {
+    for(let i=1;i<=2262;i++) {
+      const inputs=schedule.map((actions,team)=>{
+        const c=command(s,team)
+        for(const [action,ticks] of Object.entries(actions)) for(const start of ticks) {
+          const age=i-start
+          if (age>=0 && age<=6) Object.assign(c,{action,held:age/60,
+            edge:age===0?'press':age===6?'release':'hold'})
+        }
+        return c
+      })
+      step(s,inputs,[true,true])
+      if (i===2248 || i===2255) {
+        assert.equal(s.lastTouch?.playerId,id)
+        assert.equal(s.lastTouch?.tick,i)
+        assert.equal(s.lastTouch?.kind,i===2248?'dribble':'through')
+        assert.equal(s.lastTouch?.foot,'L')
+      }
+      const m=models[i%3]
+      const prev=m.joints.rightFoot.getWorldPosition(vector())
+      m.draw(s,20,{replay:true,tickFraction:1},landingActor(s,id))
+      if (i>=2255 && i<=2257) {
+        steps[i%3]=prev.distanceTo(m.joints.rightFoot.getWorldPosition(vector()))
+      }
+      if (i>=2238 && i%3===2) tail.push({frame:structuredClone(s),pose:rigPose(m)})
+    }
+    // The regular and +1 phases show a swing. On +2 the prior ankle
+    // is already much closer to the eventual support.
+    assert.ok(steps[0]>.04 && steps[0]<.09 && steps[1]>.10 && steps[1]<.16 && steps[2]<.035,
+      JSON.stringify(steps))
+    const m=models[2],fresh=models[0]
+    for(const {frame,pose} of [...tail.slice().reverse(),...tail]) {
+      for(let retry=0;retry<2;retry++) {
+        m.draw(frame,20,{replay:true,tickFraction:1},landingActor(frame,id))
+        assert.deepEqual(rigPose(m),pose)
+      }
+    }
+    for(const {frame} of tail) {
+      frame.matchId='new-clip'
+      for (const model of [m,fresh]) model.draw(frame,20,{replay:true,tickFraction:1},landingActor(frame,id))
+      assert.deepEqual(rigPose(m),rigPose(fresh))
+    }
+  } finally {for(const m of models)m.dispose()}
+})
+
+test('a same-foot release leaves the outgoing ball lane clear of the support',async ()=>{
+  const {createPractice}=await import('../integration/practice.mjs')
+  const {command,xy}=await import('../sim-qa/support.mjs')
+  const game=createPractice({mode:'offline',seed:513,clubs:['VGR','CBA']})
+  const s=game.getState()
+  const id='CBA-ban'
+  const m=modelFor(landingActor(s,id),clubs[0])
+  try {
+    for(let i=1;i<=2682;i++) {
+      game.step(command(s,0,{assist:.5,aim:xy(),...s.restart?.team===0 &&
+        {action:'pass',edge:'release',held:.18,aim:xy(s.attack[0],.18907516657198842)}}))
+      if(i%3===0) m.draw(s,20,{tickFraction:1},landingActor(s,id))
+    }
+    assert.equal(s.lastTouch?.tick,2681)
+    assert.equal(s.lastTouch?.playerId,id)
+    assert.equal(s.lastTouch?.foot,'R')
+    for(const mesh of surfaces(m.root)) assert.ok(bootDistance(mesh,'left',s.ball.pos)>.11)
+  } finally {m.dispose()}
 })
 
 test('an opposite-foot exchange retains its own landing across a skipped dribble', () => {

@@ -1060,3 +1060,38 @@ test('seed 42 one-two releases Sarlo into an onside return lane only after selec
     const returned = play({ giveBack: true })
     assert.deepEqual(returned.touches.slice(2, 4), [[112, 'pass', 'CBA-osk'], [200, 'dribble', 'CBA-sar']])
   })
+
+test('seed 42 post-contact one-two label alone changes the passer run at handoff',
+  matchIntegration, async () => {
+    const { createPractice } = await import('../integration/practice.mjs')
+    const { step } = await import('../integration/simulation.mjs')
+    const drill = createPractice({ seed: 42 })
+    for (let tick = 1; tick <= 32; tick++) drill.step(null)
+    const snapshot = drill.step({
+      tick: 33, seq: 33, matchId: drill.getState().matchId, move: { x: 0, z: 0 }, aim: { x: 0, z: 0 },
+      action: 'oneTwo', edge: 'release', held: dt, sprint: false, shield: false, assist: 0.5
+    })
+    const { tick, kind, playerId } = snapshot.lastTouch
+    assert.deepEqual([tick, kind, playerId], [33, 'oneTwo', 'CBA-sar'])
+    // Fork after contact to hold strike velocity, spin and player states constant.
+    const combo = structuredClone(snapshot)
+    const control = structuredClone(snapshot)
+    control.lastTouch.kind = 'pass'
+    assert.equal(combo.players.length, 22)
+    const index = combo.players.findIndex((/** @type {import('../contracts/index.mjs').Player} */ p) => p.id === playerId)
+    assert.ok(index >= 0)
+    const runner = combo.players[index]
+    const passer = control.players[index]
+    const start = runner.pos.x
+    for (let frame = 34; frame <= 153; frame++) {
+      for (const state of [combo, control]) {
+        step(state, [null, null], [true, false])
+        assert.equal(state.selected[0], frame < 58 ? playerId : 'CBA-osk')
+      }
+      assert.deepEqual(combo.ball, control.ball)
+      if (frame < 58) assert.deepEqual(combo.players, control.players)
+      else assert.ok(runner.pos.x > passer.pos.x, `missing return run at tick ${frame}`)
+      if (frame === 123) assert.ok(runner.pos.x - passer.pos.x > 6)
+    }
+    assert.ok(runner.pos.x - start > 6 && passer.pos.x - start < -4)
+  })

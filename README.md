@@ -161,6 +161,9 @@ Existing environment variables take precedence. Keep `FIFOS_TEST_MODE=0`.
 Use the chosen port in the URL. A bind address of `0.0.0.0` listens on
 all IPv4 interfaces. Always give players the reachable address. The game
 uses the page's host and port for the same-origin `/ws` connection.
+For direct HTTP play, leave `FIFOS_PUBLIC_ORIGIN` unset. Browser upgrades
+must match the HTTP host and port. Clients that omit Origin can still
+connect, so keep network access restricted to trusted players.
 
 **Across the internet** · A room code alone cannot connect two networks.
 No internet server or relay comes with this download.
@@ -168,10 +171,17 @@ No internet server or relay comes with this download.
 1. Run the same install and `npm start` commands on a machine that can
    serve both players through a reachable HTTPS reverse proxy or private
    relay. With a proxy on that machine, keep Node on `127.0.0.1:8080`.
+   Set `FIFOS_PUBLIC_ORIGIN=https://play.example.org` in the server
+   environment before starting Node, replacing the example with the
+   public page origin. Use a lowercase hostname, include a non-default
+   port if needed, and omit paths, credentials and query strings.
+   This setting replaces the direct HTTP origin for browser connections.
 2. Configure a hostname and trusted TLS certificate at the proxy. Route
    the whole site from `/` to `http://127.0.0.1:8080` and forward
    [WebSocket upgrades](https://nginx.org/en/docs/http/websocket.html)
-   on `/ws` to that same Node process. Allow long-lived connections.
+   on `/ws` to that same Node process. Preserve the browser’s `Origin`
+   header. Node ignores forwarded host and protocol headers when checking
+   the origin. Allow long-lived connections.
    Restrict access to your players and avoid recording invite URLs,
    WebSocket messages or credentials.
 3. Allow the HTTPS endpoint through the firewall (normally TCP 443).

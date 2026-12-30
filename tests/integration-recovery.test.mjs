@@ -30,6 +30,26 @@ async function join(page,first) {
   await button(page,'Ready').waitFor()
 }
 
+test('a different loopback page cannot open the game socket',options,async t=>{
+  const {start}=await import('../server.mjs')
+  const host=start({port:0,testMode:true})
+  t.after(host.close)
+  await new Promise(resolve=>host.server.once('listening',resolve))
+  const origin='http://127.0.0.1:'+host.server.address().port
+  const browser=await launch(t)
+  const page=await browser.newPage()
+  // Keep the address and browser constant. Only the page port changes.
+  for (const [site,expected] of [[url,false],[origin,true]]) {
+    await page.goto(new URL('/contracts/index.mjs',site).href)
+    const result=await page.evaluate(endpoint=>new Promise(resolve=>{
+      const ws=new WebSocket(endpoint)
+      ws.onopen=()=>{ ws.close();resolve(true) }
+      ws.onerror=()=>resolve(false)
+    }),origin.replace('http:','ws:')+'/ws')
+    assert.equal(result,expected)
+  }
+})
+
 test('overlapping reload retries the same credential until the first socket closes',options,async t => {
   const browser = await launch(t)
   const context = await browser.newContext()
